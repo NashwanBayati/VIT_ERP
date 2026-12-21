@@ -144,6 +144,108 @@ service cloud.firestore {
         ));
     }
 
+
+    function memberRole(companyId) {
+      return isMember(companyId)
+        ? get(memberPath(companyId, request.auth.uid)).data.role
+        : '';
+    }
+
+    function canSell(companyId) {
+      return memberRole(companyId) in ['owner', 'admin', 'sales'];
+    }
+
+    function canManageStock(companyId) {
+      return memberRole(companyId) in ['owner', 'admin', 'warehouse'];
+    }
+
+    function validSale(companyId, saleId, data) {
+      return data.keys().hasOnly([
+          'companyId', 'invoiceNumber', 'customerId', 'customerName', 'warehouseId',
+          'warehouseName', 'status', 'items', 'subtotal', 'discount', 'total',
+          'paidAmount', 'remainingAmount', 'cashAmount', 'creditAmount', 'createdBy',
+          'soldAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasAll([
+          'companyId', 'invoiceNumber', 'customerName', 'warehouseId', 'warehouseName',
+          'status', 'items', 'subtotal', 'discount', 'total', 'paidAmount',
+          'remainingAmount', 'cashAmount', 'creditAmount', 'createdBy', 'soldAt',
+          'createdAt', 'updatedAt'
+        ])
+        && data.companyId == companyId
+        && data.invoiceNumber is string
+        && data.invoiceNumber.matches('^INV-[0-9]+$')
+        && requiredText(data, 'customerName', 120)
+        && requiredText(data, 'warehouseId', 150)
+        && optionalText(data, 'warehouseName', 120)
+        && data.status == 'posted'
+        && data.items is list
+        && data.items.size() >= 1
+        && data.items.size() <= 50
+        && amount(data, 'subtotal')
+        && amount(data, 'discount')
+        && amount(data, 'total')
+        && amount(data, 'paidAmount')
+        && amount(data, 'remainingAmount')
+        && amount(data, 'cashAmount')
+        && amount(data, 'creditAmount')
+        && data.discount <= data.subtotal
+        && data.total == data.subtotal - data.discount
+        && data.paidAmount + data.remainingAmount == data.total
+        && data.cashAmount == data.paidAmount
+        && data.creditAmount == data.remainingAmount
+        && (data.remainingAmount == 0 || 'customerId' in data)
+        && data.createdBy == request.auth.uid
+        && data.soldAt == request.time
+        && data.createdAt == request.time
+        && data.updatedAt == request.time
+        && exists(/databases/$(database)/documents/companies/$(companyId)/warehouses/$(data.warehouseId))
+        && get(/databases/$(database)/documents/companies/$(companyId)/warehouses/$(data.warehouseId)).data.status == 'active'
+        && (!('customerId' in data) || (
+          data.customerId is string
+          && exists(/databases/$(database)/documents/companies/$(companyId)/customers/$(data.customerId))
+          && get(/databases/$(database)/documents/companies/$(companyId)/customers/$(data.customerId)).data.status == 'active'
+        ))
+        && getAfter(/databases/$(database)/documents/companies/$(companyId)/sequences/sales).data.saleId == saleId
+        && data.invoiceNumber == 'INV-' + string(getAfter(/databases/$(database)/documents/companies/$(companyId)/sequences/sales).data.lastNumber);
+    }
+
+    function validStock(companyId, stockId, data) {
+      return data.keys().hasOnly(['warehouseId', 'productId', 'quantity', 'updatedAt'])
+        && requiredText(data, 'warehouseId', 150)
+        && requiredText(data, 'productId', 150)
+        && stockId == data.warehouseId + '_' + data.productId
+        && amount(data, 'quantity')
+        && data.updatedAt == request.time
+        && exists(/databases/$(database)/documents/companies/$(companyId)/warehouses/$(data.warehouseId))
+        && exists(/databases/$(database)/documents/companies/$(companyId)/products/$(data.productId));
+    }
+
+    function validMovement(companyId, data) {
+      return data.keys().hasOnly([
+          'productId', 'warehouseId', 'type', 'quantity', 'referenceId',
+          'referenceType', 'note', 'createdBy', 'createdAt'
+        ])
+        && data.keys().hasAll([
+          'productId', 'warehouseId', 'type', 'quantity', 'referenceType',
+          'createdBy', 'createdAt'
+        ])
+        && requiredText(data, 'productId', 150)
+        && requiredText(data, 'warehouseId', 150)
+        && data.type in ['sale', 'purchase', 'adjustment', 'transfer_in', 'transfer_out', 'return']
+        && data.quantity is int
+        && data.quantity != 0
+        && data.quantity >= -9007199254740991
+        && data.quantity <= 9007199254740991
+        && data.referenceType in ['sale', 'purchase', 'adjustment', 'transfer']
+        && optionalText(data, 'referenceId', 150)
+        && optionalText(data, 'note', 300)
+        && data.createdBy == request.auth.uid
+        && data.createdAt == request.time
+        && exists(/databases/$(database)/documents/companies/$(companyId)/warehouses/$(data.warehouseId))
+        && exists(/databases/$(database)/documents/companies/$(companyId)/products/$(data.productId));
+    }
+
     match /systemConfig/trialWindow {
       allow read: if signedIn();
       allow write: if false;
@@ -183,7 +285,23 @@ service cloud.firestore {
 
       match /sales/{saleId} {
         allow read: if canReadSales(companyId);
-        allow write: if false;
+        allow create: if canSell(companyId)
+          && validSale(companyId, saleId, request.resource.data);
+        allow update, delete: if false;
+      }
+
+      match /warehouseStock/{stockId} {
+        allow read: if isMember(companyId);
+        allow create, update: if (canManageStock(companyId) || canSell(companyId))
+          && validStock(companyId, stockId, request.resource.data);
+        allow delete: if false;
+      }
+
+      match /inventoryMovements/{movementId} {
+        allow read: if isMember(companyId);
+        allow create: if (canManageStock(companyId) || canSell(companyId))
+          && validMovement(companyId, request.resource.data);
+        allow update, delete: if false;
       }
 
       match /categories/{categoryId} {
@@ -198,11 +316,23 @@ service cloud.firestore {
       }
 
       match /sequences/{sequenceId} {
-        allow read: if sequenceId == 'products' && isMember(companyId);
-        allow create: if sequenceId == 'products' && isCompanyAdmin(companyId)
-          && request.resource.data.lastNumber == 100 && validSequenceWrite(companyId);
-        allow update: if sequenceId == 'products' && isCompanyAdmin(companyId)
-          && request.resource.data.lastNumber == resource.data.lastNumber + 1 && validSequenceWrite(companyId);
+        allow read: if sequenceId in ['products', 'sales'] && isMember(companyId);
+        allow create: if (sequenceId == 'products' && isCompanyAdmin(companyId)
+            && request.resource.data.keys().hasOnly(['lastNumber', 'productId'])
+            && request.resource.data.lastNumber == 100 && validSequenceWrite(companyId))
+          || (sequenceId == 'sales' && canSell(companyId)
+            && request.resource.data.keys().hasOnly(['lastNumber', 'saleId'])
+            && request.resource.data.lastNumber == 1000
+            && request.resource.data.saleId is string
+            && existsAfter(/databases/$(database)/documents/companies/$(companyId)/sales/$(request.resource.data.saleId)));
+        allow update: if (sequenceId == 'products' && isCompanyAdmin(companyId)
+            && request.resource.data.keys().hasOnly(['lastNumber', 'productId'])
+            && request.resource.data.lastNumber == resource.data.lastNumber + 1 && validSequenceWrite(companyId))
+          || (sequenceId == 'sales' && canSell(companyId)
+            && request.resource.data.keys().hasOnly(['lastNumber', 'saleId'])
+            && request.resource.data.lastNumber == resource.data.lastNumber + 1
+            && request.resource.data.saleId is string
+            && existsAfter(/databases/$(database)/documents/companies/$(companyId)/sales/$(request.resource.data.saleId)));
         allow delete: if false;
       }
 
@@ -256,14 +386,6 @@ service cloud.firestore {
         allow delete: if false;
       }
 
-      match /{collection}/{documentId} {
-        allow read, write: if isMember(companyId)
-          && collection != 'members'
-          && collection != 'invitations'
-          && collection != 'sales'
-          && !(collection in ['customers', 'suppliers', 'products', 'warehouses', 'categories'])
-          && (collection != 'sequences' || documentId != 'products');
-      }
     }
 
     match /users/{userId} {

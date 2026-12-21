@@ -95,10 +95,10 @@ export function createSalesRepository(db: Firestore) {
       return roleOf(member.data());
     },
 
-    async load(companyId: string, userId: string) {
+    async load(companyId: string, userId?: string) {
       const [role, customersPage, warehousesPage, productsPage, stockSnapshot, salesSnapshot] =
         await Promise.all([
-          this.role(companyId, userId),
+          userId ? this.role(companyId, userId) : Promise.resolve(null),
           masterDataRepository().list(companyId, 'customers'),
           masterDataRepository().list(companyId, 'warehouses'),
           productRepository().list(companyId),

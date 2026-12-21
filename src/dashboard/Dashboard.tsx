@@ -1,347 +1,369 @@
 import { StatusBar } from 'expo-status-bar';
 import { Link } from 'expo-router';
-import { Alert, AppState, Linking, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, View } from 'react-native';
-import type { ReactNode } from 'react';
-import { useEffect, useState } from 'react';
-import { subscribeSalesFeed, type SalesFeedState } from './salesFeed';
-import { definitions, type MasterKind } from '../masterData/definitions';
+import {
+  ActivityIndicator, Alert, Linking, Pressable, SafeAreaView, ScrollView,
+  StyleSheet, Text, View,
+} from 'react-native';
+import { useEffect, useMemo, useState } from 'react';
+import { masterDataRepository, type MasterRecord } from '../masterData/repository';
+import { salesRepository, type RecentSale, type StockBalance } from '../sales/repository';
+import type { ProductRecord } from '../products/repository';
 
 const whatsappNumber = process.env.EXPO_PUBLIC_WHATSAPP_NUMBER ?? '96412345678';
 const whatsappMessage =
   process.env.EXPO_PUBLIC_WHATSAPP_MESSAGE ??
   'Hallo, ich möchte eine zusätzliche VIT-Lizenz für meine Firma kaufen.';
+const nf = new Intl.NumberFormat('ar-IQ');
 
-type DashboardBannerProps = {
-  title: string;
-  description: string;
-  icon: string;
-  children?: ReactNode;
+type Data = {
+  customers: MasterRecord[]; warehouses: MasterRecord[]; suppliers: MasterRecord[];
+  products: ProductRecord[]; stock: StockBalance[]; sales: RecentSale[];
 };
 
-function DashboardBanner({ title, description, icon, children }: DashboardBannerProps) {
+function amount(text: string): number {
+  const value = Number(text.replace(/[^\d]/g, ''));
+  return Number.isSafeInteger(value) ? value : 0;
+}
+function sameDay(a: Date, b: Date): boolean {
+  const f = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Baghdad', year: 'numeric', month: '2-digit', day: '2-digit',
+  });
+  return f.format(a) === f.format(b);
+}
+
+function Kpi({ icon, label, value, caption, color, soft }: {
+  icon: string; label: string; value: string; caption: string; color: string; soft: string;
+}) {
   return (
-    <View style={styles.banner}>
-      <View style={styles.bannerHeading}>
-        <Text style={styles.icon}>{icon}</Text>
-        <View style={styles.bannerContent}>
-          <Text style={styles.bannerTitle}>{title}</Text>
-          <Text style={styles.bannerDescription}>{description}</Text>
-        </View>
+    <View style={styles.kpi}>
+      <View style={[styles.kpiIcon, { backgroundColor: soft }]}>
+        <Text style={styles.kpiIconText}>{icon}</Text>
       </View>
-      {children}
+      <Text style={[styles.kpiValue, { color }]}>{value}</Text>
+      <Text style={styles.kpiLabel}>{label}</Text>
+      <Text style={styles.kpiCaption}>{caption}</Text>
     </View>
   );
 }
 
-const numberFormat = new Intl.NumberFormat('ar-IQ');
+function Quick({ icon, label, caption, href, color }: {
+  icon: string; label: string; caption: string; href: string; color: string;
+}) {
+  return (
+    <Link href={href as never} asChild>
+      <Pressable accessibilityRole="button" style={[styles.quick, { backgroundColor: color }]}>
+        <Text style={styles.quickIcon}>{icon}</Text>
+        <Text style={styles.quickLabel}>{label}</Text>
+        <Text style={styles.quickCaption}>{caption}</Text>
+      </Pressable>
+    </Link>
+  );
+}
 
-function SalesSummaryBanner({ companyId }: { companyId: string }) {
-  const [state, setState] = useState<SalesFeedState>({ status: 'loading' });
+function Module({ icon, label, count, href }: {
+  icon: string; label: string; count: number; href: string;
+}) {
+  return (
+    <Link href={href as never} asChild>
+      <Pressable accessibilityRole="button" style={styles.module}>
+        <Text style={styles.moduleIcon}>{icon}</Text>
+        <Text style={styles.moduleLabel}>{label}</Text>
+        <Text style={styles.moduleCount}>{nf.format(count)} سجل</Text>
+      </Pressable>
+    </Link>
+  );
+}
+
+export function Dashboard({ email, companyId, trialEndsAt }: {
+  email: string | null; companyId: string; trialEndsAt?: Date;
+}) {
+  const [data, setData] = useState<Data | null>(null);
+  const [error, setError] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    let unsubscribe = subscribeSalesFeed(companyId, setState);
-    const appState = AppState.addEventListener('change', (nextState) => {
-      if (nextState === 'active') {
-        unsubscribe();
-        unsubscribe = subscribeSalesFeed(companyId, setState);
-      }
+    let active = true;
+    setError(false);
+    Promise.all([
+      salesRepository().load(companyId),
+      masterDataRepository().list(companyId, 'suppliers'),
+    ]).then(([salesData, suppliers]) => {
+      if (!active) return;
+      setData({
+        customers: salesData.customers,
+        warehouses: salesData.warehouses,
+        suppliers: suppliers.records.filter((r) => !r.incomplete),
+        products: salesData.products,
+        stock: salesData.stock,
+        sales: salesData.sales,
+      });
+    }).catch(() => { if (active) setError(true); });
+    return () => { active = false; };
+  }, [companyId, attempt]);
+
+  const stats = useMemo(() => {
+    const now = new Date();
+    const sales = data?.sales ?? [];
+    const today = sales.filter((s) => s.createdAt && sameDay(s.createdAt, now));
+    const byId = new Map((data?.products ?? []).map((p) => [p.id, p]));
+    const stockByProduct = new Map<string, number>();
+    let inventoryValue = 0;
+    for (const item of data?.stock ?? []) {
+      stockByProduct.set(item.productId, (stockByProduct.get(item.productId) ?? 0) + item.quantity);
+      inventoryValue += item.quantity * amount(byId.get(item.productId)?.input.purchasePrice ?? '');
+    }
+    const lowStock = (data?.products ?? []).filter((p) => {
+      const minimum = amount(p.input.minimumStock);
+      return minimum > 0 && (stockByProduct.get(p.id) ?? 0) <= minimum;
     });
-    return () => {
-      appState.remove();
-      unsubscribe();
+    const days = Array.from({ length: 7 }, (_, i) => {
+      const day = new Date(now.getTime() - (6 - i) * 86400000);
+      return {
+        label: day.toLocaleDateString('ar-IQ', { timeZone: 'Asia/Baghdad', weekday: 'short' }),
+        total: sales.filter((s) => s.createdAt && sameDay(s.createdAt, day))
+          .reduce((sum, s) => sum + s.total, 0),
+      };
+    });
+    return {
+      todayTotal: today.reduce((sum, s) => sum + s.total, 0),
+      todayCash: today.reduce((sum, s) => sum + s.paidAmount, 0),
+      todayCredit: today.reduce((sum, s) => sum + s.remainingAmount, 0),
+      todayCount: today.length,
+      receivables: sales.reduce((sum, s) => sum + s.remainingAmount, 0),
+      inventoryValue, lowStock, days,
+      maxDay: Math.max(1, ...days.map((d) => d.total)),
     };
-  }, [companyId]);
+  }, [data]);
 
-  const messages: Record<Exclude<SalesFeedState['status'], 'ready'>, string> = {
-    loading: 'جارٍ تحميل بيانات المبيعات...',
-    unavailable: 'يلزم إعداد بيانات المبيعات وصلاحيات عرضها قبل حساب الإجمالي.',
-    offline: 'تعذر التحقق من البيانات. تحقق من اتصال الإنترنت.',
-    denied: 'لا تملك صلاحية عرض المبيعات.',
-    error: 'تعذر تحميل بيانات المبيعات بصورة صحيحة. حاول لاحقاً.',
-    'too-many': 'حجم المبيعات كبير للعرض المباشر. يلزم تفعيل الملخصات المجمّعة.',
-  };
-
-  return (
-    <View style={styles.salesBanner}>
-      <Text style={styles.salesTitle}>إجمالي مبيعات اليوم</Text>
-      {state.status === 'ready' ? (
-        <>
-          <Text style={styles.salesUnavailable}>{numberFormat.format(state.summary.total)} د.ع</Text>
-          <Text style={styles.salesDescription}>
-            {state.summary.count === 0
-              ? 'لا توجد مبيعات مسجلة اليوم.'
-              : `عدد المبيعات: ${numberFormat.format(state.summary.count)}`}
-          </Text>
-          <Text style={styles.salesDescription}>
-            نقدي: {numberFormat.format(state.summary.cashAmount)} د.ع · آجل: {numberFormat.format(state.summary.creditAmount)} د.ع
-          </Text>
-          <Text style={styles.salesDescription}>
-            {state.summary.percentageChange === null
-              ? 'المقارنة بالأمس غير متاحة.'
-              : `مقارنة بالأمس: ${state.summary.percentageChange > 0 ? '↑' : state.summary.percentageChange < 0 ? '↓' : '–'} ${numberFormat.format(Math.abs(Number(state.summary.percentageChange.toFixed(1))))}٪`}
-          </Text>
-          <Text style={styles.salesDescription}>
-            آخر تحديث: {state.updatedAt.toLocaleTimeString('ar-IQ', { timeZone: 'Asia/Baghdad', hour: '2-digit', minute: '2-digit' })}
-          </Text>
-        </>
-      ) : (
-        <>
-          <Text style={styles.salesUnavailable}>البيانات غير متاحة حالياً</Text>
-          <Text style={styles.salesDescription}>{messages[state.status]}</Text>
-        </>
-      )}
-    </View>
-  );
-}
-
-function SubscriptionBanner({ trialEndsAt }: { trialEndsAt?: Date }) {
-  return (
-    <DashboardBanner
-      icon="📋"
-      title="الاشتراك"
-      description={trialEndsAt
-        ? `فترة الاختبار العامة حتى ${trialEndsAt.toLocaleString('ar-IQ', { timeZone: 'Asia/Baghdad', dateStyle: 'medium', timeStyle: 'short' })}. ستُحدد إجراءات ما بعد الاختبار لاحقاً.`
-        : 'بيانات الاشتراك غير متاحة حالياً. لم يتم تأكيد حالة التجربة أو التجديد.'}
-    />
-  );
-}
-
-function SmartAlertBanner() {
-  return (
-    <DashboardBanner
-      icon="🔔"
-      title="التنبيهات الذكية"
-      description="ستظهر التنبيهات هنا عند توفر بيانات مؤكدة."
-    />
-  );
-}
-
-function BusinessInsightsBanner() {
-  return (
-    <DashboardBanner
-      icon="💡"
-      title="نصائح لنشاطك"
-      description="ستظهر النصائح عند توفر بيانات كافية للتحليل."
-    />
-  );
-}
-
-function QuickActionsSection() {
-  return (
-    <View style={styles.banner}>
-      <Text style={styles.bannerTitle}>⚡ الإجراءات السريعة</Text>
-      <Text style={styles.bannerDescription}>أنشئ فاتورة بيع واخصم المخزون، أو أدخل كمية مخزون جديدة.</Text>
-      <Link href="/sales" asChild>
-        <Pressable accessibilityRole="button" style={styles.salesLink}>
-          <Text style={styles.salesLinkText}>🧾 المبيعات والمخزون</Text>
-        </Pressable>
-      </Link>
-    </View>
-  );
-}
-
-function MasterDataSection() {
-  const kinds: MasterKind[] = ['customers', 'products', 'warehouses', 'suppliers'];
-  return (
-    <View style={styles.banner}>
-      <Text style={styles.bannerTitle}>إدارة النشاط</Text>
-      <Text style={styles.bannerDescription}>العملاء والمنتجات والمخازن والموردون</Text>
-      <View style={styles.masterGrid}>
-        {kinds.map((kind) => (
-          <Link key={kind} href={{ pathname: '/master-data/[kind]', params: { kind } }} asChild>
-            <Pressable accessibilityRole="button" style={styles.masterLink}>
-              <Text style={styles.masterIcon}>{definitions[kind].icon}</Text>
-              <Text style={styles.masterText}>{definitions[kind].title}</Text>
-            </Pressable>
-          </Link>
-        ))}
-      </View>
-    </View>
-  );
-}
-
-function LicenseContact() {
   const openWhatsApp = async () => {
     try {
-      await Linking.openURL(
-        `https://wa.me/${whatsappNumber}?text=${encodeURIComponent(whatsappMessage)}`,
-      );
-    } catch (error: unknown) {
-      console.error('Unable to open WhatsApp:', error);
+      await Linking.openURL(`https://wa.me/${whatsappNumber}?text=${encodeURIComponent(whatsappMessage)}`);
+    } catch {
       Alert.alert('WhatsApp', 'تعذر فتح واتساب. حاول مرة أخرى.');
     }
   };
 
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel="التواصل عبر واتساب لشراء ترخيص"
-      onPress={openWhatsApp}
-      style={styles.contact}
-    >
-      <Text style={styles.icon}>💬</Text>
-      <View style={styles.bannerContent}>
-        <Text style={styles.bannerTitle}>شراء ترخيص جديد</Text>
-        <Text style={styles.bannerDescription}>تواصل معنا عبر واتساب</Text>
-      </View>
-      <Text style={styles.contactArrow}>‹</Text>
-    </Pressable>
-  );
-}
-
-export function Dashboard({ email, companyId, trialEndsAt }: { email: string | null; companyId: string; trialEndsAt?: Date }) {
-  return (
-    <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView style={styles.safe}>
       <StatusBar style="dark" />
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
         <View style={styles.header}>
-          <Text style={styles.logo}>VIT</Text>
+          <View>
+            <Text style={styles.logo}>VIT</Text>
+            <Text style={styles.brandCaption}>نظام إدارة الأعمال ERP</Text>
+          </View>
           <View style={styles.headerText}>
-            <Text style={styles.greeting}>مرحباً بك</Text>
-            {email && <Text style={styles.userName}>{email}</Text>}
+            <Text style={styles.greeting}>مرحباً بك 👋</Text>
+            {email && <Text style={styles.email}>{email}</Text>}
+            <Text style={styles.date}>
+              {new Date().toLocaleDateString('ar-IQ', {
+                timeZone: 'Asia/Baghdad', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric',
+              })}
+            </Text>
           </View>
         </View>
-        <SalesSummaryBanner key={companyId} companyId={companyId} />
-        <MasterDataSection />
-        <LicenseContact />
-        <QuickActionsSection />
-        <SmartAlertBanner />
-        <SubscriptionBanner trialEndsAt={trialEndsAt} />
-        <BusinessInsightsBanner />
+
+        {!data && !error && (
+          <View style={styles.loading}>
+            <ActivityIndicator color="#246BFD" size="large" />
+            <Text style={styles.muted}>جارٍ تحميل لوحة المعلومات...</Text>
+          </View>
+        )}
+        {error && (
+          <View style={styles.loading}>
+            <Text style={styles.error}>تعذر تحميل بيانات لوحة المعلومات.</Text>
+            <Pressable accessibilityRole="button" style={styles.retry}
+              onPress={() => setAttempt((v) => v + 1)}>
+              <Text style={styles.retryText}>إعادة المحاولة</Text>
+            </Pressable>
+          </View>
+        )}
+
+        <View style={styles.hero}>
+          <View style={styles.heroTop}>
+            <Text style={styles.heroIcon}>💰</Text>
+            <View style={styles.heroText}>
+              <Text style={styles.heroLabel}>مبيعات اليوم</Text>
+              <Text style={styles.heroValue}>{nf.format(stats.todayTotal)} د.ع</Text>
+            </View>
+          </View>
+          <View style={styles.heroStats}>
+            <View style={styles.heroStat}>
+              <Text style={styles.heroStatValue}>{nf.format(stats.todayCount)}</Text>
+              <Text style={styles.heroStatLabel}>فاتورة اليوم</Text>
+            </View>
+            <View style={styles.heroStat}>
+              <Text style={styles.heroStatValue}>{nf.format(stats.todayCash)} د.ع</Text>
+              <Text style={styles.heroStatLabel}>نقدي</Text>
+            </View>
+            <View style={styles.heroStat}>
+              <Text style={styles.heroStatValue}>{nf.format(stats.todayCredit)} د.ع</Text>
+              <Text style={styles.heroStatLabel}>آجل</Text>
+            </View>
+          </View>
+        </View>
+
+        <Text style={styles.section}>إجراءات سريعة</Text>
+        <View style={styles.grid}>
+          <Quick icon="🧾" label="فاتورة بيع" caption="بيع وخصم مخزون" href="/sales" color="#246BFD" />
+          <Quick icon="📦" label="إضافة منتج" caption="منتج وسعر وباركود" href="/master-data/products" color="#16A878" />
+          <Quick icon="👥" label="إضافة عميل" caption="عميل ورقم هاتف" href="/master-data/customers" color="#7C5CFC" />
+          <Quick icon="🏬" label="إدخال مخزون" caption="كمية جديدة للمخزن" href="/sales" color="#EF9847" />
+        </View>
+
+        <Text style={styles.section}>مؤشرات العمل</Text>
+        <View style={styles.grid}>
+          <Kpi icon="📦" label="قيمة المخزون" color="#246BFD" soft="#E8F0FF"
+            value={`${nf.format(stats.inventoryValue)} د.ع`} caption="حسب سعر الشراء" />
+          <Kpi icon="💳" label="ديون العملاء" color="#C0394B" soft="#FDECEA"
+            value={`${nf.format(stats.receivables)} د.ع`} caption="متبقي من الفواتير" />
+          <Kpi icon="⚠️" label="تنبيه مخزون" color="#A85B16" soft="#FFF1E3"
+            value={nf.format(stats.lowStock.length)}
+            caption={stats.lowStock.length
+              ? stats.lowStock.slice(0, 2).map((p) => p.input.name).join('، ')
+              : 'لا توجد منتجات منخفضة'} />
+          <Kpi icon="👥" label="العملاء" color="#16A878" soft="#E4F8F1"
+            value={nf.format(data?.customers.length ?? 0)}
+            caption={`${nf.format(data?.suppliers.length ?? 0)} مورد مسجل`} />
+        </View>
+
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>📈 مبيعات آخر 7 أيام</Text>
+          <View style={styles.chart}>
+            {stats.days.map((day, i) => (
+              <View key={i} style={styles.chartCol}>
+                <Text style={styles.chartValue}>{day.total ? nf.format(day.total) : ''}</Text>
+                <View style={styles.chartTrack}>
+                  <View style={[styles.chartBar, {
+                    height: `${Math.max(4, (day.total / stats.maxDay) * 100)}%`,
+                  }]} />
+                </View>
+                <Text style={styles.chartLabel}>{day.label}</Text>
+              </View>
+            ))}
+          </View>
+          {stats.days.every((d) => d.total === 0) && (
+            <Text style={styles.empty}>
+              لا توجد مبيعات بعد. أنشئ أول فاتورة من زر «فاتورة بيع» وستظهر هنا مباشرة.
+            </Text>
+          )}
+        </View>
+
+        <Text style={styles.section}>أقسام النظام</Text>
+        <View style={styles.grid}>
+          <Module icon="🧾" label="المبيعات والمخزون" count={data?.sales.length ?? 0} href="/sales" />
+          <Module icon="📦" label="المنتجات" count={data?.products.length ?? 0} href="/master-data/products" />
+          <Module icon="👥" label="العملاء" count={data?.customers.length ?? 0} href="/master-data/customers" />
+          <Module icon="🚚" label="الموردون" count={data?.suppliers.length ?? 0} href="/master-data/suppliers" />
+          <Module icon="🏬" label="المخازن" count={data?.warehouses.length ?? 0} href="/master-data/warehouses" />
+          <Pressable accessibilityRole="button" onPress={() => void openWhatsApp()} style={styles.module}>
+            <Text style={styles.moduleIcon}>💬</Text>
+            <Text style={styles.moduleLabel}>شراء ترخيص</Text>
+            <Text style={styles.moduleCount}>تواصل واتساب</Text>
+          </Pressable>
+        </View>
+
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>آخر الفواتير</Text>
+          {!data || data.sales.length === 0
+            ? <Text style={styles.empty}>لا توجد فواتير بعد.</Text>
+            : data.sales.slice(0, 5).map((sale) => (
+              <View key={sale.id} style={styles.invoiceRow}>
+                <View style={styles.invoiceInfo}>
+                  <Text style={styles.invoiceTitle}>{sale.invoiceNumber} — {sale.customerName}</Text>
+                  <Text style={styles.invoiceMeta}>
+                    {sale.warehouseName}
+                    {sale.createdAt
+                      ? ` · ${sale.createdAt.toLocaleString('ar-IQ', { timeZone: 'Asia/Baghdad', dateStyle: 'medium', timeStyle: 'short' })}`
+                      : ''}
+                  </Text>
+                </View>
+                <View>
+                  <Text style={styles.invoiceTotal}>{nf.format(sale.total)} د.ع</Text>
+                  <Text style={sale.remainingAmount > 0 ? styles.debt : styles.paid}>
+                    {sale.remainingAmount > 0 ? `متبقي ${nf.format(sale.remainingAmount)}` : 'مدفوعة ✓'}
+                  </Text>
+                </View>
+              </View>
+            ))}
+        </View>
+
+        <View style={styles.subscription}>
+          <Text style={styles.subIcon}>📋</Text>
+          <View style={styles.subText}>
+            <Text style={styles.subTitle}>الاشتراك</Text>
+            <Text style={styles.subCaption}>
+              {trialEndsAt
+                ? `فترة الاختبار حتى ${trialEndsAt.toLocaleString('ar-IQ', { timeZone: 'Asia/Baghdad', dateStyle: 'medium', timeStyle: 'short' })}`
+                : 'بيانات الاشتراك غير متاحة حالياً.'}
+            </Text>
+          </View>
+        </View>
       </ScrollView>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  safeArea: {
-    backgroundColor: '#F6F8FC',
-    flex: 1,
-  },
-  content: {
-    alignSelf: 'center',
-    maxWidth: 720,
-    paddingBottom: 32,
-    paddingHorizontal: 20,
-    paddingTop: 24,
-    width: '100%',
-  },
-  header: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginBottom: 24,
-  },
-  headerText: {
-    flex: 1,
-    marginLeft: 16,
-  },
-  logo: {
-    color: '#246BFD',
-    fontSize: 26,
-    fontWeight: '800',
-  },
-  greeting: {
-    color: '#718096',
-    fontSize: 14,
-    textAlign: 'right',
-    writingDirection: 'rtl',
-  },
-  userName: {
-    color: '#14213D',
-    fontSize: 16,
-    fontWeight: '700',
-    marginTop: 4,
-    textAlign: 'right',
-  },
-  salesBanner: {
-    backgroundColor: '#246BFD',
-    borderRadius: 22,
-    padding: 20,
-  },
-  salesTitle: {
-    color: '#D9E5FF',
-    fontSize: 14,
-    textAlign: 'right',
-    writingDirection: 'rtl',
-  },
-  salesUnavailable: {
-    color: '#FFFFFF',
-    fontSize: 20,
-    fontWeight: '700',
-    marginTop: 12,
-    textAlign: 'right',
-    writingDirection: 'rtl',
-  },
-  salesDescription: {
-    color: '#D9E5FF',
-    fontSize: 13,
-    lineHeight: 21,
-    marginTop: 8,
-    textAlign: 'right',
-    writingDirection: 'rtl',
-  },
-  banner: {
-    backgroundColor: '#FFFFFF',
-    borderColor: '#E8ECF3',
-    borderRadius: 17,
-    borderWidth: 1,
-    marginTop: 14,
-    padding: 16,
-  },
-  bannerHeading: {
-    alignItems: 'flex-start',
-    flexDirection: 'row-reverse',
-  },
-  masterGrid: { flexDirection: 'row-reverse', flexWrap: 'wrap', marginHorizontal: -4, marginTop: 8 },
-  masterLink: { alignItems: 'center', backgroundColor: '#F2F6FF', borderRadius: 12, flexGrow: 1, margin: 4, minWidth: '43%', padding: 14 },
-  masterIcon: { fontSize: 22 },
-  masterText: { color: '#246BFD', fontWeight: '700', marginTop: 6, textAlign: 'center' },
-  bannerContent: {
-    flex: 1,
-    marginHorizontal: 12,
-  },
-  bannerTitle: {
-    color: '#14213D',
-    fontSize: 15,
-    fontWeight: '700',
-    textAlign: 'right',
-    writingDirection: 'rtl',
-  },
-  bannerDescription: {
-    color: '#718096',
-    fontSize: 13,
-    lineHeight: 21,
-    marginTop: 5,
-    textAlign: 'right',
-    writingDirection: 'rtl',
-  },
-  icon: {
-    fontSize: 21,
-  },
-  contact: {
-    alignItems: 'center',
-    backgroundColor: '#E8F8F1',
-    borderRadius: 17,
-    flexDirection: 'row-reverse',
-    marginTop: 14,
-    padding: 16,
-  },
-  contactArrow: {
-    color: '#138A4A',
-    fontSize: 26,
-  },
-
-  salesLink: {
-    alignItems: 'center',
-    backgroundColor: '#246BFD',
-    borderRadius: 12,
-    marginTop: 14,
-    padding: 14,
-  },
-  salesLinkText: {
-    color: '#FFFFFF',
-    fontSize: 16,
-    fontWeight: '800',
-  },
+  safe: { flex: 1, backgroundColor: '#EEF2F8' },
+  content: { width: '100%', maxWidth: 1080, alignSelf: 'center', paddingHorizontal: 18, paddingTop: 20, paddingBottom: 28 },
+  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 18 },
+  logo: { color: '#246BFD', fontSize: 34, fontWeight: '900', letterSpacing: 1 },
+  brandCaption: { color: '#718096', fontSize: 12, fontWeight: '700' },
+  headerText: { flex: 1, marginLeft: 16 },
+  greeting: { color: '#14213D', fontSize: 22, fontWeight: '800', textAlign: 'right', writingDirection: 'rtl' },
+  email: { color: '#43516A', fontSize: 13, marginTop: 3, textAlign: 'right' },
+  date: { color: '#718096', fontSize: 12, marginTop: 3, textAlign: 'right', writingDirection: 'rtl' },
+  loading: { backgroundColor: '#fff', borderRadius: 18, padding: 22, alignItems: 'center', marginBottom: 16 },
+  muted: { color: '#718096', marginTop: 10 },
+  error: { color: '#B3261E', fontWeight: '700', textAlign: 'center' },
+  retry: { backgroundColor: '#EEF4FF', borderRadius: 10, paddingHorizontal: 18, paddingVertical: 10, marginTop: 12 },
+  retryText: { color: '#246BFD', fontWeight: '800' },
+  hero: { backgroundColor: '#1D5FE0', borderRadius: 24, padding: 22, elevation: 6 },
+  heroTop: { flexDirection: 'row-reverse', alignItems: 'center', gap: 14 },
+  heroIcon: { fontSize: 30, backgroundColor: 'rgba(255,255,255,0.18)', borderRadius: 16, padding: 10, overflow: 'hidden' },
+  heroText: { flex: 1 },
+  heroLabel: { color: '#D9E5FF', fontSize: 14, textAlign: 'right', writingDirection: 'rtl' },
+  heroValue: { color: '#fff', fontSize: 36, fontWeight: '900', textAlign: 'right', writingDirection: 'rtl', marginTop: 2 },
+  heroStats: { flexDirection: 'row-reverse', gap: 10, marginTop: 18 },
+  heroStat: { flex: 1, backgroundColor: 'rgba(255,255,255,0.14)', borderRadius: 14, padding: 12, alignItems: 'center' },
+  heroStatValue: { color: '#fff', fontSize: 15, fontWeight: '800', textAlign: 'center' },
+  heroStatLabel: { color: '#D9E5FF', fontSize: 11, marginTop: 3 },
+  section: { color: '#14213D', fontSize: 19, fontWeight: '900', textAlign: 'right', writingDirection: 'rtl', marginTop: 24, marginBottom: 12 },
+  grid: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 12 },
+  quick: { flexGrow: 1, flexBasis: '46%', minWidth: 150, borderRadius: 20, padding: 18, alignItems: 'flex-end' },
+  quickIcon: { fontSize: 28 },
+  quickLabel: { color: '#fff', fontSize: 18, fontWeight: '900', marginTop: 10, textAlign: 'right' },
+  quickCaption: { color: 'rgba(255,255,255,0.85)', fontSize: 12, marginTop: 3, textAlign: 'right' },
+  kpi: { flexGrow: 1, flexBasis: '46%', minWidth: 150, backgroundColor: '#fff', borderRadius: 20, padding: 16, borderColor: '#E8ECF3', borderWidth: 1, alignItems: 'flex-end' },
+  kpiIcon: { borderRadius: 13, padding: 9 },
+  kpiIconText: { fontSize: 22 },
+  kpiValue: { fontSize: 22, fontWeight: '900', marginTop: 12, textAlign: 'right' },
+  kpiLabel: { color: '#14213D', fontSize: 14, fontWeight: '800', marginTop: 3, textAlign: 'right' },
+  kpiCaption: { color: '#718096', fontSize: 11, marginTop: 3, textAlign: 'right', lineHeight: 16 },
+  card: { backgroundColor: '#fff', borderRadius: 20, padding: 18, marginTop: 16, borderColor: '#E8ECF3', borderWidth: 1 },
+  cardTitle: { color: '#14213D', fontSize: 18, fontWeight: '900', textAlign: 'right', writingDirection: 'rtl' },
+  chart: { flexDirection: 'row-reverse', alignItems: 'flex-end', gap: 8, height: 190, marginTop: 18 },
+  chartCol: { flex: 1, alignItems: 'center', height: '100%' },
+  chartValue: { color: '#43516A', fontSize: 10, fontWeight: '700', height: 16 },
+  chartTrack: { flex: 1, width: '72%', maxWidth: 54, backgroundColor: '#EEF2F8', borderRadius: 10, justifyContent: 'flex-end', overflow: 'hidden' },
+  chartBar: { width: '100%', backgroundColor: '#246BFD', borderRadius: 10 },
+  chartLabel: { color: '#718096', fontSize: 11, fontWeight: '700', marginTop: 7 },
+  empty: { color: '#718096', textAlign: 'right', marginTop: 12, lineHeight: 21 },
+  module: { flexGrow: 1, flexBasis: '30%', minWidth: 104, backgroundColor: '#fff', borderRadius: 18, padding: 16, borderColor: '#E8ECF3', borderWidth: 1, alignItems: 'center' },
+  moduleIcon: { fontSize: 28 },
+  moduleLabel: { color: '#14213D', fontSize: 14, fontWeight: '800', marginTop: 9, textAlign: 'center' },
+  moduleCount: { color: '#718096', fontSize: 11, marginTop: 4 },
+  invoiceRow: { flexDirection: 'row-reverse', justifyContent: 'space-between', alignItems: 'center', gap: 12, borderTopColor: '#E8ECF3', borderTopWidth: 1, paddingVertical: 13 },
+  invoiceInfo: { flex: 1 },
+  invoiceTitle: { color: '#14213D', fontSize: 15, fontWeight: '800', textAlign: 'right' },
+  invoiceMeta: { color: '#718096', fontSize: 11, marginTop: 4, textAlign: 'right' },
+  invoiceTotal: { color: '#14213D', fontSize: 15, fontWeight: '900', textAlign: 'left' },
+  debt: { color: '#C0394B', fontSize: 11, fontWeight: '700', marginTop: 3, textAlign: 'left' },
+  paid: { color: '#16A878', fontSize: 11, fontWeight: '700', marginTop: 3, textAlign: 'left' },
+  subscription: { flexDirection: 'row-reverse', alignItems: 'center', gap: 12, backgroundColor: '#E8F8F1', borderRadius: 18, padding: 16, marginTop: 16 },
+  subIcon: { fontSize: 26 },
+  subText: { flex: 1 },
+  subTitle: { color: '#14213D', fontSize: 15, fontWeight: '900', textAlign: 'right' },
+  subCaption: { color: '#43516A', fontSize: 12, marginTop: 3, textAlign: 'right' },
 });

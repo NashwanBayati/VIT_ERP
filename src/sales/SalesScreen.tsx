@@ -230,6 +230,7 @@ export function SalesScreen() {
   const [discount, setDiscount] = useState('');
   const [paid, setPaid] = useState('');
   const [stockProductId, setStockProductId] = useState('');
+  const [productSearch, setProductSearch] = useState('');
   const [stockQuantity, setStockQuantity] = useState('');
   const [busy, setBusy] = useState<'sale' | 'stock' | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -418,7 +419,22 @@ export function SalesScreen() {
               </View>
 
               <Text style={styles.label}>المنتجات والكميات</Text>
-              {products.map((product) => (
+              <TextInput
+                accessibilityLabel="بحث عن منتج"
+                value={productSearch}
+                onChangeText={setProductSearch}
+                placeholder="🔎 ابحث باسم المنتج أو الباركود أو رقم الصنف"
+                placeholderTextColor="#718096"
+                style={styles.input}
+              />
+              {products
+                .filter((product) => {
+                  const q = productSearch.trim().toLowerCase();
+                  return !q || product.input.name.toLowerCase().includes(q)
+                    || product.sku.includes(q)
+                    || product.input.barcode.includes(q);
+                })
+                .map((product) => (
                 <View key={product.id} style={styles.productRow}>
                   <View style={styles.productInfo}>
                     <Text style={styles.productName}>{product.input.name}</Text>
@@ -429,15 +445,39 @@ export function SalesScreen() {
                       المتاح في المخزن: {numberFormat.format(stockQuantityFor(product.id))} {product.input.unit}
                     </Text>
                   </View>
-                  <TextInput
-                    accessibilityLabel={`كمية ${product.input.name}`}
-                    value={quantities[product.id] ?? ''}
-                    onChangeText={(text) => setQuantities((current) => ({ ...current, [product.id]: text }))}
-                    keyboardType="number-pad"
-                    placeholder="0"
-                    placeholderTextColor="#718096"
-                    style={styles.quantityInput}
-                  />
+                  <View style={styles.stepper}>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`زيادة كمية ${product.input.name}`}
+                      onPress={() => setQuantities((current) => ({
+                        ...current,
+                        [product.id]: String((parseAmount(current[product.id] ?? '') || 0) + 1),
+                      }))}
+                      style={styles.stepButton}
+                    >
+                      <Text style={styles.stepText}>+</Text>
+                    </Pressable>
+                    <TextInput
+                      accessibilityLabel={`كمية ${product.input.name}`}
+                      value={quantities[product.id] ?? ''}
+                      onChangeText={(text) => setQuantities((current) => ({ ...current, [product.id]: text }))}
+                      keyboardType="number-pad"
+                      placeholder="0"
+                      placeholderTextColor="#718096"
+                      style={styles.quantityInput}
+                    />
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`إنقاص كمية ${product.input.name}`}
+                      onPress={() => setQuantities((current) => ({
+                        ...current,
+                        [product.id]: String(Math.max(0, (parseAmount(current[product.id] ?? '') || 0) - 1)),
+                      }))}
+                      style={styles.stepButton}
+                    >
+                      <Text style={styles.stepText}>−</Text>
+                    </Pressable>
+                  </View>
                 </View>
               ))}
 
@@ -586,8 +626,14 @@ const styles = StyleSheet.create({
   productInfo: { flex: 1 },
   productName: { color: '#14213D', fontSize: 16, fontWeight: '700', textAlign: 'right' },
   detail: { color: '#43516A', textAlign: 'right', marginTop: 5, lineHeight: 20 },
+  stepper: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  stepButton: {
+    width: 40, height: 44, borderRadius: 10, backgroundColor: '#246BFD',
+    alignItems: 'center', justifyContent: 'center',
+  },
+  stepText: { color: '#fff', fontSize: 22, fontWeight: '900' },
   quantityInput: {
-    width: 84, borderWidth: 1, borderColor: '#D8E0EB', borderRadius: 10,
+    width: 58, borderWidth: 1, borderColor: '#D8E0EB', borderRadius: 10,
     padding: 11, color: '#14213D', textAlign: 'center', fontSize: 17, fontWeight: '700',
     backgroundColor: '#F6F8FC',
   },

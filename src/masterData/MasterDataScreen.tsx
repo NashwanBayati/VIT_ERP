@@ -15,6 +15,7 @@ export function MasterDataScreen({ kind }: { kind: MasterKind }) {
   const [loadState, setLoadState] = useState<LoadState>('loading');
   const [canEdit, setCanEdit] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const [search, setSearch] = useState('');
   const [moreBusy, setMoreBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [form, setForm] = useState<FormValues | null>(null);
@@ -102,6 +103,14 @@ export function MasterDataScreen({ kind }: { kind: MasterKind }) {
     }
   };
 
+  const visibleRecords = records.filter((record) => {
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
+    return Object.values(record.values).some(
+      (value) => typeof value === 'string' && value.toLowerCase().includes(q),
+    );
+  });
+
   const header = (
     <>
       <View style={styles.top}>
@@ -166,7 +175,20 @@ export function MasterDataScreen({ kind }: { kind: MasterKind }) {
           <Pressable accessibilityRole="button" onPress={refresh} style={styles.secondaryButton}><Text style={styles.secondaryText}>إعادة المحاولة</Text></Pressable>
         </View>
       )}
-      {loadState === 'ready' && records.length === 0 && <Text style={styles.notice}>لا توجد سجلات بعد.</Text>}
+      {loadState === 'ready' && records.length > 0 && (
+        <TextInput
+          accessibilityLabel="بحث في السجلات"
+          value={search}
+          onChangeText={setSearch}
+          placeholder={`🔎 ابحث في ${definition.title} بالاسم أو الهاتف أو الرمز`}
+          placeholderTextColor="#718096"
+          style={styles.searchInput}
+        />
+      )}
+      {loadState === 'ready' && records.length === 0 && <Text style={styles.notice}>لا توجد سجلات بعد. اضغط زر الإضافة أعلاه للبدء.</Text>}
+      {loadState === 'ready' && records.length > 0 && visibleRecords.length === 0 && (
+        <Text style={styles.notice}>لا توجد نتائج مطابقة للبحث.</Text>
+      )}
     </>
   );
 
@@ -175,7 +197,7 @@ export function MasterDataScreen({ kind }: { kind: MasterKind }) {
       <FlatList
         ref={listRef}
         contentContainerStyle={styles.content}
-        data={loadState === 'ready' ? records : []}
+        data={loadState === 'ready' ? visibleRecords : []}
         keyExtractor={(item) => item.id}
         keyboardShouldPersistTaps="handled"
         ListHeaderComponent={header}
@@ -233,4 +255,10 @@ const styles = StyleSheet.create({
   disabled: { opacity: 0.5 },
   error: { color: '#AF3131', textAlign: 'right', writingDirection: 'rtl', lineHeight: 20, marginTop: 10 },
   loading: { marginTop: 24 },
+
+  searchInput: {
+    borderWidth: 1, borderColor: '#D8E0EB', borderRadius: 12, padding: 13,
+    color: '#14213D', textAlign: 'right', fontSize: 16,
+    backgroundColor: '#FFFFFF', marginTop: 14,
+  },
 });

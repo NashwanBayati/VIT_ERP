@@ -1,0 +1,455 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View,
+} from 'react-native';
+import { router } from 'expo-router';
+import { useCompanySession } from '../session/CompanySession';
+import {
+  canManageStock, canSell, salesRepository, SalesValidationError,
+  type RecentSale, type SalesRole, type StockBalance,
+} from './repository';
+import type { MasterRecord } from '../masterData/repository';
+import type { ProductRecord } from '../products/repository';
+
+const numberFormat = new Intl.NumberFormat('ar-IQ');
+
+function parseAmount(text: string): number {
+  const normalized = text.replace(/[٠-٩۰-۹]/g, (digit) => {
+    const code = digit.charCodeAt(0);
+    return String(code >= 0x6f0 ? code - 0x6f0 : code - 0x660);
+  }).replace(/[,\s]/g, '');
+  if (!normalized) return 0;
+  if (!/^\d+$/.test(normalized)) return Number.NaN;
+  return Number(normalized);
+}
+
+function Chip({ label, active, onPress }: { label: string; active: boolean; onPress: () => void }) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ selected: active }}
+      onPress={onPress}
+      style={[styles.chip, active && styles.chipActive]}
+    >
+      <Text style={[styles.chipText, active && styles.chipTextActive]}>{label}</Text>
+    </Pressable>
+  );
+}
+
+function ActionButton({
+  label, onPress, disabled = false, secondary = false,
+}: {
+  label: string; onPress: () => void; disabled?: boolean; secondary?: boolean;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ disabled }}
+      disabled={disabled}
+      onPress={onPress}
+      style={[secondary ? styles.secondaryButton : styles.primaryButton, disabled && styles.disabled]}
+    >
+      <Text style={secondary ? styles.secondaryText : styles.primaryText}>{label}</Text>
+    </Pressable>
+  );
+}
+
+export function SalesScreen() {
+  const { companyId, user } = useCompanySession();
+  const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [role, setRole] = useState<SalesRole>(null);
+  const [customers, setCustomers] = useState<MasterRecord[]>([]);
+  const [warehouses, setWarehouses] = useState<MasterRecord[]>([]);
+  const [products, setProducts] = useState<ProductRecord[]>([]);
+  const [stock, setStock] = useState<StockBalance[]>([]);
+  const [sales, setSales] = useState<RecentSale[]>([]);
+  const [warehouseId, setWarehouseId] = useState('');
+  const [customerId, setCustomerId] = useState('');
+  const [quantities, setQuantities] = useState<Record<string, string>>({});
+  const [discount, setDiscount] = useState('');
+  const [paid, setPaid] = useState('');
+  const [stockProductId, setStockProductId] = useState('');
+  const [stockQuantity, setStockQuantity] = useState('');
+  const [busy, setBusy] = useState<'sale' | 'stock' | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const mounted = useRef(false);
+
+  useEffect(() => {
+    let active = true;
+    mounted.current = true;
+    setState('loading');
+    salesRepository().load(companyId, user.uid)
+      .then((data) => {
+        if (!active) return;
+        setRole(data.role);
+        setCustomers(data.customers);
+        setWarehouses(data.warehouses);
+        setProducts(data.products);
+        setStock(data.stock);
+        setSales(data.sales);
+        setWarehouseId((current) => current || data.warehouses[0]?.id || '');
+        setStockProductId((current) => current || data.products[0]?.id || '');
+        setState('ready');
+      })
+      .catch(() => {
+        if (active) setState('error');
+      });
+    return () => {
+      active = false;
+      mounted.current = false;
+    };
+  }, [companyId, user.uid, attempt]);
+
+  const stockQuantityFor = (productId: string) =>
+    stock.find((item) => item.warehouseId === warehouseId && item.productId === productId)?.quantity ?? 0;
+
+  const totals = useMemo(() => {
+    let subtotal = 0;
+    let itemCount = 0;
+    for (const product of products) {
+      const quantity = parseAmount(quantities[product.id] ?? '');
+      const price = parseAmount(product.input.salePrice);
+      if (Number.isSafeInteger(quantity) && quantity > 0 && Number.isSafeInteger(price)) {
+        subtotal += quantity * price;
+        itemCount += 1;
+      }
+    }
+    const discountValue = parseAmount(discount);
+    const paidValue = parseAmount(paid);
+    const total = Number.isSafeInteger(discountValue) ? Math.max(0, subtotal - discountValue) : subtotal;
+    const remaining = Number.isSafeInteger(paidValue) ? Math.max(0, total - paidValue) : total;
+    return { subtotal, total, remaining, itemCount };
+  }, [products, quantities, discount, paid]);
+
+  const refresh = () => setAttempt((value) => value + 1);
+
+  const saveSale = async () => {
+    if (busy) return;
+    setBusy('sale');
+    setMessage(null);
+    setSuccess(null);
+    try {
+      const result = await salesRepository().createSale(companyId, user.uid, {
+        warehouseId,
+        customerId: customerId || undefined,
+        items: products
+          .map((product) => ({ productId: product.id, quantity: parseAmount(quantities[product.id] ?? '') }))
+          .filter((item) => item.quantity > 0),
+        discount: parseAmount(discount),
+        paidAmount: parseAmount(paid),
+      });
+      if (!mounted.current) return;
+      setQuantities({});
+      setDiscount('');
+      setPaid('');
+      setSuccess(
+        `تم حفظ الفاتورة ${result.invoiceNumber} بمبلغ ${numberFormat.format(result.total)} د.ع` +
+        (result.remainingAmount > 0
+          ? `، والمتبقي على العميل ${numberFormat.format(result.remainingAmount)} د.ع.`
+          : '، مدفوعة بالكامل.'),
+      );
+      refresh();
+    } catch (error) {
+      if (mounted.current) {
+        setMessage(error instanceof SalesValidationError
+          ? error.message
+          : 'تعذر حفظ الفاتورة. تحقق من الاتصال والصلاحيات والمخزون وحاول مجدداً.');
+      }
+    } finally {
+      if (mounted.current) setBusy(null);
+    }
+  };
+
+  const saveStock = async () => {
+    if (busy) return;
+    setBusy('stock');
+    setMessage(null);
+    setSuccess(null);
+    try {
+      const next = await salesRepository().addStock(companyId, user.uid, {
+        warehouseId,
+        productId: stockProductId,
+        quantity: parseAmount(stockQuantity),
+      });
+      if (!mounted.current) return;
+      const productName = products.find((product) => product.id === stockProductId)?.input.name ?? 'المنتج';
+      setStockQuantity('');
+      setSuccess(`تم إدخال المخزون. رصيد «${productName}» في المخزن المختار الآن ${numberFormat.format(next)}.`);
+      refresh();
+    } catch (error) {
+      if (mounted.current) {
+        setMessage(error instanceof SalesValidationError
+          ? error.message
+          : 'تعذر إدخال المخزون. تحقق من الاتصال والصلاحيات وحاول مجدداً.');
+      }
+    } finally {
+      if (mounted.current) setBusy(null);
+    }
+  };
+
+  return (
+    <SafeAreaView style={styles.safe}>
+      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+        <View style={styles.top}>
+          <ActionButton
+            label="الرئيسية ‹"
+            secondary
+            onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))}
+          />
+          <Text style={styles.title}>🧾 المبيعات والمخزون</Text>
+        </View>
+        <Text style={styles.intro}>
+          أنشئ فاتورة بيع وسيُخصم المخزون تلقائياً من المخزن المختار، أو أدخل كمية افتتاحية للمنتجات.
+        </Text>
+
+        {success && <Text accessibilityRole="alert" style={styles.success}>{success}</Text>}
+        {message && <Text accessibilityRole="alert" style={styles.error}>{message}</Text>}
+        {state === 'loading' && <ActivityIndicator style={styles.loading} color="#246BFD" size="large" />}
+        {state === 'error' && (
+          <View style={styles.card}>
+            <Text style={styles.error}>تعذر تحميل بيانات المبيعات. تحقق من الاتصال أو الصلاحيات.</Text>
+            <ActionButton label="إعادة المحاولة" secondary onPress={refresh} />
+          </View>
+        )}
+
+        {state === 'ready' && (
+          <>
+            {(warehouses.length === 0 || products.length === 0) && (
+              <Text style={styles.notice}>
+                قبل إنشاء فاتورة، أضف مخزناً ومنتجاً واحداً على الأقل من إدارة النشاط في الرئيسية.
+              </Text>
+            )}
+            {!canSell(role) && (
+              <Text style={styles.notice}>صلاحيتك الحالية لا تتيح إنشاء فواتير البيع.</Text>
+            )}
+
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>فاتورة بيع جديدة</Text>
+
+              <Text style={styles.label}>المخزن *</Text>
+              <View style={styles.chips}>
+                {warehouses.map((warehouse) => (
+                  <Chip
+                    key={warehouse.id}
+                    label={warehouse.values.name}
+                    active={warehouseId === warehouse.id}
+                    onPress={() => setWarehouseId(warehouse.id)}
+                  />
+                ))}
+              </View>
+
+              <Text style={styles.label}>العميل</Text>
+              <View style={styles.chips}>
+                <Chip label="زبون نقدي" active={!customerId} onPress={() => setCustomerId('')} />
+                {customers.map((customer) => (
+                  <Chip
+                    key={customer.id}
+                    label={customer.values.name}
+                    active={customerId === customer.id}
+                    onPress={() => setCustomerId(customer.id)}
+                  />
+                ))}
+              </View>
+
+              <Text style={styles.label}>المنتجات والكميات</Text>
+              {products.map((product) => (
+                <View key={product.id} style={styles.productRow}>
+                  <View style={styles.productInfo}>
+                    <Text style={styles.productName}>{product.input.name}</Text>
+                    <Text style={styles.detail}>
+                      رقم الصنف {product.sku} · السعر {numberFormat.format(parseAmount(product.input.salePrice) || 0)} د.ع
+                    </Text>
+                    <Text style={styles.detail}>
+                      المتاح في المخزن: {numberFormat.format(stockQuantityFor(product.id))} {product.input.unit}
+                    </Text>
+                  </View>
+                  <TextInput
+                    accessibilityLabel={`كمية ${product.input.name}`}
+                    value={quantities[product.id] ?? ''}
+                    onChangeText={(text) => setQuantities((current) => ({ ...current, [product.id]: text }))}
+                    keyboardType="number-pad"
+                    placeholder="0"
+                    placeholderTextColor="#718096"
+                    style={styles.quantityInput}
+                  />
+                </View>
+              ))}
+
+              <Text style={styles.label}>الخصم (د.ع)</Text>
+              <TextInput
+                accessibilityLabel="الخصم"
+                value={discount}
+                onChangeText={setDiscount}
+                keyboardType="number-pad"
+                placeholder="0"
+                placeholderTextColor="#718096"
+                style={styles.input}
+              />
+              <Text style={styles.label}>المبلغ المدفوع (د.ع)</Text>
+              <TextInput
+                accessibilityLabel="المبلغ المدفوع"
+                value={paid}
+                onChangeText={setPaid}
+                keyboardType="number-pad"
+                placeholder="0"
+                placeholderTextColor="#718096"
+                style={styles.input}
+              />
+              <ActionButton
+                label="دفع كامل"
+                secondary
+                disabled={totals.total <= 0}
+                onPress={() => setPaid(String(totals.total))}
+              />
+
+              <View style={styles.totals}>
+                <Text style={styles.totalLine}>المجموع قبل الخصم: {numberFormat.format(totals.subtotal)} د.ع</Text>
+                <Text style={styles.totalStrong}>إجمالي الفاتورة: {numberFormat.format(totals.total)} د.ع</Text>
+                <Text style={styles.totalLine}>المتبقي: {numberFormat.format(totals.remaining)} د.ع</Text>
+              </View>
+
+              <ActionButton
+                label={busy === 'sale' ? 'جارٍ حفظ الفاتورة وخصم المخزون...' : 'حفظ الفاتورة وخصم المخزون'}
+                disabled={busy !== null || !canSell(role) || !warehouseId || totals.itemCount === 0}
+                onPress={() => void saveSale()}
+              />
+            </View>
+
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>إدخال كمية مخزون</Text>
+              <Text style={styles.detail}>
+                استخدمها للكمية الافتتاحية أو عند استلام بضاعة، وستُسجل كحركة مخزون في المخزن المختار أعلاه.
+              </Text>
+              {!canManageStock(role) && (
+                <Text style={styles.notice}>صلاحيتك الحالية لا تتيح إدخال المخزون.</Text>
+              )}
+              <Text style={styles.label}>المنتج</Text>
+              <View style={styles.chips}>
+                {products.map((product) => (
+                  <Chip
+                    key={product.id}
+                    label={product.input.name}
+                    active={stockProductId === product.id}
+                    onPress={() => setStockProductId(product.id)}
+                  />
+                ))}
+              </View>
+              <Text style={styles.label}>الكمية المضافة</Text>
+              <TextInput
+                accessibilityLabel="الكمية المضافة للمخزون"
+                value={stockQuantity}
+                onChangeText={setStockQuantity}
+                keyboardType="number-pad"
+                placeholder="مثال: 100"
+                placeholderTextColor="#718096"
+                style={styles.input}
+              />
+              <ActionButton
+                label={busy === 'stock' ? 'جارٍ إدخال المخزون...' : 'إضافة الكمية إلى المخزون'}
+                disabled={busy !== null || !canManageStock(role) || !warehouseId || !stockProductId}
+                onPress={() => void saveStock()}
+              />
+            </View>
+
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>أرصدة المخزون</Text>
+              {stock.length === 0
+                ? <Text style={styles.detail}>لا توجد أرصدة مخزون بعد. أدخل كمية افتتاحية أولاً.</Text>
+                : stock.map((item) => {
+                  const product = products.find((record) => record.id === item.productId);
+                  const warehouse = warehouses.find((record) => record.id === item.warehouseId);
+                  return (
+                    <Text key={item.id} style={styles.detail}>
+                      {product?.input.name ?? 'منتج'} — {warehouse?.values.name ?? 'مخزن'}: {numberFormat.format(item.quantity)} {product?.input.unit ?? ''}
+                    </Text>
+                  );
+                })}
+            </View>
+
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>آخر الفواتير</Text>
+              {sales.length === 0
+                ? <Text style={styles.detail}>لا توجد فواتير بيع بعد.</Text>
+                : sales.map((sale) => (
+                  <View key={sale.id} style={styles.saleRow}>
+                    <Text style={styles.productName}>{sale.invoiceNumber} — {sale.customerName}</Text>
+                    <Text style={styles.detail}>
+                      {sale.warehouseName} · {numberFormat.format(sale.itemCount)} صنف · الإجمالي {numberFormat.format(sale.total)} د.ع
+                    </Text>
+                    <Text style={styles.detail}>
+                      المدفوع {numberFormat.format(sale.paidAmount)} د.ع · المتبقي {numberFormat.format(sale.remainingAmount)} د.ع
+                      {sale.createdAt
+                        ? ` · ${sale.createdAt.toLocaleString('ar-IQ', { timeZone: 'Asia/Baghdad', dateStyle: 'medium', timeStyle: 'short' })}`
+                        : ''}
+                    </Text>
+                  </View>
+                ))}
+            </View>
+          </>
+        )}
+      </ScrollView>
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  safe: { flex: 1, backgroundColor: '#F6F8FC' },
+  content: {
+    width: '100%', maxWidth: 720, alignSelf: 'center',
+    paddingHorizontal: 20, paddingTop: 24, paddingBottom: 36,
+  },
+  top: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 12 },
+  title: { color: '#14213D', fontSize: 23, fontWeight: '800', textAlign: 'right', writingDirection: 'rtl' },
+  intro: { color: '#718096', textAlign: 'right', marginTop: 8, lineHeight: 21 },
+  card: { backgroundColor: '#fff', borderRadius: 16, padding: 16, marginTop: 14 },
+  cardTitle: { color: '#14213D', fontSize: 19, fontWeight: '700', textAlign: 'right' },
+  label: { color: '#263853', fontWeight: '700', textAlign: 'right', marginTop: 16, marginBottom: 8 },
+  chips: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 8 },
+  chip: {
+    backgroundColor: '#EEF4FF', borderColor: '#D8E0EB', borderWidth: 1,
+    borderRadius: 999, paddingHorizontal: 14, paddingVertical: 9,
+  },
+  chipActive: { backgroundColor: '#246BFD', borderColor: '#246BFD' },
+  chipText: { color: '#246BFD', fontWeight: '700' },
+  chipTextActive: { color: '#fff' },
+  productRow: {
+    flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between',
+    gap: 12, borderTopColor: '#E8ECF3', borderTopWidth: 1, paddingVertical: 12,
+  },
+  productInfo: { flex: 1 },
+  productName: { color: '#14213D', fontSize: 16, fontWeight: '700', textAlign: 'right' },
+  detail: { color: '#43516A', textAlign: 'right', marginTop: 5, lineHeight: 20 },
+  quantityInput: {
+    width: 84, borderWidth: 1, borderColor: '#D8E0EB', borderRadius: 10,
+    padding: 11, color: '#14213D', textAlign: 'center', fontSize: 17, fontWeight: '700',
+    backgroundColor: '#F6F8FC',
+  },
+  input: {
+    borderWidth: 1, borderColor: '#D8E0EB', borderRadius: 10, padding: 12,
+    color: '#14213D', textAlign: 'right', fontSize: 16, backgroundColor: '#F6F8FC',
+  },
+  primaryButton: { backgroundColor: '#246BFD', borderRadius: 12, padding: 14, marginTop: 16, alignItems: 'center' },
+  primaryText: { color: '#fff', fontWeight: '800', fontSize: 16 },
+  secondaryButton: { backgroundColor: '#EEF4FF', borderRadius: 12, padding: 12, marginTop: 10, alignItems: 'center' },
+  secondaryText: { color: '#246BFD', fontWeight: '700' },
+  disabled: { opacity: 0.5 },
+  totals: { backgroundColor: '#F6F8FC', borderRadius: 12, padding: 14, marginTop: 16 },
+  totalLine: { color: '#43516A', textAlign: 'right', marginTop: 4 },
+  totalStrong: { color: '#14213D', fontSize: 18, fontWeight: '800', textAlign: 'right', marginTop: 6 },
+  notice: {
+    color: '#806018', backgroundColor: '#FFF8E7', borderRadius: 10,
+    padding: 12, textAlign: 'right', marginTop: 12, lineHeight: 21,
+  },
+  success: {
+    color: '#0B6B4F', backgroundColor: '#E4F8F1', borderRadius: 10,
+    padding: 12, textAlign: 'right', marginTop: 12, lineHeight: 21, fontWeight: '700',
+  },
+  error: {
+    color: '#B3261E', backgroundColor: '#FDECEA', borderRadius: 10,
+    padding: 12, textAlign: 'right', marginTop: 12, lineHeight: 21,
+  },
+  loading: { margin: 28 },
+  saleRow: { borderTopColor: '#E8ECF3', borderTopWidth: 1, paddingVertical: 12 },
+});

@@ -1,13 +1,13 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Stack, type ErrorBoundaryProps } from 'expo-router';
 import App from '../../App';
+import { BottomNav } from '../components/BottomNav';
 
 export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
   return (
     <View style={styles.errorWrap}>
       <Text style={styles.errorTitle}>حدث خطأ في تشغيل VIT</Text>
       <Text style={styles.errorText}>{error.message}</Text>
-      <Text style={styles.errorStack}>{error.stack ?? ''}</Text>
       <Pressable accessibilityRole="button" onPress={retry} style={styles.retry}>
         <Text style={styles.retryText}>إعادة المحاولة</Text>
       </Pressable>
@@ -22,6 +22,7 @@ export default function RootLayout() {
         <View style={{ flex: 1, minHeight: 0 }}>
           <Stack screenOptions={{ headerShown: false }} />
         </View>
+        <BottomNav />
       </View>
     </App>
   );

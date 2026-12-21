@@ -1,10 +1,10 @@
 import { StatusBar } from 'expo-status-bar';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import {
   ActivityIndicator, Alert, Linking, Pressable, SafeAreaView, ScrollView,
   StyleSheet, Text, View,
 } from 'react-native';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { masterDataRepository, type MasterRecord } from '../masterData/repository';
 import { salesRepository, type RecentSale, type StockBalance } from '../sales/repository';
 import type { ProductRecord } from '../products/repository';
@@ -97,6 +97,10 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
     }).catch(() => { if (active) setError(true); });
     return () => { active = false; };
   }, [companyId, attempt]);
+
+  useFocusEffect(useCallback(() => {
+    setAttempt((value) => value + 1);
+  }, []));
 
   const stats = useMemo(() => {
     const now = new Date();

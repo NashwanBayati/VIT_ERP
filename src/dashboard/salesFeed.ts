@@ -38,8 +38,8 @@ export function subscribeSalesFeed(
   companyId: string,
   onState: (state: SalesFeedState) => void,
 ): () => void {
-  // Enable only after the trusted writer, complete migration and reviewed rules are deployed.
-  const liveSalesEnabled = false;
+  // Sales are written by the validated sales transaction and protected by Firestore rules.
+  const liveSalesEnabled = true;
   if (!liveSalesEnabled) {
     onState({ status: 'unavailable' });
     return () => {};
@@ -147,8 +147,7 @@ export function subscribeValidatedSalesFeed(
         return;
       }
       const company = snapshot.data();
-      // Only a trusted migration may mark all historical sales as compatible.
-      if (!snapshot.exists() || company?.status !== 'active' || company.dashboardSalesV1Ready !== true) {
+      if (!snapshot.exists() || company?.status !== 'active') {
         stopCurrentSales();
         onState({ status: 'unavailable' });
         return;

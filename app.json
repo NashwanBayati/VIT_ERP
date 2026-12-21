@@ -2,14 +2,18 @@
   "expo": {
     "name": "VIT",
     "slug": "VIT",
+    "scheme": "vit",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "bundleIdentifier": "com.vit.erp"
     },
     "android": {
+      "package": "com.vit.erp",
+      "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -18,6 +22,20 @@
       },
       "predictiveBackGestureEnabled": false
     },
+    "plugins": [
+      "expo-router",
+      "@react-native-firebase/app",
+      "@react-native-firebase/auth",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "يسمح VIT باختيار صور المنتجات من جهازك.",
+          "microphonePermission": false
+        }
+      ],
+      "./plugins/withKotlinVersion",
+      "expo-status-bar"
+    ],
     "web": {
       "favicon": "./assets/favicon.png"
     }

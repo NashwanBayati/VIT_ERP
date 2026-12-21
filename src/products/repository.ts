@@ -1,0 +1,151 @@
+import type { Firestore } from 'firebase/firestore';
+import { getFirebaseDb } from '../firebase';
+import { type ProductInput, validateProduct } from './productModel';
+import {
+  collection, deleteField, doc, documentId, getDocFromServer, getDocsFromServer, limit,
+  orderBy, query, runTransaction, serverTimestamp, setDoc, startAfter,
+} from './firestoreApi';
+
+export type CategoryRecord = { id: string; name: string };
+export type ProductRecord = {
+  id: string;
+  sku: string;
+  input: ProductInput;
+  editorName?: string;
+  imageId?: string;
+};
+
+function text(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
+function amount(value: unknown): string {
+  if (value === undefined) return '';
+  if (!Number.isSafeInteger(value) || typeof value !== 'number' || value < 0) throw new Error('Invalid product amount');
+  return String(value);
+}
+
+export function createProductRepository(db: Firestore) {
+  return {
+    async categories(companyId: string): Promise<CategoryRecord[]> {
+      const result = await getDocsFromServer(query(
+        collection(db, 'companies', companyId, 'categories'), orderBy(documentId()), limit(500),
+      ));
+      if (result.size === 500) throw new Error('Too many categories to display safely');
+      return result.docs.map((item) => {
+        const data = item.data();
+        if (typeof data.name !== 'string' || !data.name.trim() || data.status !== 'active') throw new Error('Invalid category');
+        return { id: item.id, name: data.name };
+      });
+    },
+    async addCategory(companyId: string, categoryName: string): Promise<void> {
+      const name = categoryName.trim();
+      if (!name || name.length > 120) throw new Error('اسم التصنيف مطلوب ويجب ألا يتجاوز 120 حرفاً.');
+      await setDoc(doc(collection(db, 'companies', companyId, 'categories')), {
+        name, status: 'active', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      });
+    },
+    async list(companyId: string, afterId?: string): Promise<{ records: ProductRecord[]; nextId: string | null }> {
+      const base = collection(db, 'companies', companyId, 'products');
+      const constraints = afterId
+        ? [orderBy(documentId()), startAfter(afterId), limit(50)]
+        : [orderBy(documentId()), limit(50)];
+      const snapshot = await getDocsFromServer(query(base, ...constraints));
+      const editorIds = new Set<string>();
+      const records = snapshot.docs.map((item) => {
+        const data = item.data();
+        if (
+          typeof data.name !== 'string' || !data.name.trim() || typeof data.unit !== 'string' ||
+          !data.unit.trim() || typeof data.sku !== 'string' || !/^[1-9]\d*$/.test(data.sku) ||
+          (data.status !== 'active' && data.status !== 'inactive') ||
+          (data.imageId !== undefined && (typeof data.imageId !== 'string' || !/^[A-Za-z0-9]{20}$/.test(data.imageId)))
+        ) throw new Error('Invalid product record');
+        const updatedBy = text(data.updatedBy);
+        if (updatedBy && !updatedBy.includes('/')) editorIds.add(updatedBy);
+        return {
+          id: item.id,
+          sku: data.sku,
+          imageId: data.imageId as string | undefined,
+          input: {
+            name: data.name, unit: data.unit, barcode: text(data.barcode),
+            description: text(data.description), notes: text(data.notes),
+            categoryId: text(data.categoryId), status: data.status,
+            purchasePrice: amount(data.purchasePrice), salePrice: amount(data.salePrice),
+            minimumStock: amount(data.minimumStock),
+          },
+          updatedBy,
+        };
+      });
+      const names = new Map(await Promise.all([...editorIds].map(async (id) => {
+        const member = await getDocFromServer(doc(db, 'companies', companyId, 'members', id));
+        const name = member.data()?.displayName;
+        return [id, typeof name === 'string' && name.trim() ? name.trim() : 'غير متاح'] as const;
+      })));
+      const result: ProductRecord[] = records.map(({ updatedBy, ...record }) => ({
+        ...record, editorName: updatedBy ? names.get(updatedBy) ?? 'غير متاح' : undefined,
+      }));
+      return { records: result, nextId: result.length === 50 ? result[result.length - 1].id : null };
+    },
+    async create(companyId: string, input: ProductInput, userId: string): Promise<string> {
+      const values = validateProduct(input);
+      if (!userId) throw new Error('Missing product editor');
+      const product = doc(collection(db, 'companies', companyId, 'products'));
+      const counter = doc(db, 'companies', companyId, 'sequences', 'products');
+      await runTransaction(db, async (transaction) => {
+        const current = await transaction.get(counter);
+        const previous = current.exists() ? current.data().lastNumber : 99;
+        if (!Number.isSafeInteger(previous) || previous < 99 || previous >= Number.MAX_SAFE_INTEGER) {
+          throw new Error('Invalid product numbering sequence');
+        }
+        const next = previous + 1;
+        transaction.set(counter, { lastNumber: next, productId: product.id });
+        transaction.set(product, {
+          ...values, sku: String(next), createdBy: userId, updatedBy: userId,
+          createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+        });
+      });
+      return product.id;
+    },
+    async update(companyId: string, id: string, input: ProductInput, userId: string): Promise<void> {
+      const values = validateProduct(input);
+      if (!userId) throw new Error('Missing product editor');
+      const product = doc(db, 'companies', companyId, 'products', id);
+      await runTransaction(db, async (transaction) => {
+        const existing = await transaction.get(product);
+        if (!existing.exists()) throw new Error('Product no longer exists');
+        transaction.update(product, {
+          ...values,
+          purchasePrice: values.purchasePrice ?? deleteField(),
+          salePrice: values.salePrice ?? deleteField(),
+          minimumStock: values.minimumStock ?? deleteField(),
+          updatedBy: userId, updatedAt: serverTimestamp(),
+        });
+      });
+    },
+    newImageId(companyId: string, productId: string): string {
+      return doc(collection(db, 'companies', companyId, 'products', productId, 'imageIds')).id;
+    },
+    async imageId(companyId: string, productId: string): Promise<string | undefined> {
+      const product = await getDocFromServer(doc(db, 'companies', companyId, 'products', productId));
+      if (!product.exists()) throw new Error('Product no longer exists');
+      const imageId = product.data().imageId;
+      if (imageId !== undefined && (typeof imageId !== 'string' || !/^[A-Za-z0-9]{20}$/.test(imageId))) {
+        throw new Error('Invalid image reference');
+      }
+      return imageId;
+    },
+    async setImage(companyId: string, productId: string, oldImageId: string | undefined, imageId: string | undefined, userId: string): Promise<void> {
+      await runTransaction(db, async (transaction) => {
+        const product = doc(db, 'companies', companyId, 'products', productId);
+        const existing = await transaction.get(product);
+        if (!existing.exists()) throw new Error('Product no longer exists');
+        if (existing.data().imageId !== oldImageId) throw new Error('Product image changed concurrently');
+        transaction.update(product, { imageId: imageId ?? deleteField(), updatedBy: userId, updatedAt: serverTimestamp() });
+      });
+    },
+  };
+}
+
+export function productRepository() {
+  return createProductRepository(getFirebaseDb());
+}

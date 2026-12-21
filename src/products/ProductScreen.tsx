@@ -1,0 +1,265 @@
+import { useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, FlatList, Image, Pressable, SafeAreaView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { router } from 'expo-router';
+import * as ImagePicker from 'expo-image-picker';
+import { useCompanySession } from '../session/CompanySession';
+import { masterDataRepository } from '../masterData/repository';
+import { emptyProduct, ProductValidationError, validateProduct, type ProductInput } from './productModel';
+import { deleteProductImage, loadProductImage, uploadProductImage } from './productImages';
+import { productRepository, type CategoryRecord, type ProductRecord } from './repository';
+
+// Keep in sync with the deployed Firestore and Storage rules.
+const PRODUCT_WRITES_ENABLED = true;
+
+const fields: { key: keyof ProductInput; label: string; required?: boolean; numeric?: boolean; multiline?: boolean }[] = [
+  { key: 'name', label: 'اسم المنتج', required: true },
+  { key: 'unit', label: 'الوحدة', required: true },
+  { key: 'barcode', label: 'الباركود' },
+  { key: 'description', label: 'الوصف', multiline: true },
+  { key: 'purchasePrice', label: 'سعر الشراء (د.ع)', numeric: true },
+  { key: 'salePrice', label: 'سعر البيع (د.ع)', numeric: true },
+  { key: 'minimumStock', label: 'الحد الأدنى للمخزون', numeric: true },
+  { key: 'notes', label: 'ملاحظات', multiline: true },
+];
+
+function ProductImage({ companyId, productId, imageId }: { companyId: string; productId: string; imageId: string }) {
+  const [image, setImage] = useState<{ uri: string; dispose: () => void } | null>(null);
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    let active = true;
+    let loaded: { uri: string; dispose: () => void } | undefined;
+    loadProductImage(companyId, productId, imageId).then((result) => {
+      if (active) { loaded = result; setImage(result); } else result.dispose();
+    }).catch(() => { if (active) setError(true); });
+    return () => { active = false; loaded?.dispose(); };
+  }, [companyId, productId, imageId]);
+  if (error) return <Text style={styles.error}>تعذر تحميل الصورة. تحقق من الاتصال والصلاحيات.</Text>;
+  if (!image) return <ActivityIndicator color="#246BFD" />;
+  return <Image source={{ uri: image.uri }} style={styles.image} accessibilityLabel="صورة المنتج" />;
+}
+
+function Button({ label, onPress, disabled = false, secondary = false }: {
+  label: string; onPress: () => void; disabled?: boolean; secondary?: boolean;
+}) {
+  return <Pressable accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled}
+    style={[secondary ? styles.secondaryButton : styles.button, disabled && styles.disabled]} onPress={onPress}>
+    <Text style={secondary ? styles.secondaryText : styles.buttonText}>{label}</Text>
+  </Pressable>;
+}
+
+export function ProductScreen() {
+  const { companyId, user } = useCompanySession();
+  const [records, setRecords] = useState<ProductRecord[]>([]);
+  const [categories, setCategories] = useState<CategoryRecord[]>([]);
+  const [nextId, setNextId] = useState<string | null>(null);
+  const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [canEdit, setCanEdit] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [moreBusy, setMoreBusy] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const [form, setForm] = useState<ProductInput | null>(null);
+  const [editing, setEditing] = useState<{ id: string; imageId?: string } | null>(null);
+  const [selectedImage, setSelectedImage] = useState<ImagePicker.ImagePickerAsset | null>(null);
+  const [removeImage, setRemoveImage] = useState(false);
+  const [categoryName, setCategoryName] = useState('');
+  const generation = useRef(0);
+  const mounted = useRef(false);
+  const listRef = useRef<FlatList<ProductRecord>>(null);
+
+  useEffect(() => {
+    let active = true;
+    mounted.current = true;
+    generation.current += 1;
+    Promise.all([
+      productRepository().list(companyId),
+      productRepository().categories(companyId),
+      masterDataRepository().canEdit(companyId, user.uid),
+    ]).then(([page, list, allowed]) => {
+      if (!active) return;
+      setRecords(page.records); setNextId(page.nextId); setCategories(list); setCanEdit(allowed); setState('ready');
+    }).catch(() => { if (active) setState('error'); });
+    return () => { active = false; mounted.current = false; generation.current += 1; };
+  }, [companyId, user.uid, attempt]);
+
+  const refresh = () => {
+    generation.current += 1; setMoreBusy(false); setState('loading'); setAttempt((value) => value + 1);
+  };
+  const loadMore = async () => {
+    if (!nextId || moreBusy) return;
+    const request = generation.current;
+    setMoreBusy(true);
+    try {
+      const page = await productRepository().list(companyId, nextId);
+      if (!mounted.current || request !== generation.current) return;
+      setRecords((current) => [...current, ...page.records.filter((item) => !current.some((old) => old.id === item.id))]);
+      setNextId(page.nextId);
+    } catch {
+      if (mounted.current && request === generation.current) setMessage('تعذر تحميل المزيد. تحقق من الاتصال وحاول مجدداً.');
+    } finally {
+      if (mounted.current && request === generation.current) setMoreBusy(false);
+    }
+  };
+  const pickImage = async () => {
+    try {
+      const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 1 });
+      if (!result.canceled) { setSelectedImage(result.assets[0]); setRemoveImage(false); }
+    } catch { setMessage('تعذر اختيار الصورة من الجهاز.'); }
+  };
+  const addCategory = async () => {
+    if (!canEdit || !PRODUCT_WRITES_ENABLED || saving) return;
+    setSaving(true); setMessage(null);
+    try {
+      await productRepository().addCategory(companyId, categoryName);
+      const list = await productRepository().categories(companyId);
+      if (mounted.current) { setCategories(list); setCategoryName(''); }
+    } catch { if (mounted.current) setMessage('تعذر إضافة التصنيف. تحقق من الاسم والاتصال والصلاحية.'); }
+    finally { if (mounted.current) setSaving(false); }
+  };
+  const save = async () => {
+    if (!form || !canEdit || !PRODUCT_WRITES_ENABLED || saving) return;
+    setSaving(true); setMessage(null);
+    let product = editing;
+    try {
+      validateProduct(form);
+      const repo = productRepository();
+      if (product) await repo.update(companyId, product.id, form, user.uid);
+      else {
+        product = { id: await repo.create(companyId, form, user.uid) };
+        if (mounted.current) setEditing(product);
+      }
+      if (selectedImage || (removeImage && product.imageId)) {
+        const oldId = product.imageId;
+        const newId = selectedImage ? repo.newImageId(companyId, product.id) : undefined;
+        if (selectedImage && newId) await uploadProductImage(companyId, product.id, newId, selectedImage);
+        try {
+          await repo.setImage(companyId, product.id, oldId, newId, user.uid);
+        } catch (error) {
+          let current: string | undefined;
+          try { current = await repo.imageId(companyId, product.id); }
+          catch { throw new Error('حُفظ المنتج لكن تعذر التحقق من حالة الصورة. أعد تحميل الصفحة قبل المحاولة مجدداً.'); }
+          if (current !== newId) {
+            if (newId) {
+              try { await deleteProductImage(companyId, product.id, newId); }
+              catch { throw new Error('حُفظ المنتج لكن تعذر ربط الصورة وتنظيف الملف المرفوع. يلزم مراجعة التخزين.'); }
+            }
+            throw error;
+          }
+        }
+        product = { id: product.id, imageId: newId };
+        if (mounted.current) { setEditing(product); setSelectedImage(null); setRemoveImage(false); }
+        if (oldId) {
+          try { await deleteProductImage(companyId, product.id, oldId); }
+          catch { throw new Error('حُفظ المنتج والصورة الجديدة، لكن تعذر حذف الصورة القديمة من التخزين.'); }
+        }
+      }
+      if (mounted.current) { setForm(null); setEditing(null); setSelectedImage(null); setRemoveImage(false); setMessage(null); refresh(); }
+    } catch (error) {
+      if (mounted.current) {
+        const detail = error instanceof ProductValidationError ? error.message
+          : error instanceof Error && /[\u0600-\u06FF]/.test(error.message) ? error.message
+          : 'تحقق من الاتصال والصلاحية أو أعد تحميل الصفحة إذا عُدّلت الصورة من جهاز آخر.';
+        setMessage(`${product ? 'قد تكون بيانات المنتج حُفظت. ' : ''}${detail}`);
+      }
+    } finally { if (mounted.current) setSaving(false); }
+  };
+  const startEditing = (record?: ProductRecord) => {
+    setEditing(record ? { id: record.id, imageId: record.imageId } : null);
+    setForm(record ? { ...record.input } : emptyProduct());
+    setSelectedImage(null); setRemoveImage(false); setMessage(null);
+    listRef.current?.scrollToOffset({ offset: 0, animated: true });
+  };
+  const header = (
+    <>
+      <View style={styles.top}>
+        <Button label="الرئيسية ‹" onPress={() => router.canGoBack() ? router.back() : router.replace('/')} secondary />
+        <Text style={styles.title}>المنتجات</Text>
+      </View>
+      <Text style={styles.muted}>بيانات الشركة الحالية فقط. رقم الصنف يُنشأ تلقائياً، والمخزون سيُربط لاحقاً.</Text>
+      {!PRODUCT_WRITES_ENABLED && <Text style={styles.notice}>الحفظ والصور غير مفعّلين حتى مراجعة ونشر قواعد الحماية.</Text>}
+      {state === 'ready' && !canEdit && <Text style={styles.notice}>صلاحيتك تتيح عرض البيانات فقط.</Text>}
+      {state === 'ready' && canEdit && !form && <Button label="+ إضافة منتج" onPress={() => startEditing()} disabled={!PRODUCT_WRITES_ENABLED} />}
+      {form && (
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>{editing ? 'تعديل المنتج' : 'إضافة منتج'}</Text>
+          {fields.map((field) => (
+            <View key={field.key}>
+              <Text style={styles.label}>{field.label}{field.required ? ' *' : ''}</Text>
+              <TextInput accessibilityLabel={field.label} value={form[field.key]}
+                onChangeText={(text) => setForm((current) => current && { ...current, [field.key]: text })}
+                editable={!saving} keyboardType={field.numeric ? 'number-pad' : 'default'}
+                multiline={field.multiline} style={styles.input} />
+            </View>
+          ))}
+          <Text style={styles.label}>التصنيف (اختياري)</Text>
+          <View style={styles.options}>
+            <Button label="بدون تصنيف" onPress={() => setForm({ ...form, categoryId: '' })} disabled={saving} secondary={form.categoryId !== ''} />
+            {categories.map((category) => <Button key={category.id} label={category.name} onPress={() => setForm({ ...form, categoryId: category.id })} disabled={saving} secondary={form.categoryId !== category.id} />)}
+          </View>
+          <TextInput accessibilityLabel="اسم التصنيف الجديد" value={categoryName} onChangeText={setCategoryName} editable={!saving}
+            placeholder="اسم تصنيف جديد" style={styles.input} maxLength={120} />
+          <Button label="إضافة تصنيف" onPress={() => void addCategory()} disabled={saving || !categoryName.trim()} secondary />
+          <Text style={styles.label}>الصورة (اختيارية، حتى 5 ميغابايت)</Text>
+          {selectedImage ? <Image source={{ uri: selectedImage.uri }} style={styles.image} accessibilityLabel="الصورة المختارة" />
+            : editing?.imageId && !removeImage ? <ProductImage key={editing.imageId} companyId={companyId} productId={editing.id} imageId={editing.imageId} /> : null}
+          <Button label="اختيار صورة" onPress={() => void pickImage()} disabled={saving} secondary />
+          {(selectedImage || (editing?.imageId && !removeImage)) && <Button label="إزالة الصورة" onPress={() => { setSelectedImage(null); setRemoveImage(true); }} disabled={saving} secondary />}
+          <Button label={`الحالة: ${form.status === 'active' ? 'نشط' : 'غير نشط'} (تغيير)`}
+            onPress={() => setForm({ ...form, status: form.status === 'active' ? 'inactive' : 'active' })} disabled={saving} secondary />
+          <Text style={styles.muted}>آخر محرر يُسجّل تلقائياً.</Text>
+          <Button label={saving ? 'جارٍ الحفظ...' : 'حفظ'} onPress={() => void save()} disabled={saving} />
+          <Button label="إلغاء" onPress={() => { setForm(null); setMessage(null); refresh(); }} disabled={saving} secondary />
+        </View>
+      )}
+      {message && <Text accessibilityRole="alert" style={styles.error}>{message}</Text>}
+      {state === 'loading' && <ActivityIndicator style={styles.loading} color="#246BFD" />}
+      {state === 'error' && <View style={styles.card}><Text style={styles.error}>تعذر تحميل المنتجات أو التصنيفات. تحقق من الاتصال والصلاحيات.</Text><Button label="إعادة المحاولة" onPress={refresh} secondary /></View>}
+      {state === 'ready' && records.length === 0 && <Text style={styles.notice}>لا توجد منتجات بعد.</Text>}
+    </>
+  );
+  return (
+    <SafeAreaView style={styles.safe}>
+      <FlatList ref={listRef} contentContainerStyle={styles.content} data={state === 'ready' ? records : []}
+        keyExtractor={(item) => item.id} keyboardShouldPersistTaps="handled" ListHeaderComponent={header}
+        renderItem={({ item }) => (
+          <View style={styles.card}>
+            <Text style={styles.cardTitle}>{item.input.name}</Text>
+            <Text style={styles.detail}>رقم الصنف: {item.sku}</Text>
+            <Text style={styles.detail}>الوحدة: {item.input.unit}</Text>
+            <Text style={styles.detail}>التصنيف: {categories.find((category) => category.id === item.input.categoryId)?.name ?? (item.input.categoryId ? 'غير متاح' : 'بدون تصنيف')}</Text>
+            <Text style={styles.detail}>الحالة: {item.input.status === 'active' ? 'نشط' : 'غير نشط'}</Text>
+            <Text style={styles.detail}>آخر تعديل بواسطة: {item.editorName ?? 'غير مسجل'}</Text>
+            {fields.filter((field) => !['name', 'unit'].includes(field.key) && item.input[field.key]).map((field) =>
+              <Text key={field.key} style={styles.detail}>{field.label}: {item.input[field.key]}</Text>)}
+            {item.imageId && <ProductImage key={item.imageId} companyId={companyId} productId={item.id} imageId={item.imageId} />}
+            {canEdit && <Button label="تعديل المنتج" onPress={() => startEditing(item)} disabled={!PRODUCT_WRITES_ENABLED} secondary />}
+          </View>
+        )}
+        ListFooterComponent={state === 'ready' && nextId ? <Button label={moreBusy ? 'جارٍ التحميل...' : 'عرض المزيد'} onPress={() => void loadMore()} disabled={moreBusy} secondary /> : undefined}
+      />
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  safe: { flex: 1, backgroundColor: '#F6F8FC' },
+  content: { width: '100%', maxWidth: 720, alignSelf: 'center', paddingHorizontal: 20, paddingTop: 24, paddingBottom: 36 },
+  top: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  title: { color: '#14213D', fontSize: 23, fontWeight: '800', textAlign: 'right', writingDirection: 'rtl' },
+  card: { backgroundColor: '#fff', borderRadius: 16, padding: 16, marginTop: 14 },
+  cardTitle: { color: '#14213D', fontSize: 19, fontWeight: '700', textAlign: 'right' },
+  label: { color: '#263853', fontWeight: '600', textAlign: 'right', marginTop: 12, marginBottom: 5 },
+  input: { borderWidth: 1, borderColor: '#D8E0EB', borderRadius: 10, padding: 10, color: '#14213D', textAlign: 'right' },
+  options: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 6 },
+  button: { backgroundColor: '#246BFD', borderRadius: 10, padding: 12, marginTop: 10, alignItems: 'center' },
+  buttonText: { color: '#fff', fontWeight: '700', textAlign: 'center' },
+  secondaryButton: { backgroundColor: '#EEF4FF', borderRadius: 10, padding: 10, marginTop: 10, alignItems: 'center' },
+  secondaryText: { color: '#246BFD', fontWeight: '700', textAlign: 'center' },
+  disabled: { opacity: 0.5 },
+  detail: { color: '#43516A', textAlign: 'right', marginTop: 5 },
+  muted: { color: '#718096', textAlign: 'right', marginTop: 8 },
+  notice: { color: '#806018', backgroundColor: '#FFF8E7', borderRadius: 10, padding: 12, textAlign: 'right', marginTop: 12 },
+  error: { color: '#B3261E', textAlign: 'right', marginTop: 10 },
+  loading: { margin: 20 },
+  image: { width: 120, height: 120, borderRadius: 10, alignSelf: 'flex-end', marginTop: 10 },
+});

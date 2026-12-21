@@ -1,20 +1,710 @@
-import { StatusBar } from 'expo-status-bar';
-import { StyleSheet, Text, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import type { ReactNode } from 'react';
+import {
+  ActivityIndicator,
+  Pressable,
+  SafeAreaView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import {
+  registerWithEmail,
+  signInWithEmail,
+  signOut,
+  subscribeAuth,
+  type AuthUser,
+} from './src/auth';
+import { hasDemoCompanyAccess } from './src/data/companyAccess';
+import { getTrialCompany } from './src/data/trialCompany';
+import { getFirebaseApp } from './src/firebase';
+import { CompanySessionContext } from './src/session/CompanySession';
 
-export default function App() {
+const colors = {
+  background: '#F6F8FC',
+  card: '#FFFFFF',
+  ink: '#14213D',
+  muted: '#718096',
+  primary: '#246BFD',
+  primarySoft: '#E8F0FF',
+  green: '#16A878',
+  greenSoft: '#E4F8F1',
+  orange: '#EF9847',
+  orangeSoft: '#FFF1E3',
+  border: '#E8ECF3',
+};
+
+const TRIAL_ONBOARDING_ENABLED = true;
+
+export default function App({ children }: { children: ReactNode }) {
+  const [authUser, setAuthUser] = useState<AuthUser | null | undefined>(undefined);
+  const [companyState, setCompanyState] = useState<{
+    uid: string;
+    status: 'loading' | 'ready' | 'pending' | 'error';
+    companyId?: string;
+    trialEndsAt?: Date;
+  } | null>(null);
+  const [checkAttempt, setCheckAttempt] = useState(0);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  useEffect(() => {
+    getFirebaseApp();
+    return subscribeAuth((user) => {
+      setCompanyState(null);
+      setAuthUser(user);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!authUser) return;
+    let active = true;
+    const uid = authUser.uid;
+    setCompanyState({ uid, status: 'loading' });
+    const companyAccess = TRIAL_ONBOARDING_ENABLED
+      ? getTrialCompany(uid)
+      : hasDemoCompanyAccess().then((hasAccess) =>
+        hasAccess ? { companyId: 'nashwan90-demo', trialEndsAt: undefined } : null);
+    companyAccess
+      .then((company) => {
+        if (active) setCompanyState(company ? { uid, status: 'ready', ...company } : { uid, status: 'pending' });
+      })
+      .catch((error: unknown) => {
+        console.error('Company access check failed:', error);
+        if (active) setCompanyState({ uid, status: 'error' });
+      });
+    return () => {
+      active = false;
+    };
+  }, [authUser, checkAttempt]);
+
+  if (authUser === undefined) return <LoadingScreen />;
+  if (!authUser) return <LoginScreen error={authError} onError={setAuthError} />;
+  if (!companyState || companyState.uid !== authUser.uid || companyState.status === 'loading') {
+    return <LoadingScreen />;
+  }
+  if (companyState.status !== 'ready' || !companyState.companyId) {
+    return (
+      <CompanyAccessScreen
+        email={authUser.email}
+        hasError={companyState.status === 'error'}
+        onRetry={() => setCheckAttempt((attempt) => attempt + 1)}
+      />
+    );
+  }
+
   return (
-    <View style={styles.container}>
-      <Text>Open up App.tsx to start working on your app!</Text>
-      <StatusBar style="auto" />
-    </View>
+    <CompanySessionContext.Provider value={{ user: authUser, companyId: companyState.companyId, trialEndsAt: companyState.trialEndsAt }}>
+      {children}
+    </CompanySessionContext.Provider>
+  );
+}
+
+function CompanyAccessScreen({
+  email,
+  hasError,
+  onRetry,
+}: {
+  email: string | null;
+  hasError: boolean;
+  onRetry: () => void;
+}) {
+  const [error, setError] = useState<string | null>(null);
+
+  const handleSignOut = async () => {
+    setError(null);
+    try {
+      await signOut();
+    } catch (signOutError: unknown) {
+      console.error('Sign out failed:', signOutError);
+      setError('تعذر تسجيل الخروج. حاول مرة أخرى.');
+    }
+  };
+
+  return (
+    <SafeAreaView style={styles.loginSafeArea}>
+      <View style={styles.loginCard}>
+        <Text style={styles.loginLogo}>VIT</Text>
+        <Text style={styles.loginTitle}>
+          {hasError ? 'تعذر التحقق من الوصول' : 'بانتظار تفعيل الحساب'}
+        </Text>
+        <Text style={styles.loginCaption}>{email}</Text>
+        <Text style={styles.loginCaption}>
+          {hasError
+            ? TRIAL_ONBOARDING_ENABLED
+              ? 'تعذر تجهيز شركة الاختبار. تحقق من اتصال الإنترنت وتواصل مع الدعم إذا استمرت المشكلة.'
+              : 'تحقق من اتصال الإنترنت وحاول مرة أخرى.'
+            : 'تم تسجيل الدخول، لكن حسابك لا يملك صلاحية الوصول إلى الشركة التجريبية. تواصل مع مسؤول VIT لتفعيل الوصول.'}
+        </Text>
+        {error && <Text style={styles.loginError}>{error}</Text>}
+        <Pressable onPress={onRetry} style={styles.loginButton}>
+          <Text style={styles.loginButtonText}>إعادة التحقق</Text>
+        </Pressable>
+        <Pressable onPress={handleSignOut} style={styles.changePhoneButton}>
+          <Text style={styles.changePhoneText}>تسجيل الخروج</Text>
+        </Pressable>
+      </View>
+    </SafeAreaView>
+  );
+}
+
+function LoadingScreen() {
+  return (
+    <SafeAreaView style={styles.loginSafeArea}>
+      <ActivityIndicator color={colors.primary} size="large" />
+      <Text style={styles.loadingText}>جارٍ تحميل بيانات VIT...</Text>
+    </SafeAreaView>
+  );
+}
+
+function LoginScreen({
+  error,
+  onError,
+}: {
+  error: string | null;
+  onError: (message: string | null) => void;
+}) {
+  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [displayName, setDisplayName] = useState('');
+  const [isBusy, setIsBusy] = useState(false);
+
+  const submitLogin = async () => {
+    if (!email.trim() || password.length < 6 || (mode === 'register' && !displayName.trim())) {
+      onError(
+        mode === 'register'
+          ? 'أدخل الاسم والبريد الإلكتروني وكلمة المرور (6 أحرف على الأقل).'
+          : 'أدخل البريد الإلكتروني وكلمة المرور (6 أحرف على الأقل).',
+      );
+      return;
+    }
+
+    setIsBusy(true);
+    onError(null);
+    try {
+      if (mode === 'register') {
+        await registerWithEmail(email.trim(), password, displayName);
+      } else {
+        await signInWithEmail(email.trim(), password);
+      }
+    } catch (requestError: unknown) {
+      onError(requestError instanceof Error ? requestError.message : 'تعذر تسجيل الدخول.');
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  return (
+    <SafeAreaView style={styles.loginSafeArea}>
+      <View style={styles.loginCard}>
+        <Text style={styles.loginLogo}>VIT</Text>
+        <Text style={styles.loginTitle}>مرحباً بك في VIT</Text>
+        <Text style={styles.loginCaption}>سجّل الدخول لإدارة بيانات شركتك بأمان</Text>
+        <View style={styles.authModeRow}>
+          <Pressable
+            onPress={() => {
+              setMode('login');
+              onError(null);
+            }}
+            style={[styles.authModeButton, mode === 'login' && styles.authModeButtonActive]}
+          >
+            <Text style={[styles.authModeText, mode === 'login' && styles.authModeTextActive]}>
+              تسجيل الدخول
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={() => {
+              setMode('register');
+              onError(null);
+            }}
+            style={[styles.authModeButton, mode === 'register' && styles.authModeButtonActive]}
+          >
+            <Text style={[styles.authModeText, mode === 'register' && styles.authModeTextActive]}>
+              إنشاء حساب
+            </Text>
+          </Pressable>
+        </View>
+        {mode === 'register' && (
+          <TextInput
+            onChangeText={setDisplayName}
+            placeholder="الاسم"
+            placeholderTextColor={colors.muted}
+            style={styles.loginInput}
+            textAlign="right"
+            value={displayName}
+          />
+        )}
+        <TextInput
+          autoCapitalize="none"
+          autoComplete="email"
+          keyboardType="email-address"
+          onChangeText={setEmail}
+          placeholder="البريد الإلكتروني"
+          placeholderTextColor={colors.muted}
+          style={styles.loginInput}
+          textAlign="right"
+          value={email}
+        />
+        <TextInput
+          autoComplete="password"
+          onChangeText={setPassword}
+          placeholder="كلمة المرور"
+          placeholderTextColor={colors.muted}
+          secureTextEntry
+          style={styles.loginInput}
+          textAlign="right"
+          value={password}
+        />
+        {error && <Text style={styles.loginError}>{error}</Text>}
+        <Pressable
+          disabled={isBusy}
+          onPress={submitLogin}
+          style={[styles.loginButton, isBusy && styles.loginButtonDisabled]}
+        >
+          {isBusy ? (
+            <ActivityIndicator color={colors.card} />
+          ) : (
+            <Text style={styles.loginButtonText}>
+              {mode === 'register' ? 'إنشاء الحساب' : 'تسجيل الدخول'}
+            </Text>
+          )}
+        </Pressable>
+      </View>
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
+  loginSafeArea: {
+    alignItems: 'center',
+    backgroundColor: colors.background,
+    flex: 1,
+    justifyContent: 'center',
+    padding: 24,
+  },
+  loginCard: {
+    backgroundColor: colors.card,
+    borderRadius: 24,
+    padding: 24,
+    width: '100%',
+  },
+  loginLogo: {
+    color: colors.primary,
+    fontSize: 36,
+    fontWeight: '800',
+    textAlign: 'center',
+  },
+  loginTitle: {
+    color: colors.ink,
+    fontSize: 22,
+    fontWeight: '700',
+    marginTop: 16,
+    textAlign: 'center',
+  },
+  loginCaption: {
+    color: colors.muted,
+    fontSize: 14,
+    marginTop: 8,
+    textAlign: 'center',
+  },
+  authModeRow: {
+    backgroundColor: colors.background,
+    borderRadius: 12,
+    flexDirection: 'row-reverse',
+    marginTop: 20,
+    padding: 4,
+  },
+  authModeButton: {
+    alignItems: 'center',
+    borderRadius: 9,
+    flex: 1,
+    minHeight: 40,
+    justifyContent: 'center',
+  },
+  authModeButtonActive: {
+    backgroundColor: colors.card,
+    elevation: 1,
+  },
+  authModeText: {
+    color: colors.muted,
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  authModeTextActive: {
+    color: colors.primary,
+  },
+  loginInput: {
+    backgroundColor: colors.background,
+    borderColor: colors.border,
+    borderRadius: 12,
+    borderWidth: 1,
+    color: colors.ink,
+    fontSize: 16,
+    marginTop: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+  },
+  loginError: {
+    color: '#C0394B',
+    fontSize: 13,
+    marginTop: 12,
+    textAlign: 'right',
+  },
+  loginNotice: {
+    color: colors.green,
+    fontSize: 13,
+    marginTop: 12,
+    textAlign: 'right',
+  },
+  loginButton: {
+    alignItems: 'center',
+    backgroundColor: colors.primary,
+    borderRadius: 12,
+    justifyContent: 'center',
+    marginTop: 18,
+    minHeight: 50,
+  },
+  loginButtonDisabled: {
+    opacity: 0.7,
+  },
+  loginButtonText: {
+    color: colors.card,
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  changePhoneButton: {
+    alignItems: 'center',
+    marginTop: 14,
+  },
+  changePhoneText: {
+    color: colors.primary,
+    fontSize: 13,
+  },
+  loadingText: {
+    color: colors.muted,
+    fontSize: 14,
+    marginTop: 12,
+  },
+  safeArea: {
+    flex: 1,
+    backgroundColor: colors.background,
+  },
   container: {
     flex: 1,
-    backgroundColor: '#fff',
+  },
+  content: {
+    paddingHorizontal: 20,
+    paddingBottom: 24,
+    writingDirection: 'rtl',
+  },
+  header: {
     alignItems: 'center',
+    flexDirection: 'row-reverse',
+    justifyContent: 'space-between',
+    paddingTop: 16,
+  },
+  greeting: {
+    color: colors.muted,
+    fontSize: 14,
+    writingDirection: 'rtl',
+  },
+  userName: {
+    color: colors.ink,
+    fontSize: 22,
+    fontWeight: '700',
+    marginTop: 3,
+    writingDirection: 'rtl',
+  },
+  notification: {
+    alignItems: 'center',
+    backgroundColor: colors.card,
+    borderColor: colors.border,
+    borderRadius: 14,
+    borderWidth: 1,
+    height: 46,
     justifyContent: 'center',
+    width: 46,
+  },
+  notificationIcon: {
+    fontSize: 20,
+  },
+  notificationDot: {
+    backgroundColor: '#EF5B65',
+    borderColor: colors.card,
+    borderRadius: 5,
+    borderWidth: 2,
+    height: 10,
+    position: 'absolute',
+    right: 9,
+    top: 8,
+    width: 10,
+  },
+  dateRow: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginTop: 24,
+  },
+  date: {
+    color: colors.muted,
+    fontSize: 12,
+    writingDirection: 'rtl',
+  },
+  logo: {
+    color: colors.primary,
+    fontSize: 24,
+    fontWeight: '800',
+    letterSpacing: 1,
+  },
+  summaryCard: {
+    backgroundColor: colors.primary,
+    borderRadius: 22,
+    marginTop: 12,
+    padding: 20,
+  },
+  licenseCard: {
+    alignItems: 'center',
+    backgroundColor: '#E8F8F1',
+    borderRadius: 18,
+    flexDirection: 'row-reverse',
+    marginTop: 14,
+    padding: 14,
+  },
+  licenseIcon: {
+    alignItems: 'center',
+    backgroundColor: '#25D366',
+    borderRadius: 13,
+    height: 42,
+    justifyContent: 'center',
+    width: 42,
+  },
+  licenseIconText: {
+    fontSize: 20,
+  },
+  licenseInfo: {
+    flex: 1,
+    marginHorizontal: 12,
+  },
+  licenseTitle: {
+    color: colors.ink,
+    fontSize: 15,
+    fontWeight: '700',
+    writingDirection: 'rtl',
+  },
+  licenseCaption: {
+    color: colors.muted,
+    fontSize: 12,
+    marginTop: 3,
+    writingDirection: 'rtl',
+  },
+  licenseArrow: {
+    color: '#138A4A',
+    fontSize: 26,
+  },
+  summaryTop: {
+    alignItems: 'flex-start',
+    flexDirection: 'row-reverse',
+    justifyContent: 'space-between',
+  },
+  summaryLabel: {
+    color: '#D9E5FF',
+    fontSize: 13,
+    writingDirection: 'rtl',
+  },
+  summaryValue: {
+    color: colors.card,
+    fontSize: 28,
+    fontWeight: '800',
+    marginTop: 8,
+    writingDirection: 'rtl',
+  },
+  currency: {
+    fontSize: 15,
+    fontWeight: '500',
+  },
+  trend: {
+    backgroundColor: '#4C87FF',
+    borderRadius: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+  },
+  trendText: {
+    color: colors.card,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  summaryDivider: {
+    backgroundColor: '#4C87FF',
+    height: 1,
+    marginVertical: 17,
+  },
+  summaryFooter: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+  },
+  summaryFootText: {
+    color: '#D9E5FF',
+    fontSize: 12,
+    writingDirection: 'rtl',
+  },
+  sectionHeader: {
+    alignItems: 'center',
+    flexDirection: 'row-reverse',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+    marginTop: 25,
+  },
+  sectionTitle: {
+    color: colors.ink,
+    fontSize: 17,
+    fontWeight: '700',
+    writingDirection: 'rtl',
+  },
+  sectionLink: {
+    color: colors.primary,
+    fontSize: 12,
+    writingDirection: 'rtl',
+  },
+  moduleGrid: {
+    flexDirection: 'row-reverse',
+    flexWrap: 'wrap',
+    gap: 10,
+    justifyContent: 'space-between',
+  },
+  moduleCard: {
+    backgroundColor: colors.card,
+    borderColor: colors.border,
+    borderRadius: 17,
+    borderWidth: 1,
+    padding: 13,
+    width: '48%',
+  },
+  moduleIcon: {
+    alignItems: 'center',
+    borderRadius: 12,
+    height: 38,
+    justifyContent: 'center',
+    width: 38,
+  },
+  moduleEmoji: {
+    fontSize: 18,
+  },
+  moduleLabel: {
+    color: colors.ink,
+    fontSize: 14,
+    fontWeight: '700',
+    marginTop: 12,
+    writingDirection: 'rtl',
+  },
+  moduleCaption: {
+    color: colors.muted,
+    fontSize: 11,
+    marginTop: 4,
+    writingDirection: 'rtl',
+  },
+  salesCard: {
+    backgroundColor: colors.card,
+    borderColor: colors.border,
+    borderRadius: 17,
+    borderWidth: 1,
+    paddingHorizontal: 14,
+  },
+  saleRow: {
+    alignItems: 'center',
+    flexDirection: 'row-reverse',
+    paddingVertical: 14,
+  },
+  saleBorder: {
+    borderBottomColor: colors.border,
+    borderBottomWidth: 1,
+  },
+  saleIcon: {
+    alignItems: 'center',
+    backgroundColor: colors.primarySoft,
+    borderRadius: 11,
+    height: 38,
+    justifyContent: 'center',
+    marginLeft: 10,
+    width: 38,
+  },
+  saleInfo: {
+    flex: 1,
+  },
+  saleCustomer: {
+    color: colors.ink,
+    fontSize: 13,
+    fontWeight: '700',
+    writingDirection: 'rtl',
+  },
+  saleMeta: {
+    color: colors.muted,
+    fontSize: 10,
+    marginTop: 4,
+    writingDirection: 'rtl',
+  },
+  saleAmount: {
+    color: colors.green,
+    fontSize: 12,
+    fontWeight: '700',
+    writingDirection: 'rtl',
+  },
+  stockAlert: {
+    alignItems: 'center',
+    backgroundColor: colors.orangeSoft,
+    borderRadius: 16,
+    flexDirection: 'row-reverse',
+    marginTop: 16,
+    padding: 14,
+  },
+  alertIcon: {
+    fontSize: 20,
+    marginLeft: 10,
+  },
+  alertText: {
+    flex: 1,
+  },
+  alertTitle: {
+    color: '#A85B16',
+    fontSize: 13,
+    fontWeight: '700',
+    writingDirection: 'rtl',
+  },
+  alertCaption: {
+    color: '#B77942',
+    fontSize: 11,
+    marginTop: 3,
+    writingDirection: 'rtl',
+  },
+  alertArrow: {
+    color: '#B77942',
+    fontSize: 25,
+  },
+  bottomNav: {
+    alignItems: 'center',
+    backgroundColor: colors.card,
+    borderTopColor: colors.border,
+    borderTopWidth: 1,
+    flexDirection: 'row-reverse',
+    justifyContent: 'space-around',
+    paddingBottom: 10,
+    paddingTop: 9,
+  },
+  navItem: {
+    alignItems: 'center',
+    gap: 4,
+    minWidth: 55,
+  },
+  navIcon: {
+    color: colors.muted,
+    fontSize: 20,
+  },
+  navLabel: {
+    color: colors.muted,
+    fontSize: 10,
+    writingDirection: 'rtl',
+  },
+  navActive: {
+    color: colors.primary,
   },
 });

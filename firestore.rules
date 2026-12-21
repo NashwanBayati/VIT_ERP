@@ -1,0 +1,275 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function trialConfigPath() {
+      return /databases/$(database)/documents/systemConfig/trialWindow;
+    }
+
+    function isTrialOwner(companyId) {
+      return signedIn() && companyId == 'trial_' + request.auth.uid;
+    }
+
+    function validTrialCompany(companyId, data) {
+      return isTrialOwner(companyId)
+        && data.keys().hasOnly([
+          'name', 'country', 'currency', 'ownerId', 'licenseLimit', 'licensesUsed',
+          'status', 'createdAt', 'updatedAt', 'trialStartedAt', 'trialEndsAt'
+        ])
+        && data.name == 'شركة تجريبية'
+        && data.country == 'IQ' && data.currency == 'IQD'
+        && data.ownerId == request.auth.uid
+        && data.licenseLimit == 1 && data.licensesUsed == 1 && data.status == 'active'
+        && data.createdAt == request.time && data.updatedAt == request.time
+        && exists(trialConfigPath())
+        && get(trialConfigPath()).data.startedAt is timestamp
+        && data.trialStartedAt == get(trialConfigPath()).data.startedAt
+        && data.trialEndsAt == data.trialStartedAt + duration.value(30, 'd')
+        && getAfter(memberPath(companyId, request.auth.uid)).data.role == 'owner'
+        && getAfter(memberPath(companyId, request.auth.uid)).data.status == 'active';
+    }
+
+    function memberPath(companyId, userId) {
+      return /databases/$(database)/documents/companies/$(companyId)/members/$(userId);
+    }
+
+    function isMember(companyId) {
+      return signedIn()
+        && exists(memberPath(companyId, request.auth.uid))
+        && get(memberPath(companyId, request.auth.uid)).data.status == 'active';
+    }
+
+    function isOwner(companyId) {
+      return isMember(companyId)
+        && get(memberPath(companyId, request.auth.uid)).data.role == 'owner';
+    }
+
+    function isCompanyAdmin(companyId) {
+      return isOwner(companyId)
+        || (
+          isMember(companyId)
+          && get(memberPath(companyId, request.auth.uid)).data.role == 'admin'
+        );
+    }
+
+    function canReadSales(companyId) {
+      return isMember(companyId)
+        && get(memberPath(companyId, request.auth.uid)).data.role
+          in ['owner', 'admin', 'sales', 'accounting', 'warehouse'];
+    }
+
+    function isSuperAdmin() {
+      return signedIn() && request.auth.token.vitSuperAdmin == true;
+    }
+
+    function masterKeys(kind) {
+      return kind == 'products'
+        ? ['name', 'status', 'sku', 'barcode', 'unit', 'purchasePrice', 'salePrice', 'minimumStock']
+        : kind == 'warehouses'
+          ? ['name', 'status', 'code']
+          : kind == 'customers'
+            ? ['name', 'status', 'phoneNumber', 'address', 'email', 'businessName',
+                'notes', 'customerCategory', 'creditLimit', 'updatedBy']
+          : ['name', 'status', 'phoneNumber', 'address'];
+    }
+
+    function optionalText(data, field, maxLength) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLength);
+    }
+
+    function requiredText(data, field, maxLength) {
+      return field in data && data[field] is string
+        && data[field].size() > 0 && data[field].size() <= maxLength
+        && data[field].matches('.*\\S.*');
+    }
+
+    function amount(data, field) {
+      return field in data && data[field] is int && data[field] >= 0
+        && data[field] <= 9007199254740991;
+    }
+
+    function validMaster(kind, data) {
+      return requiredText(data, 'name', 120)
+        && data.status in ['active', 'inactive']
+        && (kind == 'products'
+          ? requiredText(data, 'sku', 60) && optionalText(data, 'barcode', 80)
+            && requiredText(data, 'unit', 40)
+            && amount(data, 'purchasePrice') && amount(data, 'salePrice') && amount(data, 'minimumStock')
+          : kind == 'warehouses'
+            ? requiredText(data, 'code', 60)
+            : optionalText(data, 'phoneNumber', 40) && optionalText(data, 'address', 300)
+              && (kind != 'customers' || (
+                optionalText(data, 'email', 254)
+                && optionalText(data, 'businessName', 120)
+                && optionalText(data, 'notes', 1000)
+                && optionalText(data, 'customerCategory', 80)
+                && (!('creditLimit' in data) || amount(data, 'creditLimit'))
+              )));
+    }
+
+    function productPath(companyId, productId) {
+      return /databases/$(database)/documents/companies/$(companyId)/products/$(productId);
+    }
+
+    function sequencePath(companyId) {
+      return /databases/$(database)/documents/companies/$(companyId)/sequences/products;
+    }
+
+    function validSequenceWrite(companyId) {
+      return request.resource.data.keys().hasOnly(['lastNumber', 'productId'])
+        && request.resource.data.productId is string
+        && request.resource.data.lastNumber is int
+        && request.resource.data.lastNumber <= 9007199254740991
+        && !exists(productPath(companyId, request.resource.data.productId))
+        && existsAfter(productPath(companyId, request.resource.data.productId))
+        && getAfter(productPath(companyId, request.resource.data.productId)).data.sku == string(request.resource.data.lastNumber);
+    }
+
+    function validProduct(companyId, data) {
+      return requiredText(data, 'name', 120) && requiredText(data, 'unit', 40)
+        && data.status in ['active', 'inactive']
+        && optionalText(data, 'barcode', 80) && optionalText(data, 'description', 1000)
+        && optionalText(data, 'notes', 1000) && optionalText(data, 'categoryId', 150)
+        && (!('imageId' in data) || (data.imageId is string && data.imageId.matches('^[A-Za-z0-9]{20}$')))
+        && (!('purchasePrice' in data) || amount(data, 'purchasePrice'))
+        && (!('salePrice' in data) || amount(data, 'salePrice'))
+        && (!('minimumStock' in data) || amount(data, 'minimumStock'))
+        && (!('categoryId' in data) || data.categoryId == '' || (
+          exists(/databases/$(database)/documents/companies/$(companyId)/categories/$(data.categoryId))
+          && get(/databases/$(database)/documents/companies/$(companyId)/categories/$(data.categoryId)).data.status == 'active'
+        ));
+    }
+
+    match /systemConfig/trialWindow {
+      allow read: if signedIn();
+      allow write: if false;
+    }
+
+    match /companies/{companyId} {
+      allow create: if (
+        isSuperAdmin()
+          && request.resource.data.ownerId is string
+          && request.resource.data.currency == 'IQD'
+          && request.resource.data.country == 'IQ'
+          && !('dashboardSalesV1Ready' in request.resource.data)
+        ) || validTrialCompany(companyId, request.resource.data);
+      allow read: if isMember(companyId);
+      allow update: if isOwner(companyId)
+        && request.resource.data.ownerId == resource.data.ownerId
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['name', 'updatedAt']);
+      allow delete: if isOwner(companyId);
+
+      match /members/{userId} {
+        allow read: if isMember(companyId);
+        allow create: if isTrialOwner(companyId) && userId == request.auth.uid
+          && !exists(/databases/$(database)/documents/companies/$(companyId))
+          && getAfter(/databases/$(database)/documents/companies/$(companyId)).data.ownerId == request.auth.uid
+          && request.resource.data.keys().hasOnly(['displayName', 'role', 'status', 'createdAt', 'updatedAt'])
+          && request.resource.data.displayName == 'صاحب الشركة'
+          && request.resource.data.role == 'owner' && request.resource.data.status == 'active'
+          && request.resource.data.createdAt == request.time && request.resource.data.updatedAt == request.time;
+        allow update, delete: if false;
+      }
+
+      match /invitations/{invitationId} {
+        allow read: if isCompanyAdmin(companyId);
+        allow create, update, delete: if false;
+      }
+
+      match /sales/{saleId} {
+        allow read: if canReadSales(companyId);
+        allow write: if false;
+      }
+
+      match /categories/{categoryId} {
+        allow read: if isMember(companyId);
+        allow create: if isCompanyAdmin(companyId)
+          && request.resource.data.keys().hasOnly(['name', 'status', 'createdAt', 'updatedAt'])
+          && requiredText(request.resource.data, 'name', 120)
+          && request.resource.data.status == 'active'
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time;
+        allow update, delete: if false;
+      }
+
+      match /sequences/{sequenceId} {
+        allow read: if sequenceId == 'products' && isMember(companyId);
+        allow create: if sequenceId == 'products' && isCompanyAdmin(companyId)
+          && request.resource.data.lastNumber == 100 && validSequenceWrite(companyId);
+        allow update: if sequenceId == 'products' && isCompanyAdmin(companyId)
+          && request.resource.data.lastNumber == resource.data.lastNumber + 1 && validSequenceWrite(companyId);
+        allow delete: if false;
+      }
+
+      match /products/{productId} {
+        allow read: if isMember(companyId);
+        allow create: if isCompanyAdmin(companyId)
+          && request.resource.data.keys().hasOnly([
+            'name', 'unit', 'barcode', 'description', 'notes', 'categoryId',
+            'purchasePrice', 'salePrice', 'minimumStock', 'status', 'sku',
+            'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+          ])
+          && validProduct(companyId, request.resource.data)
+          && request.resource.data.createdBy == request.auth.uid
+          && request.resource.data.updatedBy == request.auth.uid
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time
+          && getAfter(sequencePath(companyId)).data.productId == productId
+          && request.resource.data.sku == string(getAfter(sequencePath(companyId)).data.lastNumber);
+        allow update: if isCompanyAdmin(companyId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'name', 'unit', 'barcode', 'description', 'notes', 'categoryId',
+            'purchasePrice', 'salePrice', 'minimumStock', 'status', 'updatedBy', 'updatedAt', 'imageId'
+          ])
+          && validProduct(companyId, request.resource.data)
+          && request.resource.data.updatedBy == request.auth.uid
+          && request.resource.data.updatedAt == request.time;
+        allow delete: if false;
+      }
+
+      match /{kind}/{recordId} {
+        allow read: if kind in ['customers', 'suppliers', 'warehouses']
+          && isMember(companyId);
+        allow create: if kind in ['customers', 'suppliers', 'warehouses']
+          && isCompanyAdmin(companyId)
+          && request.resource.data.keys().hasOnly(masterKeys(kind).concat(
+            kind == 'customers' ? ['createdAt', 'updatedAt', 'createdBy'] : ['createdAt', 'updatedAt']
+          ))
+          && validMaster(kind, request.resource.data)
+          && (kind != 'customers' || (
+            request.resource.data.createdBy == request.auth.uid
+            && request.resource.data.updatedBy == request.auth.uid
+          ))
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time;
+        allow update: if kind in ['customers', 'suppliers', 'warehouses']
+          && isCompanyAdmin(companyId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(masterKeys(kind).concat(['updatedAt']))
+          && validMaster(kind, request.resource.data)
+          && (kind != 'customers' || request.resource.data.updatedBy == request.auth.uid)
+          && request.resource.data.updatedAt == request.time;
+        allow delete: if false;
+      }
+
+      match /{collection}/{documentId} {
+        allow read, write: if isMember(companyId)
+          && collection != 'members'
+          && collection != 'invitations'
+          && collection != 'sales'
+          && !(collection in ['customers', 'suppliers', 'products', 'warehouses', 'categories'])
+          && (collection != 'sequences' || documentId != 'products');
+      }
+    }
+
+    match /users/{userId} {
+      allow read, update: if signedIn() && request.auth.uid == userId;
+      allow create: if signedIn() && request.auth.uid == userId;
+      allow delete: if false;
+    }
+  }
+}

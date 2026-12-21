@@ -18,8 +18,8 @@ export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
 export default function RootLayout() {
   return (
     <App>
-      <View style={{ flex: 1 }}>
-        <View style={{ flex: 1 }}>
+      <View style={{ flex: 1, height: '100%' }}>
+        <View style={{ flex: 1, minHeight: 0 }}>
           <Stack screenOptions={{ headerShown: false }} />
         </View>
         <BottomNav />

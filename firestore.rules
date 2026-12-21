@@ -161,7 +161,7 @@ service cloud.firestore {
 
     function validSale(companyId, saleId, data) {
       return data.keys().hasOnly([
-          'companyId', 'invoiceNumber', 'customerId', 'customerName', 'warehouseId',
+          'companyId', 'invoiceNumber', 'customerId', 'customerName', 'customerPhone', 'warehouseId',
           'warehouseName', 'status', 'items', 'subtotal', 'discount', 'total',
           'paidAmount', 'remainingAmount', 'cashAmount', 'creditAmount', 'createdBy',
           'soldAt', 'createdAt', 'updatedAt'
@@ -176,6 +176,7 @@ service cloud.firestore {
         && data.invoiceNumber is string
         && data.invoiceNumber.matches('^INV-[0-9]+$')
         && requiredText(data, 'customerName', 120)
+        && optionalText(data, 'customerPhone', 40)
         && requiredText(data, 'warehouseId', 150)
         && optionalText(data, 'warehouseName', 120)
         && data.status == 'posted'

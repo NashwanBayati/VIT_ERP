@@ -1,5 +1,5 @@
 import { StatusBar } from 'expo-status-bar';
-import { Link } from 'expo-router';
+import { router } from 'expo-router';
 import {
   ActivityIndicator, Alert, Linking, Pressable, SafeAreaView, ScrollView,
   StyleSheet, Text, View,
@@ -50,13 +50,12 @@ function Quick({ icon, label, caption, href, color }: {
   icon: string; label: string; caption: string; href: string; color: string;
 }) {
   return (
-    <Link href={href as never} asChild>
-      <Pressable accessibilityRole="button" style={[styles.quick, { backgroundColor: color }]}>
+    <Pressable accessibilityRole="button" onPress={() => router.push(href as never)}
+      style={[styles.quick, { backgroundColor: color }]}>
         <Text style={styles.quickIcon}>{icon}</Text>
         <Text style={styles.quickLabel}>{label}</Text>
         <Text style={styles.quickCaption}>{caption}</Text>
-      </Pressable>
-    </Link>
+    </Pressable>
   );
 }
 
@@ -64,13 +63,11 @@ function Module({ icon, label, count, href }: {
   icon: string; label: string; count: number; href: string;
 }) {
   return (
-    <Link href={href as never} asChild>
-      <Pressable accessibilityRole="button" style={styles.module}>
+    <Pressable accessibilityRole="button" onPress={() => router.push(href as never)} style={styles.module}>
         <Text style={styles.moduleIcon}>{icon}</Text>
         <Text style={styles.moduleLabel}>{label}</Text>
         <Text style={styles.moduleCount}>{nf.format(count)} سجل</Text>
-      </Pressable>
-    </Link>
+    </Pressable>
   );
 }
 

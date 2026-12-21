@@ -16,17 +16,33 @@ export type StockBalance = {
   quantity: number;
 };
 
+export type InvoiceItem = {
+  productId: string;
+  productName: string;
+  unit: string;
+  quantity: number;
+  unitPrice: number;
+  discount: number;
+  total: number;
+};
+
 export type RecentSale = {
   id: string;
   invoiceNumber: string;
   customerName: string;
+  customerPhone?: string;
   warehouseName: string;
+  items: InvoiceItem[];
+  subtotal: number;
+  discount: number;
   total: number;
   paidAmount: number;
   remainingAmount: number;
   itemCount: number;
   createdAt?: Date;
 };
+
+export type SavedInvoice = RecentSale;
 
 export type SaleItemInput = { productId: string; quantity: number };
 
@@ -121,15 +137,40 @@ export function createSalesRepository(db: Firestore) {
           !isNonNegativeInteger(data.remainingAmount)
         ) continue;
         const createdAt = data.createdAt as { toDate?: () => Date } | undefined;
+        const items: InvoiceItem[] = Array.isArray(data.items)
+          ? data.items.flatMap((entry) => {
+            if (!entry || typeof entry !== 'object') return [];
+            const row = entry as Record<string, unknown>;
+            if (
+              typeof row.productName !== 'string' ||
+              !isNonNegativeInteger(row.quantity) ||
+              !isNonNegativeInteger(row.unitPrice) ||
+              !isNonNegativeInteger(row.total)
+            ) return [];
+            return [{
+              productId: typeof row.productId === 'string' ? row.productId : '',
+              productName: row.productName,
+              unit: typeof row.unit === 'string' ? row.unit : '',
+              quantity: row.quantity,
+              unitPrice: row.unitPrice,
+              discount: isNonNegativeInteger(row.discount) ? row.discount : 0,
+              total: row.total,
+            }];
+          })
+          : [];
         sales.push({
           id: item.id,
           invoiceNumber: data.invoiceNumber,
           customerName: typeof data.customerName === 'string' ? data.customerName : 'بدون عميل',
+          customerPhone: typeof data.customerPhone === 'string' ? data.customerPhone : undefined,
           warehouseName: typeof data.warehouseName === 'string' ? data.warehouseName : '',
+          items,
+          subtotal: isNonNegativeInteger(data.subtotal) ? data.subtotal : data.total,
+          discount: isNonNegativeInteger(data.discount) ? data.discount : 0,
           total: data.total,
           paidAmount: data.paidAmount,
           remainingAmount: data.remainingAmount,
-          itemCount: Array.isArray(data.items) ? data.items.length : 0,
+          itemCount: items.length,
           createdAt: typeof createdAt?.toDate === 'function' ? createdAt.toDate() : undefined,
         });
       }
@@ -207,7 +248,7 @@ export function createSalesRepository(db: Firestore) {
       companyId: string,
       userId: string,
       input: CreateSaleInput,
-    ): Promise<{ id: string; invoiceNumber: string; total: number; remainingAmount: number }> {
+    ): Promise<SavedInvoice> {
       if (!input.warehouseId) throw new SalesValidationError('اختر المخزن أولاً.');
       const items = input.items.filter((item) => item.quantity > 0);
       if (items.length === 0) throw new SalesValidationError('أضف منتجاً واحداً على الأقل إلى الفاتورة.');
@@ -308,6 +349,9 @@ export function createSalesRepository(db: Firestore) {
         const customerName = customer?.exists() && typeof customer.data().name === 'string'
           ? customer.data().name
           : 'زبون نقدي';
+        const customerPhone = customer?.exists() && typeof customer.data().phoneNumber === 'string'
+          ? customer.data().phoneNumber
+          : undefined;
         const warehouseName = typeof warehouse.data().name === 'string' ? warehouse.data().name : '';
 
         transaction.set(sequenceRef, { lastNumber: next, saleId: saleRef.id });
@@ -316,6 +360,7 @@ export function createSalesRepository(db: Firestore) {
           invoiceNumber,
           ...(input.customerId ? { customerId: input.customerId } : {}),
           customerName,
+          ...(customerPhone ? { customerPhone } : {}),
           warehouseId: input.warehouseId,
           warehouseName,
           status: 'posted',
@@ -352,7 +397,21 @@ export function createSalesRepository(db: Firestore) {
           });
         });
 
-        return { id: saleRef.id, invoiceNumber, total, remainingAmount };
+        return {
+          id: saleRef.id,
+          invoiceNumber,
+          customerName,
+          customerPhone,
+          warehouseName,
+          items: saleItems.map(({ available: _available, ...item }) => item),
+          subtotal,
+          discount,
+          total,
+          paidAmount,
+          remainingAmount,
+          itemCount: saleItems.length,
+          createdAt: new Date(),
+        };
       });
     },
   };

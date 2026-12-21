@@ -1,7 +1,6 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Stack, type ErrorBoundaryProps } from 'expo-router';
 import App from '../../App';
-import { BottomNav } from '../components/BottomNav';
 
 export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
   return (
@@ -23,7 +22,6 @@ export default function RootLayout() {
         <View style={{ flex: 1, minHeight: 0 }}>
           <Stack screenOptions={{ headerShown: false }} />
         </View>
-        <BottomNav />
       </View>
     </App>
   );

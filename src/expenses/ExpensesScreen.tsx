@@ -157,7 +157,7 @@ export function ExpensesScreen() {
                 <Text style={styles.rowMeta}>
                   {expense.category}
                   {expense.createdAt
-                    ? ` · ${expense.createdAt.toLocaleDateString('ar-IQ', { timeZone: 'Asia/Baghdad', dateStyle: 'medium' })}`
+                    ? ` · ${expense.createdAt.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium' })}`
                     : ''}
                   {expense.note ? ` · ${expense.note}` : ''}
                 </Text>

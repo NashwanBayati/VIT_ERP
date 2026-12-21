@@ -121,7 +121,7 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
     const days = Array.from({ length: 7 }, (_, i) => {
       const day = new Date(now.getTime() - (6 - i) * 86400000);
       return {
-        label: day.toLocaleDateString('ar-IQ', { timeZone: 'Asia/Baghdad', weekday: 'short' }),
+        label: day.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', weekday: 'short' }),
         total: sales.filter((s) => s.createdAt && sameDay(s.createdAt, day))
           .reduce((sum, s) => sum + s.total, 0),
       };
@@ -169,10 +169,10 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
             <Text style={styles.brandCaption}>نظام إدارة الأعمال ERP</Text>
           </View>
           <View style={styles.headerText}>
-            <Text style={styles.greeting}>مرحباً بك 👋</Text>
+            <Text style={styles.greeting}>مرحباً بك</Text>
             {email && <Text style={styles.email}>{email}</Text>}
             <Text style={styles.date}>
-              {new Date().toLocaleDateString('ar-IQ', {
+              {new Date().toLocaleDateString('ar-IQ-u-nu-latn', {
                 timeZone: 'Asia/Baghdad', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric',
               })}
             </Text>
@@ -231,7 +231,7 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
         <View style={styles.grid}>
           <Kpi href="/master-data/products" icon="▦" label="قيمة المخزون" color="#246BFD" soft="#E8F0FF"
             value={`${nf.format(stats.inventoryValue)} د.ع`} caption="حسب سعر الشراء" />
-          <Kpi href="/sales" icon="◉" label="ديون العملاء" color="#C0394B" soft="#FDECEA"
+          <Kpi href="/master-data/customers" icon="◉" label="ديون العملاء" color="#C0394B" soft="#FDECEA"
             value={`${nf.format(stats.receivables)} د.ع`} caption="متبقي من الفواتير" />
           <Kpi href="/master-data/products" icon="!" label="تنبيه مخزون" color="#A85B16" soft="#FFF1E3"
             value={nf.format(stats.lowStock.length)}
@@ -267,14 +267,14 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
 
         <Text style={styles.section}>أقسام النظام</Text>
         <View style={styles.grid}>
-          <Module icon="🧾" label="المبيعات والمخزون" count={data?.sales.length ?? 0} href="/sales" />
-          <Module icon="📦" label="المنتجات" count={data?.products.length ?? 0} href="/master-data/products" />
-          <Module icon="👥" label="العملاء" count={data?.customers.length ?? 0} href="/master-data/customers" />
-          <Module icon="🚚" label="الموردون" count={data?.suppliers.length ?? 0} href="/master-data/suppliers" />
-          <Module icon="🏬" label="المخازن" count={data?.warehouses.length ?? 0} href="/master-data/warehouses" />
-          <Module icon="💸" label="المصروفات" count={0} href="/expenses" />
+          <Module icon="▤" label="المبيعات والمخزون" count={data?.sales.length ?? 0} href="/sales" />
+          <Module icon="▦" label="المنتجات" count={data?.products.length ?? 0} href="/master-data/products" />
+          <Module icon="◎" label="العملاء" count={data?.customers.length ?? 0} href="/master-data/customers" />
+          <Module icon="⇄" label="الموردون" count={data?.suppliers.length ?? 0} href="/master-data/suppliers" />
+          <Module icon="▥" label="المخازن" count={data?.warehouses.length ?? 0} href="/master-data/warehouses" />
+          <Module icon="◈" label="المصروفات" count={0} href="/expenses" />
           <Pressable accessibilityRole="button" onPress={() => void openWhatsApp()} style={styles.module}>
-            <Text style={styles.moduleIcon}>💬</Text>
+            <Text style={styles.moduleIcon}>✉</Text>
             <Text style={styles.moduleLabel}>شراء ترخيص</Text>
             <Text style={styles.moduleCount}>تواصل واتساب</Text>
           </Pressable>
@@ -313,7 +313,7 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
                   <Text style={styles.invoiceMeta}>
                     {sale.warehouseName}
                     {sale.createdAt
-                      ? ` · ${sale.createdAt.toLocaleString('ar-IQ', { timeZone: 'Asia/Baghdad', dateStyle: 'medium', timeStyle: 'short' })}`
+                      ? ` · ${sale.createdAt.toLocaleString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium', timeStyle: 'short' })}`
                       : ''}
                   </Text>
                 </View>
@@ -328,12 +328,12 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
         </View>
 
         <View style={styles.subscription}>
-          <Text style={styles.subIcon}>📋</Text>
+          <Text style={styles.subIcon}>▤</Text>
           <View style={styles.subText}>
             <Text style={styles.subTitle}>الاشتراك</Text>
             <Text style={styles.subCaption}>
               {trialEndsAt
-                ? `فترة الاختبار حتى ${trialEndsAt.toLocaleString('ar-IQ', { timeZone: 'Asia/Baghdad', dateStyle: 'medium', timeStyle: 'short' })}`
+                ? `فترة الاختبار حتى ${trialEndsAt.toLocaleString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium', timeStyle: 'short' })}`
                 : 'بيانات الاشتراك غير متاحة حالياً.'}
             </Text>
           </View>
@@ -371,7 +371,7 @@ const styles = StyleSheet.create({
   section: { color: '#14213D', fontSize: 19, fontWeight: '900', textAlign: 'right', writingDirection: 'rtl', marginTop: 24, marginBottom: 12 },
   grid: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 12 },
   quick: { flexGrow: 1, flexBasis: '46%', minWidth: 150, borderRadius: 20, padding: 18, alignItems: 'flex-end' },
-  quickIcon: { fontSize: 28 },
+  quickIcon: { fontSize: 22 },
   quickLabel: { color: '#fff', fontSize: 18, fontWeight: '900', marginTop: 10, textAlign: 'right' },
   quickCaption: { color: 'rgba(255,255,255,0.85)', fontSize: 12, marginTop: 3, textAlign: 'right' },
   kpi: { flexGrow: 1, flexBasis: '46%', minWidth: 150, backgroundColor: '#fff', borderRadius: 20, padding: 16, borderColor: '#E8ECF3', borderWidth: 1, alignItems: 'flex-end' },

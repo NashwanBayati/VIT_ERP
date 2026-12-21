@@ -65,7 +65,7 @@ function invoiceText(invoice: SavedInvoice): string {
     `العميل: ${invoice.customerName}`,
     ...(invoice.warehouseName ? [`المخزن: ${invoice.warehouseName}`] : []),
     ...(invoice.createdAt
-      ? [`التاريخ: ${invoice.createdAt.toLocaleString('ar-IQ', { timeZone: 'Asia/Baghdad', dateStyle: 'medium', timeStyle: 'short' })}`]
+      ? [`التاريخ: ${invoice.createdAt.toLocaleString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium', timeStyle: 'short' })}`]
       : []),
     '------------------------------',
     ...invoice.items.map((item, index) =>
@@ -129,7 +129,7 @@ function invoiceHtml(invoice: SavedInvoice, paper: 'a4' | '58' | '80' = 'a4'): s
 <div class="meta">
   العميل: ${escapeHtml(invoice.customerName)}<br>
   ${invoice.warehouseName ? `المخزن: ${escapeHtml(invoice.warehouseName)}<br>` : ''}
-  ${invoice.createdAt ? `التاريخ: ${escapeHtml(invoice.createdAt.toLocaleString('ar-IQ', { timeZone: 'Asia/Baghdad', dateStyle: 'medium', timeStyle: 'short' }))}` : ''}
+  ${invoice.createdAt ? `التاريخ: ${escapeHtml(invoice.createdAt.toLocaleString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium', timeStyle: 'short' }))}` : ''}
 </div>
 <table><thead><tr><th>#</th><th>المنتج</th><th>الكمية</th><th>السعر</th><th>المجموع</th></tr></thead>
 <tbody>${rows}</tbody></table>
@@ -734,7 +734,7 @@ export function SalesScreen() {
                     <Text style={styles.detail}>
                       المدفوع {numberFormat.format(sale.paidAmount)} د.ع · المتبقي {numberFormat.format(sale.remainingAmount)} د.ع
                       {sale.createdAt
-                        ? ` · ${sale.createdAt.toLocaleString('ar-IQ', { timeZone: 'Asia/Baghdad', dateStyle: 'medium', timeStyle: 'short' })}`
+                        ? ` · ${sale.createdAt.toLocaleString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium', timeStyle: 'short' })}`
                         : ''}
                     </Text>
                     {sale.status === 'returned' && (

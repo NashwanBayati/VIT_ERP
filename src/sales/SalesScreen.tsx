@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View,
+  ActivityIndicator, Alert, Linking, Platform, Pressable, SafeAreaView, ScrollView,
+  Share, StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import { router } from 'expo-router';
 import { useCompanySession } from '../session/CompanySession';
 import {
   canManageStock, canSell, salesRepository, SalesValidationError,
-  type RecentSale, type SalesRole, type StockBalance,
+  type RecentSale, type SalesRole, type SavedInvoice, type StockBalance,
 } from './repository';
 import type { MasterRecord } from '../masterData/repository';
 import type { ProductRecord } from '../products/repository';
@@ -54,6 +55,135 @@ function ActionButton({
   );
 }
 
+
+function invoiceText(invoice: SavedInvoice): string {
+  const lines = [
+    'فاتورة بيع — VIT',
+    `رقم الفاتورة: ${invoice.invoiceNumber}`,
+    `العميل: ${invoice.customerName}`,
+    ...(invoice.warehouseName ? [`المخزن: ${invoice.warehouseName}`] : []),
+    ...(invoice.createdAt
+      ? [`التاريخ: ${invoice.createdAt.toLocaleString('ar-IQ', { timeZone: 'Asia/Baghdad', dateStyle: 'medium', timeStyle: 'short' })}`]
+      : []),
+    '------------------------------',
+    ...invoice.items.map((item, index) =>
+      `${index + 1}. ${item.productName} — ${numberFormat.format(item.quantity)} ${item.unit} × ${numberFormat.format(item.unitPrice)} = ${numberFormat.format(item.total)} د.ع`),
+    '------------------------------',
+    `المجموع قبل الخصم: ${numberFormat.format(invoice.subtotal)} د.ع`,
+    ...(invoice.discount > 0 ? [`الخصم: ${numberFormat.format(invoice.discount)} د.ع`] : []),
+    `إجمالي الفاتورة: ${numberFormat.format(invoice.total)} د.ع`,
+    `المدفوع: ${numberFormat.format(invoice.paidAmount)} د.ع`,
+    `المتبقي: ${numberFormat.format(invoice.remainingAmount)} د.ع`,
+    'شكراً لتعاملكم معنا',
+  ];
+  return lines.join('\n');
+}
+
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (char) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[char] ?? char));
+}
+
+function normalizeWhatsAppPhone(phone?: string): string {
+  const digits = (phone ?? '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('00')) return digits.slice(2);
+  if (digits.startsWith('0')) return `964${digits.slice(1)}`;
+  return digits;
+}
+
+async function sendInvoiceWhatsApp(invoice: SavedInvoice): Promise<void> {
+  const phone = normalizeWhatsAppPhone(invoice.customerPhone);
+  const text = encodeURIComponent(invoiceText(invoice));
+  const url = phone ? `https://wa.me/${phone}?text=${text}` : `https://wa.me/?text=${text}`;
+  await Linking.openURL(url);
+}
+
+async function printInvoice(invoice: SavedInvoice): Promise<void> {
+  if (Platform.OS !== 'web') {
+    await Share.share({ title: `فاتورة ${invoice.invoiceNumber}`, message: invoiceText(invoice) });
+    return;
+  }
+  const rows = invoice.items.map((item, index) => `
+    <tr>
+      <td>${index + 1}</td>
+      <td>${escapeHtml(item.productName)}</td>
+      <td>${numberFormat.format(item.quantity)} ${escapeHtml(item.unit)}</td>
+      <td>${numberFormat.format(item.unitPrice)}</td>
+      <td>${numberFormat.format(item.total)}</td>
+    </tr>`).join('');
+  const html = `<!doctype html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<title>فاتورة ${escapeHtml(invoice.invoiceNumber)}</title>
+<style>
+  body{font-family:Arial,sans-serif;color:#14213D;margin:24px}
+  h1{text-align:center;color:#246BFD;margin:0}
+  h2{text-align:center;margin:6px 0 18px}
+  table{width:100%;border-collapse:collapse;margin:16px 0}
+  th,td{border:1px solid #D8E0EB;padding:8px;text-align:right}
+  th{background:#EEF4FF}
+  .meta,.totals{line-height:1.9}
+  .totals{font-weight:bold}
+  @media print{body{margin:8mm}}
+</style></head><body>
+<h1>VIT</h1><h2>فاتورة بيع ${escapeHtml(invoice.invoiceNumber)}</h2>
+<div class="meta">
+  العميل: ${escapeHtml(invoice.customerName)}<br>
+  ${invoice.warehouseName ? `المخزن: ${escapeHtml(invoice.warehouseName)}<br>` : ''}
+  ${invoice.createdAt ? `التاريخ: ${escapeHtml(invoice.createdAt.toLocaleString('ar-IQ', { timeZone: 'Asia/Baghdad', dateStyle: 'medium', timeStyle: 'short' }))}` : ''}
+</div>
+<table><thead><tr><th>#</th><th>المنتج</th><th>الكمية</th><th>السعر</th><th>المجموع</th></tr></thead>
+<tbody>${rows}</tbody></table>
+<div class="totals">
+  المجموع قبل الخصم: ${numberFormat.format(invoice.subtotal)} د.ع<br>
+  ${invoice.discount > 0 ? `الخصم: ${numberFormat.format(invoice.discount)} د.ع<br>` : ''}
+  إجمالي الفاتورة: ${numberFormat.format(invoice.total)} د.ع<br>
+  المدفوع: ${numberFormat.format(invoice.paidAmount)} د.ع<br>
+  المتبقي: ${numberFormat.format(invoice.remainingAmount)} د.ع
+</div>
+<p style="text-align:center">شكراً لتعاملكم معنا</p>
+<script>window.onload=function(){window.focus();window.print();};</script>
+</body></html>`;
+  const printWindow = globalThis.open('', '_blank');
+  if (!printWindow) {
+    Alert.alert('الطباعة', 'تعذر فتح نافذة الطباعة. اسمح بالنوافذ المنبثقة وحاول مجدداً.');
+    return;
+  }
+  printWindow.document.open();
+  printWindow.document.write(html);
+  printWindow.document.close();
+}
+
+function InvoiceActions({ invoice }: { invoice: SavedInvoice }) {
+  const run = (action: () => Promise<void>, failure: string) => {
+    action().catch(() => Alert.alert('الفاتورة', failure));
+  };
+  return (
+    <View style={styles.invoiceActions}>
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => run(() => printInvoice(invoice), 'تعذر تجهيز الفاتورة للطباعة.')}
+        style={styles.invoiceAction}
+      >
+        <Text style={styles.invoiceActionText}>🖨️ طباعة الفاتورة</Text>
+      </Pressable>
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => run(
+          () => sendInvoiceWhatsApp(invoice),
+          invoice.customerPhone
+            ? 'تعذر فتح واتساب لإرسال الفاتورة.'
+            : 'لا يوجد رقم هاتف للعميل، وتعذر فتح واتساب.',
+        )}
+        style={[styles.invoiceAction, styles.whatsappAction]}
+      >
+        <Text style={styles.invoiceActionText}>💬 إرسال واتساب للعميل</Text>
+      </Pressable>
+    </View>
+  );
+}
+
 export function SalesScreen() {
   const { companyId, user } = useCompanySession();
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
@@ -73,6 +203,7 @@ export function SalesScreen() {
   const [busy, setBusy] = useState<'sale' | 'stock' | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [lastInvoice, setLastInvoice] = useState<SavedInvoice | null>(null);
   const [attempt, setAttempt] = useState(0);
   const mounted = useRef(false);
 
@@ -144,8 +275,9 @@ export function SalesScreen() {
       setQuantities({});
       setDiscount('');
       setPaid('');
+      setLastInvoice(result);
       setSuccess(
-        `تم حفظ الفاتورة ${result.invoiceNumber} بمبلغ ${numberFormat.format(result.total)} د.ع` +
+        `تم حفظ الفاتورة ${result.invoiceNumber} في قاعدة البيانات بمبلغ ${numberFormat.format(result.total)} د.ع` +
         (result.remainingAmount > 0
           ? `، والمتبقي على العميل ${numberFormat.format(result.remainingAmount)} د.ع.`
           : '، مدفوعة بالكامل.'),
@@ -205,6 +337,7 @@ export function SalesScreen() {
         </Text>
 
         {success && <Text accessibilityRole="alert" style={styles.success}>{success}</Text>}
+        {lastInvoice && <InvoiceActions invoice={lastInvoice} />}
         {message && <Text accessibilityRole="alert" style={styles.error}>{message}</Text>}
         {state === 'loading' && <ActivityIndicator style={styles.loading} color="#246BFD" size="large" />}
         {state === 'error' && (
@@ -384,6 +517,7 @@ export function SalesScreen() {
                         ? ` · ${sale.createdAt.toLocaleString('ar-IQ', { timeZone: 'Asia/Baghdad', dateStyle: 'medium', timeStyle: 'short' })}`
                         : ''}
                     </Text>
+                    <InvoiceActions invoice={sale} />
                   </View>
                 ))}
             </View>
@@ -452,4 +586,12 @@ const styles = StyleSheet.create({
   },
   loading: { margin: 28 },
   saleRow: { borderTopColor: '#E8ECF3', borderTopWidth: 1, paddingVertical: 12 },
+
+  invoiceActions: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 8, marginTop: 12 },
+  invoiceAction: {
+    backgroundColor: '#246BFD', borderRadius: 10,
+    paddingHorizontal: 14, paddingVertical: 11,
+  },
+  whatsappAction: { backgroundColor: '#16A878' },
+  invoiceActionText: { color: '#fff', fontWeight: '800' },
 });

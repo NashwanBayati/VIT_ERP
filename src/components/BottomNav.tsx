@@ -1,5 +1,6 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { router, usePathname } from 'expo-router';
+import { router } from 'expo-router';
+import { useState } from 'react';
 
 const items = [
   { label: 'الرئيسية', icon: '🏠', href: '/' },
@@ -10,7 +11,7 @@ const items = [
 ] as const;
 
 export function BottomNav() {
-  const pathname = usePathname();
+  const [pathname, setPathname] = useState<string>('/');
   return (
     <View style={styles.bar}>
       {items.map((item) => {
@@ -22,7 +23,7 @@ export function BottomNav() {
             key={item.href}
             accessibilityRole="button"
             accessibilityState={{ selected: active }}
-            onPress={() => router.replace(item.href)}
+            onPress={() => { setPathname(item.href); router.replace(item.href); }}
             style={[styles.item, active && styles.itemActive]}
           >
             <Text style={styles.icon}>{item.icon}</Text>

@@ -288,6 +288,68 @@ service cloud.firestore {
         allow read: if canReadSales(companyId);
         allow create: if canSell(companyId)
           && validSale(companyId, saleId, request.resource.data);
+        allow update: if canSell(companyId)
+          && (
+            (resource.data.status == 'posted'
+              && request.resource.data.status == 'returned'
+              && request.resource.data.diff(resource.data).affectedKeys()
+                .hasOnly(['status', 'updatedAt'])
+              && request.resource.data.updatedAt == request.time)
+            || (resource.data.status == 'posted'
+              && request.resource.data.status == 'posted'
+              && request.resource.data.diff(resource.data).affectedKeys()
+                .hasOnly(['paidAmount', 'remainingAmount', 'cashAmount',
+                          'creditAmount', 'updatedAt'])
+              && amount(request.resource.data, 'paidAmount')
+              && amount(request.resource.data, 'remainingAmount')
+              && amount(request.resource.data, 'cashAmount')
+              && amount(request.resource.data, 'creditAmount')
+              && request.resource.data.paidAmount + request.resource.data.remainingAmount
+                == resource.data.total
+              && request.resource.data.cashAmount == request.resource.data.paidAmount
+              && request.resource.data.creditAmount == request.resource.data.remainingAmount
+              && request.resource.data.paidAmount >= resource.data.paidAmount
+              && request.resource.data.updatedAt == request.time)
+          );
+        allow delete: if false;
+      }
+
+      match /payments/{paymentId} {
+        allow read: if canReadSales(companyId);
+        allow create: if canSell(companyId)
+          && request.resource.data.keys().hasOnly([
+            'saleId', 'invoiceNumber', 'customerId', 'customerName', 'amount',
+            'method', 'direction', 'createdBy', 'createdAt'
+          ])
+          && requiredText(request.resource.data, 'saleId', 150)
+          && optionalText(request.resource.data, 'invoiceNumber', 60)
+          && optionalText(request.resource.data, 'customerId', 150)
+          && optionalText(request.resource.data, 'customerName', 120)
+          && amount(request.resource.data, 'amount')
+          && request.resource.data.amount > 0
+          && request.resource.data.method == 'cash'
+          && request.resource.data.direction == 'customer'
+          && request.resource.data.createdBy == request.auth.uid
+          && request.resource.data.createdAt == request.time
+          && exists(/databases/$(database)/documents/companies/$(companyId)/sales/$(request.resource.data.saleId));
+        allow update, delete: if false;
+      }
+
+      match /expenses/{expenseId} {
+        allow read: if isMember(companyId);
+        allow create: if memberRole(companyId) in ['owner', 'admin', 'accounting']
+          && request.resource.data.keys().hasOnly([
+            'title', 'amount', 'category', 'note', 'createdBy',
+            'createdAt', 'updatedAt'
+          ])
+          && requiredText(request.resource.data, 'title', 160)
+          && amount(request.resource.data, 'amount')
+          && request.resource.data.amount > 0
+          && optionalText(request.resource.data, 'category', 80)
+          && optionalText(request.resource.data, 'note', 500)
+          && request.resource.data.createdBy == request.auth.uid
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time;
         allow update, delete: if false;
       }
 

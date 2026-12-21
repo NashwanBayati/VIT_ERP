@@ -103,7 +103,7 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
 
   const stats = useMemo(() => {
     const now = new Date();
-    const sales = data?.sales ?? [];
+    const sales = (data?.sales ?? []).filter((s) => s.status === 'posted');
     const today = sales.filter((s) => s.createdAt && sameDay(s.createdAt, now));
     const byId = new Map((data?.products ?? []).map((p) => [p.id, p]));
     const stockByProduct = new Map<string, number>();
@@ -256,6 +256,7 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
           <Module icon="👥" label="العملاء" count={data?.customers.length ?? 0} href="/master-data/customers" />
           <Module icon="🚚" label="الموردون" count={data?.suppliers.length ?? 0} href="/master-data/suppliers" />
           <Module icon="🏬" label="المخازن" count={data?.warehouses.length ?? 0} href="/master-data/warehouses" />
+          <Module icon="💸" label="المصروفات" count={0} href="/expenses" />
           <Pressable accessibilityRole="button" onPress={() => void openWhatsApp()} style={styles.module}>
             <Text style={styles.moduleIcon}>💬</Text>
             <Text style={styles.moduleLabel}>شراء ترخيص</Text>

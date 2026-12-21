@@ -102,7 +102,7 @@ async function sendInvoiceWhatsApp(invoice: SavedInvoice): Promise<void> {
   await Linking.openURL(url);
 }
 
-function invoiceHtml(invoice: SavedInvoice): string {
+function invoiceHtml(invoice: SavedInvoice, paper: 'a4' | '58' | '80' = 'a4'): string {
   const rows = invoice.items.map((item, index) => `
     <tr>
       <td>${index + 1}</td>
@@ -115,7 +115,7 @@ function invoiceHtml(invoice: SavedInvoice): string {
 <html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <title>فاتورة ${escapeHtml(invoice.invoiceNumber)}</title>
 <style>
-  body{font-family:Arial,sans-serif;color:#14213D;margin:24px}
+  body{font-family:Arial,sans-serif;color:#14213D;margin:${paper === 'a4' ? '24px' : '4mm'};${paper === 'a4' ? '' : `width:${paper}mm;font-size:12px`}}
   h1{text-align:center;color:#246BFD;margin:0}
   h2{text-align:center;margin:6px 0 18px}
   table{width:100%;border-collapse:collapse;margin:16px 0}
@@ -144,8 +144,8 @@ function invoiceHtml(invoice: SavedInvoice): string {
 </body></html>`;
 }
 
-async function printInvoice(invoice: SavedInvoice): Promise<void> {
-  const html = invoiceHtml(invoice);
+async function printInvoice(invoice: SavedInvoice, paper: 'a4' | '58' | '80' = 'a4'): Promise<void> {
+  const html = invoiceHtml(invoice, paper);
   if (Platform.OS !== 'web') {
     // Android print service / iOS AirPrint, using the printer connected to the device.
     await Print.printAsync({ html });
@@ -185,10 +185,24 @@ function InvoiceActions({ invoice }: { invoice: SavedInvoice }) {
     <View style={styles.invoiceActions}>
       <Pressable
         accessibilityRole="button"
-        onPress={() => run(() => printInvoice(invoice), 'تعذر تجهيز الفاتورة للطباعة.')}
+        onPress={() => run(() => printInvoice(invoice, 'a4'), 'تعذر تجهيز الفاتورة للطباعة.')}
         style={styles.invoiceAction}
       >
-        <Text style={styles.invoiceActionText}>🖨️ طباعة الفاتورة</Text>
+        <Text style={styles.invoiceActionText}>🖨️ طباعة A4</Text>
+      </Pressable>
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => run(() => printInvoice(invoice, '80'), 'تعذر تجهيز وصل الطباعة.')}
+        style={[styles.invoiceAction, styles.thermalAction]}
+      >
+        <Text style={styles.invoiceActionText}>🧾 وصل 80مم</Text>
+      </Pressable>
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => run(() => printInvoice(invoice, '58'), 'تعذر تجهيز وصل الطباعة.')}
+        style={[styles.invoiceAction, styles.thermalAction]}
+      >
+        <Text style={styles.invoiceActionText}>🧾 وصل 58مم</Text>
       </Pressable>
       {Platform.OS !== 'web' && (
         <Pressable
@@ -231,6 +245,7 @@ export function SalesScreen() {
   const [paid, setPaid] = useState('');
   const [stockProductId, setStockProductId] = useState('');
   const [productSearch, setProductSearch] = useState('');
+  const [paymentAmounts, setPaymentAmounts] = useState<Record<string, string>>({});
   const [stockQuantity, setStockQuantity] = useState('');
   const [busy, setBusy] = useState<'sale' | 'stock' | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -324,6 +339,65 @@ export function SalesScreen() {
     } finally {
       if (mounted.current) setBusy(null);
     }
+  };
+
+
+  const recordPayment = async (sale: RecentSale) => {
+    if (busy) return;
+    setBusy('sale');
+    setMessage(null);
+    setSuccess(null);
+    try {
+      await salesRepository().receivePayment(
+        companyId, user.uid, sale.id, parseAmount(paymentAmounts[sale.id] ?? ''),
+      );
+      setSuccess(`تم تسجيل دفعة على الفاتورة ${sale.invoiceNumber} وحفظها في قاعدة البيانات.`);
+      refresh();
+    } catch (error) {
+      setMessage(error instanceof SalesValidationError
+        ? error.message
+        : 'تعذر تسجيل الدفعة. تحقق من الاتصال والصلاحيات.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const returnInvoice = async (sale: RecentSale) => {
+    if (busy) return;
+    setBusy('sale');
+    setMessage(null);
+    setSuccess(null);
+    try {
+      await salesRepository().returnSale(companyId, user.uid, sale.id);
+      setSuccess(`تم إرجاع الفاتورة ${sale.invoiceNumber} ورجعت الكميات إلى المخزون.`);
+      refresh();
+    } catch (error) {
+      setMessage(error instanceof SalesValidationError
+        ? error.message
+        : 'تعذر إرجاع الفاتورة. تحقق من الاتصال والصلاحيات.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const exportSalesCsv = async () => {
+    const header = 'رقم الفاتورة,العميل,المخزن,الإجمالي,المدفوع,المتبقي,الحالة';
+    const rows = sales.map((sale) => [
+      sale.invoiceNumber, sale.customerName, sale.warehouseName,
+      sale.total, sale.paidAmount, sale.remainingAmount, sale.status,
+    ].map((value) => `"${String(value).replace(/"/g, '""')}"`).join(','));
+    const csv = '\uFEFF' + [header, ...rows].join('\n');
+    if (Platform.OS === 'web') {
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'vit-sales.csv';
+      link.click();
+      URL.revokeObjectURL(url);
+      return;
+    }
+    Alert.alert('تصدير المبيعات', 'استخدم نسخة الويب لتنزيل ملف CSV، أو شارك فاتورة PDF من الهاتف.');
   };
 
   const saveStock = async () => {
@@ -574,6 +648,10 @@ export function SalesScreen() {
 
             <View style={styles.card}>
               <Text style={styles.cardTitle}>آخر الفواتير</Text>
+              {sales.length > 0 && (
+                <ActionButton label="⬇️ تصدير المبيعات CSV" secondary
+                  onPress={() => void exportSalesCsv()} />
+              )}
               {sales.length === 0
                 ? <Text style={styles.detail}>لا توجد فواتير بيع بعد.</Text>
                 : sales.map((sale) => (
@@ -588,7 +666,33 @@ export function SalesScreen() {
                         ? ` · ${sale.createdAt.toLocaleString('ar-IQ', { timeZone: 'Asia/Baghdad', dateStyle: 'medium', timeStyle: 'short' })}`
                         : ''}
                     </Text>
+                    {sale.status === 'returned' && (
+                      <Text style={styles.returnedText}>هذه الفاتورة مرتجعة ورجعت كمياتها للمخزون.</Text>
+                    )}
                     <InvoiceActions invoice={sale} />
+                    {sale.status === 'posted' && sale.remainingAmount > 0 && (
+                      <View style={styles.paymentRow}>
+                        <TextInput
+                          accessibilityLabel={`مبلغ دفعة ${sale.invoiceNumber}`}
+                          value={paymentAmounts[sale.id] ?? ''}
+                          onChangeText={(text) => setPaymentAmounts((current) => ({ ...current, [sale.id]: text }))}
+                          keyboardType="number-pad"
+                          placeholder={`دفعة من المتبقي ${numberFormat.format(sale.remainingAmount)}`}
+                          placeholderTextColor="#718096"
+                          style={styles.paymentInput}
+                        />
+                        <Pressable accessibilityRole="button" disabled={busy !== null}
+                          onPress={() => void recordPayment(sale)} style={styles.paymentButton}>
+                          <Text style={styles.paymentButtonText}>💳 تسجيل دفعة</Text>
+                        </Pressable>
+                      </View>
+                    )}
+                    {sale.status === 'posted' && (
+                      <Pressable accessibilityRole="button" disabled={busy !== null}
+                        onPress={() => void returnInvoice(sale)} style={styles.returnButton}>
+                        <Text style={styles.returnButtonText}>↩️ إرجاع الفاتورة للمخزون</Text>
+                      </Pressable>
+                    )}
                   </View>
                 ))}
             </View>
@@ -671,5 +775,20 @@ const styles = StyleSheet.create({
   },
   whatsappAction: { backgroundColor: '#16A878' },
   pdfAction: { backgroundColor: '#7C5CFC' },
+  thermalAction: { backgroundColor: '#43516A' },
   invoiceActionText: { color: '#fff', fontWeight: '800' },
+
+  paymentRow: { flexDirection: 'row-reverse', gap: 8, marginTop: 12, alignItems: 'center' },
+  paymentInput: {
+    flex: 1, borderWidth: 1, borderColor: '#D8E0EB', borderRadius: 10,
+    padding: 11, color: '#14213D', textAlign: 'right', backgroundColor: '#F6F8FC',
+  },
+  paymentButton: { backgroundColor: '#16A878', borderRadius: 10, paddingHorizontal: 14, paddingVertical: 12 },
+  paymentButtonText: { color: '#fff', fontWeight: '800' },
+  returnButton: {
+    borderColor: '#C0394B', borderWidth: 1, borderRadius: 10,
+    padding: 11, marginTop: 10, alignItems: 'center',
+  },
+  returnButtonText: { color: '#C0394B', fontWeight: '800' },
+  returnedText: { color: '#C0394B', fontWeight: '700', textAlign: 'right', marginTop: 8 },
 });

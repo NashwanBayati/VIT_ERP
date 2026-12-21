@@ -39,6 +39,7 @@ export type RecentSale = {
   paidAmount: number;
   remainingAmount: number;
   itemCount: number;
+  status: 'posted' | 'returned' | 'cancelled' | 'draft';
   createdAt?: Date;
 };
 
@@ -171,6 +172,7 @@ export function createSalesRepository(db: Firestore) {
           paidAmount: data.paidAmount,
           remainingAmount: data.remainingAmount,
           itemCount: items.length,
+          status: data.status === 'returned' || data.status === 'cancelled' || data.status === 'draft' ? data.status : 'posted',
           createdAt: typeof createdAt?.toDate === 'function' ? createdAt.toDate() : undefined,
         });
       }
@@ -410,10 +412,152 @@ export function createSalesRepository(db: Firestore) {
           paidAmount,
           remainingAmount,
           itemCount: saleItems.length,
+          status: 'posted',
           createdAt: new Date(),
         };
       });
     },
+    async loadExpenses(companyId: string) {
+      const snapshot = await getDocsFromServer(query(
+        collection(db, ...company(companyId), 'expenses'),
+        orderBy('createdAt', 'desc'), limit(100),
+      ));
+      return snapshot.docs.flatMap((item) => {
+        const data = item.data();
+        if (typeof data.title !== 'string' || !isNonNegativeInteger(data.amount)) return [];
+        const createdAt = data.createdAt as { toDate?: () => Date } | undefined;
+        return [{
+          id: item.id,
+          title: data.title,
+          amount: data.amount,
+          category: typeof data.category === 'string' ? data.category : 'عام',
+          note: typeof data.note === 'string' ? data.note : '',
+          createdAt: typeof createdAt?.toDate === 'function' ? createdAt.toDate() : undefined,
+        }];
+      });
+    },
+
+    async addExpense(
+      companyId: string, userId: string,
+      input: { title: string; amount: number; category: string; note?: string },
+    ): Promise<void> {
+      const title = input.title.trim();
+      if (!title) throw new SalesValidationError('أدخل عنوان المصروف.');
+      if (!isNonNegativeInteger(input.amount) || input.amount <= 0) {
+        throw new SalesValidationError('أدخل مبلغ مصروف صحيحاً أكبر من صفر.');
+      }
+      const memberRef = doc(db, ...company(companyId), 'members', userId);
+      const expenseRef = doc(collection(db, ...company(companyId), 'expenses'));
+      await runTransaction(db, async (transaction) => {
+        const member = await transaction.get(memberRef);
+        const role = roleOf(member.data());
+        if (role !== 'owner' && role !== 'admin' && role !== 'accounting') {
+          throw new SalesValidationError('صلاحيتك لا تتيح تسجيل المصروفات.');
+        }
+        transaction.set(expenseRef, {
+          title,
+          amount: input.amount,
+          category: input.category.trim() || 'عام',
+          note: (input.note ?? '').trim(),
+          createdBy: userId,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      });
+    },
+
+    async receivePayment(
+      companyId: string, userId: string, saleId: string, amount: number,
+    ): Promise<void> {
+      if (!isNonNegativeInteger(amount) || amount <= 0) {
+        throw new SalesValidationError('أدخل مبلغ دفعة صحيحاً أكبر من صفر.');
+      }
+      const memberRef = doc(db, ...company(companyId), 'members', userId);
+      const saleRef = doc(db, ...company(companyId), 'sales', saleId);
+      const paymentRef = doc(collection(db, ...company(companyId), 'payments'));
+      await runTransaction(db, async (transaction) => {
+        const [member, sale] = await Promise.all([
+          transaction.get(memberRef), transaction.get(saleRef),
+        ]);
+        if (!canSell(roleOf(member.data()))) {
+          throw new SalesValidationError('صلاحيتك لا تتيح تسجيل الدفعات.');
+        }
+        if (!sale.exists() || sale.data().status !== 'posted') {
+          throw new SalesValidationError('الفاتورة غير متاحة لتسجيل دفعة.');
+        }
+        const data = sale.data();
+        if (!isNonNegativeInteger(data.remainingAmount) || amount > data.remainingAmount) {
+          throw new SalesValidationError('مبلغ الدفعة أكبر من المتبقي على الفاتورة.');
+        }
+        transaction.set(paymentRef, {
+          saleId,
+          invoiceNumber: typeof data.invoiceNumber === 'string' ? data.invoiceNumber : '',
+          ...(typeof data.customerId === 'string' ? { customerId: data.customerId } : {}),
+          customerName: typeof data.customerName === 'string' ? data.customerName : '',
+          amount,
+          method: 'cash',
+          direction: 'customer',
+          createdBy: userId,
+          createdAt: serverTimestamp(),
+        });
+        transaction.update(saleRef, {
+          paidAmount: data.paidAmount + amount,
+          remainingAmount: data.remainingAmount - amount,
+          cashAmount: data.cashAmount + amount,
+          creditAmount: data.creditAmount - amount,
+          updatedAt: serverTimestamp(),
+        });
+      });
+    },
+
+    async returnSale(companyId: string, userId: string, saleId: string): Promise<void> {
+      const memberRef = doc(db, ...company(companyId), 'members', userId);
+      const saleRef = doc(db, ...company(companyId), 'sales', saleId);
+      await runTransaction(db, async (transaction) => {
+        const [member, sale] = await Promise.all([
+          transaction.get(memberRef), transaction.get(saleRef),
+        ]);
+        if (!canSell(roleOf(member.data()))) {
+          throw new SalesValidationError('صلاحيتك لا تتيح إرجاع الفواتير.');
+        }
+        if (!sale.exists() || sale.data().status !== 'posted') {
+          throw new SalesValidationError('هذه الفاتورة لا يمكن إرجاعها.');
+        }
+        const data = sale.data();
+        const items = Array.isArray(data.items) ? data.items : [];
+        const warehouseId = typeof data.warehouseId === 'string' ? data.warehouseId : '';
+        if (!warehouseId || items.length === 0) {
+          throw new SalesValidationError('بيانات الفاتورة غير مكتملة للإرجاع.');
+        }
+        const stockRefs = items.map((item) => doc(
+          db, ...company(companyId), 'warehouseStock',
+          stockId(warehouseId, String((item as Record<string, unknown>).productId ?? '')),
+        ));
+        const stocks = await Promise.all(stockRefs.map((ref) => transaction.get(ref)));
+        items.forEach((entry, index) => {
+          const item = entry as Record<string, unknown>;
+          const productId = String(item.productId ?? '');
+          const quantity = item.quantity;
+          if (!productId || !isNonNegativeInteger(quantity)) {
+            throw new SalesValidationError('بيانات أصناف الفاتورة غير صحيحة.');
+          }
+          const current = stocks[index].exists() ? stocks[index].data().quantity : 0;
+          if (!isNonNegativeInteger(current)) throw new Error('Invalid stock balance');
+          transaction.set(stockRefs[index], {
+            warehouseId, productId, quantity: current + quantity,
+            updatedAt: serverTimestamp(),
+          });
+          transaction.set(doc(collection(db, ...company(companyId), 'inventoryMovements')), {
+            productId, warehouseId, type: 'return', quantity,
+            referenceId: saleId, referenceType: 'sale',
+            note: `إرجاع فاتورة ${String(data.invoiceNumber ?? '')}`,
+            createdBy: userId, createdAt: serverTimestamp(),
+          });
+        });
+        transaction.update(saleRef, { status: 'returned', updatedAt: serverTimestamp() });
+      });
+    },
+
   };
 }
 

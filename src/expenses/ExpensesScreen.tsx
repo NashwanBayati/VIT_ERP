@@ -1,0 +1,209 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  ActivityIndicator, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View,
+} from 'react-native';
+import { router } from 'expo-router';
+import { useCompanySession } from '../session/CompanySession';
+import { salesRepository, SalesValidationError } from '../sales/repository';
+
+const nf = new Intl.NumberFormat('ar-IQ');
+const categories = ['إيجار', 'رواتب', 'نقل', 'كهرباء وماء', 'تسويق', 'صيانة', 'عام'];
+
+type Expense = {
+  id: string; title: string; amount: number; category: string; note: string; createdAt?: Date;
+};
+
+function parseAmount(text: string): number {
+  const normalized = text.replace(/[٠-٩۰-۹]/g, (digit) => {
+    const code = digit.charCodeAt(0);
+    return String(code >= 0x6f0 ? code - 0x6f0 : code - 0x660);
+  }).replace(/[,\s]/g, '');
+  return /^\d+$/.test(normalized) ? Number(normalized) : Number.NaN;
+}
+
+export function ExpensesScreen() {
+  const { companyId, user } = useCompanySession();
+  const [expenses, setExpenses] = useState<Expense[]>([]);
+  const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [title, setTitle] = useState('');
+  const [amount, setAmount] = useState('');
+  const [category, setCategory] = useState('عام');
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    setState('loading');
+    salesRepository().loadExpenses(companyId)
+      .then((rows) => {
+        if (!active) return;
+        setExpenses(rows);
+        setState('ready');
+      })
+      .catch(() => { if (active) setState('error'); });
+    return () => { active = false; };
+  }, [companyId, attempt]);
+
+  const totals = useMemo(() => {
+    const now = new Date();
+    const month = expenses.filter((expense) => expense.createdAt
+      && expense.createdAt.getFullYear() === now.getFullYear()
+      && expense.createdAt.getMonth() === now.getMonth());
+    return {
+      monthTotal: month.reduce((sum, expense) => sum + expense.amount, 0),
+      total: expenses.reduce((sum, expense) => sum + expense.amount, 0),
+    };
+  }, [expenses]);
+
+  const save = async () => {
+    if (busy) return;
+    setBusy(true);
+    setMessage(null);
+    setSuccess(null);
+    try {
+      await salesRepository().addExpense(companyId, user.uid, {
+        title, amount: parseAmount(amount), category, note,
+      });
+      setTitle('');
+      setAmount('');
+      setNote('');
+      setSuccess('تم حفظ المصروف في قاعدة البيانات.');
+      setAttempt((value) => value + 1);
+    } catch (error) {
+      setMessage(error instanceof SalesValidationError
+        ? error.message
+        : 'تعذر حفظ المصروف. تحقق من الاتصال والصلاحيات.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <SafeAreaView style={styles.safe}>
+      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+        <View style={styles.top}>
+          <Pressable accessibilityRole="button" style={styles.back}
+            onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))}>
+            <Text style={styles.backText}>الرئيسية ‹</Text>
+          </Pressable>
+          <Text style={styles.title}>💸 المصروفات</Text>
+        </View>
+        <Text style={styles.intro}>سجّل مصروفات المشروع اليومية وتابع مجموعها الشهري.</Text>
+
+        <View style={styles.summary}>
+          <View style={styles.summaryBox}>
+            <Text style={styles.summaryValue}>{nf.format(totals.monthTotal)} د.ع</Text>
+            <Text style={styles.summaryLabel}>مصروفات هذا الشهر</Text>
+          </View>
+          <View style={styles.summaryBox}>
+            <Text style={styles.summaryValue}>{nf.format(expenses.length)}</Text>
+            <Text style={styles.summaryLabel}>مصروف مسجل</Text>
+          </View>
+        </View>
+
+        {success && <Text style={styles.success}>{success}</Text>}
+        {message && <Text style={styles.error}>{message}</Text>}
+
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>إضافة مصروف</Text>
+          <Text style={styles.label}>عنوان المصروف *</Text>
+          <TextInput value={title} onChangeText={setTitle}
+            placeholder="مثال: إيجار المحل" placeholderTextColor="#718096" style={styles.input} />
+          <Text style={styles.label}>المبلغ (د.ع) *</Text>
+          <TextInput value={amount} onChangeText={setAmount} keyboardType="number-pad"
+            placeholder="مثال: 250000" placeholderTextColor="#718096" style={styles.input} />
+          <Text style={styles.label}>التصنيف</Text>
+          <View style={styles.chips}>
+            {categories.map((item) => (
+              <Pressable key={item} accessibilityRole="button"
+                accessibilityState={{ selected: category === item }}
+                onPress={() => setCategory(item)}
+                style={[styles.chip, category === item && styles.chipActive]}>
+                <Text style={[styles.chipText, category === item && styles.chipTextActive]}>{item}</Text>
+              </Pressable>
+            ))}
+          </View>
+          <Text style={styles.label}>ملاحظة</Text>
+          <TextInput value={note} onChangeText={setNote}
+            placeholder="ملاحظة اختيارية" placeholderTextColor="#718096" style={styles.input} />
+          <Pressable accessibilityRole="button" disabled={busy}
+            onPress={() => void save()} style={[styles.save, busy && styles.disabled]}>
+            <Text style={styles.saveText}>{busy ? 'جارٍ الحفظ...' : 'حفظ المصروف'}</Text>
+          </Pressable>
+        </View>
+
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>آخر المصروفات</Text>
+          {state === 'loading' && <ActivityIndicator color="#246BFD" style={styles.loading} />}
+          {state === 'error' && (
+            <>
+              <Text style={styles.error}>تعذر تحميل المصروفات.</Text>
+              <Pressable accessibilityRole="button" style={styles.retry}
+                onPress={() => setAttempt((value) => value + 1)}>
+                <Text style={styles.retryText}>إعادة المحاولة</Text>
+              </Pressable>
+            </>
+          )}
+          {state === 'ready' && expenses.length === 0 && (
+            <Text style={styles.empty}>لا توجد مصروفات مسجلة بعد.</Text>
+          )}
+          {expenses.map((expense) => (
+            <View key={expense.id} style={styles.row}>
+              <View style={styles.rowInfo}>
+                <Text style={styles.rowTitle}>{expense.title}</Text>
+                <Text style={styles.rowMeta}>
+                  {expense.category}
+                  {expense.createdAt
+                    ? ` · ${expense.createdAt.toLocaleDateString('ar-IQ', { timeZone: 'Asia/Baghdad', dateStyle: 'medium' })}`
+                    : ''}
+                  {expense.note ? ` · ${expense.note}` : ''}
+                </Text>
+              </View>
+              <Text style={styles.rowAmount}>{nf.format(expense.amount)} د.ع</Text>
+            </View>
+          ))}
+        </View>
+      </ScrollView>
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  safe: { flex: 1, backgroundColor: '#EEF2F8' },
+  content: { width: '100%', maxWidth: 820, alignSelf: 'center', paddingHorizontal: 18, paddingTop: 22, paddingBottom: 32 },
+  top: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  back: { backgroundColor: '#EEF4FF', borderRadius: 10, paddingHorizontal: 14, paddingVertical: 10 },
+  backText: { color: '#246BFD', fontWeight: '800' },
+  title: { color: '#14213D', fontSize: 24, fontWeight: '900', textAlign: 'right' },
+  intro: { color: '#718096', textAlign: 'right', marginTop: 8 },
+  summary: { flexDirection: 'row-reverse', gap: 12, marginTop: 18 },
+  summaryBox: { flex: 1, backgroundColor: '#1D5FE0', borderRadius: 18, padding: 18, alignItems: 'center' },
+  summaryValue: { color: '#fff', fontSize: 22, fontWeight: '900' },
+  summaryLabel: { color: '#D9E5FF', fontSize: 12, marginTop: 4 },
+  card: { backgroundColor: '#fff', borderRadius: 20, padding: 18, marginTop: 16, borderColor: '#E8ECF3', borderWidth: 1 },
+  cardTitle: { color: '#14213D', fontSize: 18, fontWeight: '900', textAlign: 'right' },
+  label: { color: '#263853', fontWeight: '700', textAlign: 'right', marginTop: 16, marginBottom: 8 },
+  input: { borderWidth: 1, borderColor: '#D8E0EB', borderRadius: 12, padding: 13, color: '#14213D', textAlign: 'right', fontSize: 16, backgroundColor: '#F6F8FC' },
+  chips: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 8 },
+  chip: { backgroundColor: '#EEF4FF', borderRadius: 999, paddingHorizontal: 14, paddingVertical: 9 },
+  chipActive: { backgroundColor: '#246BFD' },
+  chipText: { color: '#246BFD', fontWeight: '700' },
+  chipTextActive: { color: '#fff' },
+  save: { backgroundColor: '#246BFD', borderRadius: 12, padding: 15, marginTop: 18, alignItems: 'center' },
+  saveText: { color: '#fff', fontWeight: '900', fontSize: 16 },
+  disabled: { opacity: 0.5 },
+  success: { color: '#0B6B4F', backgroundColor: '#E4F8F1', borderRadius: 10, padding: 12, textAlign: 'right', marginTop: 14, fontWeight: '700' },
+  error: { color: '#B3261E', backgroundColor: '#FDECEA', borderRadius: 10, padding: 12, textAlign: 'right', marginTop: 14 },
+  loading: { margin: 24 },
+  retry: { backgroundColor: '#EEF4FF', borderRadius: 10, padding: 12, marginTop: 12, alignItems: 'center' },
+  retryText: { color: '#246BFD', fontWeight: '800' },
+  empty: { color: '#718096', textAlign: 'right', marginTop: 12 },
+  row: { flexDirection: 'row-reverse', justifyContent: 'space-between', alignItems: 'center', gap: 12, borderTopColor: '#E8ECF3', borderTopWidth: 1, paddingVertical: 13 },
+  rowInfo: { flex: 1 },
+  rowTitle: { color: '#14213D', fontSize: 15, fontWeight: '800', textAlign: 'right' },
+  rowMeta: { color: '#718096', fontSize: 11, marginTop: 4, textAlign: 'right' },
+  rowAmount: { color: '#C0394B', fontSize: 15, fontWeight: '900' },
+});

@@ -37,7 +37,12 @@
       "expo-status-bar"
     ],
     "web": {
-      "favicon": "./assets/favicon.png"
+      "favicon": "./assets/favicon.png",
+      "bundler": "metro",
+      "output": "static"
+    },
+    "experiments": {
+      "baseUrl": "/VIT_ERP"
     }
   }
 }

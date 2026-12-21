@@ -4,7 +4,7 @@ import {
   ActivityIndicator, Alert, Linking, Pressable, SafeAreaView, ScrollView,
   StyleSheet, Text, View,
 } from 'react-native';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { masterDataRepository, type MasterRecord } from '../masterData/repository';
 import { salesRepository, type RecentSale, type StockBalance } from '../sales/repository';
 import type { ProductRecord } from '../products/repository';
@@ -82,24 +82,34 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
   useEffect(() => {
     let active = true;
     setError(false);
-    Promise.all([
-      salesRepository().load(companyId),
-      masterDataRepository().list(companyId, 'suppliers'),
-    ]).then(([salesData, suppliers]) => {
+    salesRepository().load(companyId).then((salesData) => {
       if (!active) return;
-      setData({
+      setData((previous) => ({
         customers: salesData.customers,
         warehouses: salesData.warehouses,
-        suppliers: suppliers.records.filter((r) => !r.incomplete),
+        suppliers: previous?.suppliers ?? [],
         products: salesData.products,
         stock: salesData.stock,
         sales: salesData.sales,
-      });
+      }));
+      masterDataRepository().list(companyId, 'suppliers')
+        .then((suppliers) => {
+          if (!active) return;
+          setData((previous) => previous
+            ? { ...previous, suppliers: suppliers.records.filter((r) => !r.incomplete) }
+            : previous);
+        })
+        .catch(() => undefined);
     }).catch(() => { if (active) setError(true); });
     return () => { active = false; };
   }, [companyId, attempt]);
 
+  const firstFocus = useRef(true);
   useFocusEffect(useCallback(() => {
+    if (firstFocus.current) {
+      firstFocus.current = false;
+      return;
+    }
     setAttempt((value) => value + 1);
   }, []));
 
@@ -200,7 +210,7 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
             <Text style={styles.heroIcon}>◈</Text>
             <View style={styles.heroText}>
               <Text style={styles.heroLabel}>مبيعات اليوم</Text>
-              <Text style={styles.heroValue}>{nf.format(stats.todayTotal)} د.ع</Text>
+              <Text style={styles.heroValue}>{data ? `${nf.format(stats.todayTotal)} د.ع` : '—'}</Text>
             </View>
           </View>
           <View style={styles.heroStats}>
@@ -230,9 +240,9 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
         <Text style={styles.section}>مؤشرات العمل</Text>
         <View style={styles.grid}>
           <Kpi href="/master-data/products" icon="▦" label="قيمة المخزون" color="#246BFD" soft="#E8F0FF"
-            value={`${nf.format(stats.inventoryValue)} د.ع`} caption="حسب سعر الشراء" />
+            value={data ? `${nf.format(stats.inventoryValue)} د.ع` : '—'} caption="حسب سعر الشراء" />
           <Kpi href="/master-data/customers" icon="◉" label="ديون العملاء" color="#C0394B" soft="#FDECEA"
-            value={`${nf.format(stats.receivables)} د.ع`} caption="متبقي من الفواتير" />
+            value={data ? `${nf.format(stats.receivables)} د.ع` : '—'} caption="متبقي من الفواتير" />
           <Kpi href="/master-data/products" icon="!" label="تنبيه مخزون" color="#A85B16" soft="#FFF1E3"
             value={nf.format(stats.lowStock.length)}
             caption={stats.lowStock.length

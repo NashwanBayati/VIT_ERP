@@ -13,7 +13,7 @@ const whatsappNumber = process.env.EXPO_PUBLIC_WHATSAPP_NUMBER ?? '96412345678';
 const whatsappMessage =
   process.env.EXPO_PUBLIC_WHATSAPP_MESSAGE ??
   'Hallo, ich möchte eine zusätzliche VIT-Lizenz für meine Firma kaufen.';
-const nf = new Intl.NumberFormat('ar-IQ');
+const nf = new Intl.NumberFormat('en-US');
 
 type Data = {
   customers: MasterRecord[]; warehouses: MasterRecord[]; suppliers: MasterRecord[];
@@ -31,18 +31,19 @@ function sameDay(a: Date, b: Date): boolean {
   return f.format(a) === f.format(b);
 }
 
-function Kpi({ icon, label, value, caption, color, soft }: {
-  icon: string; label: string; value: string; caption: string; color: string; soft: string;
+function Kpi({ icon, label, value, caption, color, soft, href }: {
+  icon: string; label: string; value: string; caption: string; color: string; soft: string; href?: string;
 }) {
   return (
-    <View style={styles.kpi}>
+    <Pressable accessibilityRole="button" disabled={!href}
+      onPress={() => href && router.push(href as never)} style={styles.kpi}>
       <View style={[styles.kpiIcon, { backgroundColor: soft }]}>
         <Text style={styles.kpiIconText}>{icon}</Text>
       </View>
       <Text style={[styles.kpiValue, { color }]}>{value}</Text>
       <Text style={styles.kpiLabel}>{label}</Text>
       <Text style={styles.kpiCaption}>{caption}</Text>
-    </View>
+    </Pressable>
   );
 }
 
@@ -132,6 +133,20 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
       todayCount: today.length,
       receivables: sales.reduce((sum, s) => sum + s.remainingAmount, 0),
       inventoryValue, lowStock, days,
+      topProducts: (() => {
+        const totals = new Map<string, number>();
+        for (const sale of sales) for (const item of sale.items) {
+          totals.set(item.productName, (totals.get(item.productName) ?? 0) + item.total);
+        }
+        return [...totals.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3);
+      })(),
+      topDebtors: (() => {
+        const totals = new Map<string, number>();
+        for (const sale of sales) if (sale.remainingAmount > 0) {
+          totals.set(sale.customerName, (totals.get(sale.customerName) ?? 0) + sale.remainingAmount);
+        }
+        return [...totals.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3);
+      })(),
       maxDay: Math.max(1, ...days.map((d) => d.total)),
     };
   }, [data]);
@@ -182,7 +197,7 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
 
         <View style={styles.hero}>
           <View style={styles.heroTop}>
-            <Text style={styles.heroIcon}>💰</Text>
+            <Text style={styles.heroIcon}>◈</Text>
             <View style={styles.heroText}>
               <Text style={styles.heroLabel}>مبيعات اليوم</Text>
               <Text style={styles.heroValue}>{nf.format(stats.todayTotal)} د.ع</Text>
@@ -206,30 +221,30 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
 
         <Text style={styles.section}>إجراءات سريعة</Text>
         <View style={styles.grid}>
-          <Quick icon="🧾" label="فاتورة بيع" caption="بيع وخصم مخزون" href="/sales" color="#246BFD" />
-          <Quick icon="📦" label="إضافة منتج" caption="منتج وسعر وباركود" href="/master-data/products" color="#16A878" />
-          <Quick icon="👥" label="إضافة عميل" caption="عميل ورقم هاتف" href="/master-data/customers" color="#7C5CFC" />
-          <Quick icon="🏬" label="إدخال مخزون" caption="كمية جديدة للمخزن" href="/sales" color="#EF9847" />
+          <Quick icon="▤" label="فاتورة بيع" caption="بيع وخصم مخزون" href="/sales" color="#246BFD" />
+          <Quick icon="▦" label="إضافة منتج" caption="منتج وسعر وباركود" href="/master-data/products" color="#16A878" />
+          <Quick icon="◎" label="إضافة عميل" caption="عميل ورقم هاتف" href="/master-data/customers" color="#7C5CFC" />
+          <Quick icon="▥" label="إدخال مخزون" caption="كمية جديدة للمخزن" href="/sales" color="#EF9847" />
         </View>
 
         <Text style={styles.section}>مؤشرات العمل</Text>
         <View style={styles.grid}>
-          <Kpi icon="📦" label="قيمة المخزون" color="#246BFD" soft="#E8F0FF"
+          <Kpi href="/master-data/products" icon="▦" label="قيمة المخزون" color="#246BFD" soft="#E8F0FF"
             value={`${nf.format(stats.inventoryValue)} د.ع`} caption="حسب سعر الشراء" />
-          <Kpi icon="💳" label="ديون العملاء" color="#C0394B" soft="#FDECEA"
+          <Kpi href="/sales" icon="◉" label="ديون العملاء" color="#C0394B" soft="#FDECEA"
             value={`${nf.format(stats.receivables)} د.ع`} caption="متبقي من الفواتير" />
-          <Kpi icon="⚠️" label="تنبيه مخزون" color="#A85B16" soft="#FFF1E3"
+          <Kpi href="/master-data/products" icon="!" label="تنبيه مخزون" color="#A85B16" soft="#FFF1E3"
             value={nf.format(stats.lowStock.length)}
             caption={stats.lowStock.length
               ? stats.lowStock.slice(0, 2).map((p) => p.input.name).join('، ')
               : 'لا توجد منتجات منخفضة'} />
-          <Kpi icon="👥" label="العملاء" color="#16A878" soft="#E4F8F1"
+          <Kpi href="/master-data/customers" icon="◎" label="العملاء" color="#16A878" soft="#E4F8F1"
             value={nf.format(data?.customers.length ?? 0)}
             caption={`${nf.format(data?.suppliers.length ?? 0)} مورد مسجل`} />
         </View>
 
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>📈 مبيعات آخر 7 أيام</Text>
+          <Text style={styles.cardTitle}>مبيعات آخر 7 أيام</Text>
           <View style={styles.chart}>
             {stats.days.map((day, i) => (
               <View key={i} style={styles.chartCol}>
@@ -263,6 +278,28 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
             <Text style={styles.moduleLabel}>شراء ترخيص</Text>
             <Text style={styles.moduleCount}>تواصل واتساب</Text>
           </Pressable>
+        </View>
+
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>أفضل المنتجات وأكبر الديون</Text>
+          {stats.topProducts.length === 0 && stats.topDebtors.length === 0
+            ? <Text style={styles.empty}>ستظهر هنا بعد أول فواتير وديون.</Text>
+            : (
+              <>
+                {stats.topProducts.map(([name, total]) => (
+                  <View key={name} style={styles.invoiceRow}>
+                    <Text style={styles.invoiceTitle}>▦ {name}</Text>
+                    <Text style={styles.invoiceTotal}>{nf.format(total)} د.ع</Text>
+                  </View>
+                ))}
+                {stats.topDebtors.map(([name, total]) => (
+                  <View key={name} style={styles.invoiceRow}>
+                    <Text style={styles.invoiceTitle}>◉ {name}</Text>
+                    <Text style={styles.debt}>دين {nf.format(total)} د.ع</Text>
+                  </View>
+                ))}
+              </>
+            )}
         </View>
 
         <View style={styles.card}>
@@ -343,7 +380,7 @@ const styles = StyleSheet.create({
   kpiValue: { fontSize: 22, fontWeight: '900', marginTop: 12, textAlign: 'right' },
   kpiLabel: { color: '#14213D', fontSize: 14, fontWeight: '800', marginTop: 3, textAlign: 'right' },
   kpiCaption: { color: '#718096', fontSize: 11, marginTop: 3, textAlign: 'right', lineHeight: 16 },
-  card: { backgroundColor: '#fff', borderRadius: 20, padding: 18, marginTop: 16, borderColor: '#E8ECF3', borderWidth: 1 },
+  card: { backgroundColor: '#fff', borderRadius: 18, padding: 14, marginTop: 16, borderColor: '#E8ECF3', borderWidth: 1 },
   cardTitle: { color: '#14213D', fontSize: 18, fontWeight: '900', textAlign: 'right', writingDirection: 'rtl' },
   chart: { flexDirection: 'row-reverse', alignItems: 'flex-end', gap: 8, height: 190, marginTop: 18 },
   chartCol: { flex: 1, alignItems: 'center', height: '100%' },

@@ -3,11 +3,11 @@ import { router } from 'expo-router';
 import { useState } from 'react';
 
 const items = [
-  { label: 'الرئيسية', icon: '🏠', href: '/' },
-  { label: 'المبيعات', icon: '🧾', href: '/sales' },
-  { label: 'المنتجات', icon: '📦', href: '/master-data/products' },
-  { label: 'العملاء', icon: '👥', href: '/master-data/customers' },
-  { label: 'المخازن', icon: '🏬', href: '/master-data/warehouses' },
+  { label: 'الرئيسية', icon: '⌂', href: '/' },
+  { label: 'المبيعات', icon: '▤', href: '/sales' },
+  { label: 'المنتجات', icon: '▦', href: '/master-data/products' },
+  { label: 'العملاء', icon: '◎', href: '/master-data/customers' },
+  { label: 'المخازن', icon: '▥', href: '/master-data/warehouses' },
 ] as const;
 
 export function BottomNav() {

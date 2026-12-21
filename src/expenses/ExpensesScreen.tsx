@@ -6,7 +6,7 @@ import { router } from 'expo-router';
 import { useCompanySession } from '../session/CompanySession';
 import { salesRepository, SalesValidationError } from '../sales/repository';
 
-const nf = new Intl.NumberFormat('ar-IQ');
+const nf = new Intl.NumberFormat('en-US');
 const categories = ['إيجار', 'رواتب', 'نقل', 'كهرباء وماء', 'تسويق', 'صيانة', 'عام'];
 
 type Expense = {

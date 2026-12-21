@@ -14,7 +14,7 @@ import {
 import type { MasterRecord } from '../masterData/repository';
 import type { ProductRecord } from '../products/repository';
 
-const numberFormat = new Intl.NumberFormat('ar-IQ');
+const numberFormat = new Intl.NumberFormat('en-US');
 
 function parseAmount(text: string): number {
   const normalized = text.replace(/[٠-٩۰-۹]/g, (digit) => {
@@ -303,6 +303,65 @@ export function SalesScreen() {
 
   const refresh = () => setAttempt((value) => value + 1);
 
+
+  const clearInvoice = () => {
+    setQuantities({});
+    setDiscount('');
+    setPaid('');
+    setProductSearch('');
+    setMessage(null);
+  };
+
+  const scanBarcode = async () => {
+    if (Platform.OS !== 'web') {
+      Alert.alert('مسح الباركود', 'مسح الكاميرا على Android وiPhone يحتاج بناءً جديداً للتطبيق. استخدم البحث بالباركود حالياً.');
+      return;
+    }
+    const detectorCtor = (globalThis as Record<string, unknown>).BarcodeDetector as
+      (new () => { detect: (source: unknown) => Promise<Array<{ rawValue?: string }>> }) | undefined;
+    if (!detectorCtor || !navigator.mediaDevices?.getUserMedia) {
+      Alert.alert('مسح الباركود', 'هذا المتصفح لا يدعم مسح الباركود. اكتب الباركود في البحث.');
+      return;
+    }
+    let stream: MediaStream | null = null;
+    const video = document.createElement('video');
+    video.setAttribute('playsinline', 'true');
+    video.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;object-fit:cover;z-index:9999;background:#000';
+    document.body.appendChild(video);
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+      video.srcObject = stream;
+      await video.play();
+      const detector = new detectorCtor();
+      const deadline = Date.now() + 30000;
+      while (Date.now() < deadline) {
+        const codes = await detector.detect(video);
+        const value = codes[0]?.rawValue?.trim();
+        if (value) {
+          const product = products.find((item) => item.input.barcode === value);
+          if (product) {
+            setQuantities((current) => ({
+              ...current,
+              [product.id]: String((parseAmount(current[product.id] ?? '') || 0) + 1),
+            }));
+            setSuccess(`تم مسح «${product.input.name}» وإضافته للفاتورة.`);
+          } else {
+            setProductSearch(value);
+            setMessage('لم يُعثر على منتج بهذا الباركود.');
+          }
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 350));
+      }
+      setMessage('انتهت مهلة مسح الباركود. حاول مجدداً.');
+    } catch {
+      setMessage('تعذر فتح الكاميرا لمسح الباركود.');
+    } finally {
+      stream?.getTracks().forEach((track) => track.stop());
+      video.remove();
+    }
+  };
+
   const saveSale = async () => {
     if (busy) return;
     setBusy('sale');
@@ -493,6 +552,7 @@ export function SalesScreen() {
               </View>
 
               <Text style={styles.label}>المنتجات والكميات</Text>
+              <View style={styles.searchRow}>
               <TextInput
                 accessibilityLabel="بحث عن منتج"
                 value={productSearch}
@@ -501,6 +561,17 @@ export function SalesScreen() {
                 placeholderTextColor="#718096"
                 style={styles.input}
               />
+                {productSearch.length > 0 && (
+                  <Pressable accessibilityRole="button" accessibilityLabel="مسح البحث"
+                    onPress={() => setProductSearch('')} style={styles.clearSearch}>
+                    <Text style={styles.clearSearchText}>×</Text>
+                  </Pressable>
+                )}
+              </View>
+              <View style={styles.scanRow}>
+                <ActionButton label="▦ مسح باركود بالكاميرا" secondary onPress={() => void scanBarcode()} />
+                <ActionButton label="إفراغ الفاتورة" secondary onPress={clearInvoice} />
+              </View>
               {products
                 .filter((product) => {
                   const q = productSearch.trim().toLowerCase();
@@ -699,6 +770,22 @@ export function SalesScreen() {
           </>
         )}
       </ScrollView>
+
+      {state === 'ready' && totals.itemCount > 0 && (
+        <View style={styles.stickyBar}>
+          <View>
+            <Text style={styles.stickyTotal}>{numberFormat.format(totals.total)} د.ع</Text>
+            <Text style={styles.stickyMeta}>
+              {numberFormat.format(totals.itemCount)} صنف · متبقي {numberFormat.format(totals.remaining)} د.ع
+            </Text>
+          </View>
+          <Pressable accessibilityRole="button" disabled={busy !== null || !canSell(role)}
+            onPress={() => void saveSale()} style={styles.stickySave}>
+            <Text style={styles.stickySaveText}>{busy === 'sale' ? 'جارٍ الحفظ...' : 'حفظ الفاتورة'}</Text>
+          </Pressable>
+        </View>
+      )}
+
     </SafeAreaView>
   );
 }
@@ -741,7 +828,11 @@ const styles = StyleSheet.create({
     padding: 11, color: '#14213D', textAlign: 'center', fontSize: 17, fontWeight: '700',
     backgroundColor: '#F6F8FC',
   },
-  input: {
+  searchRow: { flexDirection: 'row-reverse', alignItems: 'center', gap: 8 },
+  clearSearch: { width: 42, height: 42, borderRadius: 10, backgroundColor: '#FDECEA', alignItems: 'center', justifyContent: 'center' },
+  clearSearchText: { color: '#C0394B', fontSize: 22, fontWeight: '900' },
+  scanRow: { flexDirection: 'row-reverse', gap: 8, marginTop: 10, flexWrap: 'wrap' },
+  input: { flex: 1,
     borderWidth: 1, borderColor: '#D8E0EB', borderRadius: 10, padding: 12,
     color: '#14213D', textAlign: 'right', fontSize: 16, backgroundColor: '#F6F8FC',
   },
@@ -791,4 +882,13 @@ const styles = StyleSheet.create({
   },
   returnButtonText: { color: '#C0394B', fontWeight: '800' },
   returnedText: { color: '#C0394B', fontWeight: '700', textAlign: 'right', marginTop: 8 },
+
+  stickyBar: {
+    flexDirection: 'row-reverse', justifyContent: 'space-between', alignItems: 'center',
+    backgroundColor: '#14213D', paddingHorizontal: 16, paddingVertical: 12, gap: 12,
+  },
+  stickyTotal: { color: '#FFFFFF', fontSize: 20, fontWeight: '900', textAlign: 'right' },
+  stickyMeta: { color: '#C7D2E8', fontSize: 11, marginTop: 2, textAlign: 'right' },
+  stickySave: { backgroundColor: '#16A878', borderRadius: 12, paddingHorizontal: 18, paddingVertical: 13 },
+  stickySaveText: { color: '#FFFFFF', fontWeight: '900' },
 });

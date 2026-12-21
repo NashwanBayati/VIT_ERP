@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator, Alert, Linking, Platform, Pressable, SafeAreaView, ScrollView,
-  Share, StyleSheet, Text, TextInput, View,
+  StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import { router } from 'expo-router';
+import * as Print from 'expo-print';
+import * as Sharing from 'expo-sharing';
 import { useCompanySession } from '../session/CompanySession';
 import {
   canManageStock, canSell, salesRepository, SalesValidationError,
@@ -100,11 +102,7 @@ async function sendInvoiceWhatsApp(invoice: SavedInvoice): Promise<void> {
   await Linking.openURL(url);
 }
 
-async function printInvoice(invoice: SavedInvoice): Promise<void> {
-  if (Platform.OS !== 'web') {
-    await Share.share({ title: `فاتورة ${invoice.invoiceNumber}`, message: invoiceText(invoice) });
-    return;
-  }
+function invoiceHtml(invoice: SavedInvoice): string {
   const rows = invoice.items.map((item, index) => `
     <tr>
       <td>${index + 1}</td>
@@ -113,7 +111,7 @@ async function printInvoice(invoice: SavedInvoice): Promise<void> {
       <td>${numberFormat.format(item.unitPrice)}</td>
       <td>${numberFormat.format(item.total)}</td>
     </tr>`).join('');
-  const html = `<!doctype html>
+  return `<!doctype html>
 <html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <title>فاتورة ${escapeHtml(invoice.invoiceNumber)}</title>
 <style>
@@ -143,16 +141,40 @@ async function printInvoice(invoice: SavedInvoice): Promise<void> {
   المتبقي: ${numberFormat.format(invoice.remainingAmount)} د.ع
 </div>
 <p style="text-align:center">شكراً لتعاملكم معنا</p>
-<script>window.onload=function(){window.focus();window.print();};</script>
 </body></html>`;
+}
+
+async function printInvoice(invoice: SavedInvoice): Promise<void> {
+  const html = invoiceHtml(invoice);
+  if (Platform.OS !== 'web') {
+    // Android print service / iOS AirPrint, using the printer connected to the device.
+    await Print.printAsync({ html });
+    return;
+  }
   const printWindow = globalThis.open('', '_blank');
   if (!printWindow) {
     Alert.alert('الطباعة', 'تعذر فتح نافذة الطباعة. اسمح بالنوافذ المنبثقة وحاول مجدداً.');
     return;
   }
   printWindow.document.open();
-  printWindow.document.write(html);
+  printWindow.document.write(html.replace(
+    '</body>',
+    '<script>window.onload=function(){window.focus();window.print();};</script></body>',
+  ));
   printWindow.document.close();
+}
+
+async function shareInvoicePdf(invoice: SavedInvoice): Promise<void> {
+  const { uri } = await Print.printToFileAsync({ html: invoiceHtml(invoice) });
+  if (!(await Sharing.isAvailableAsync())) {
+    Alert.alert('مشاركة PDF', 'المشاركة غير متاحة على هذا الجهاز.');
+    return;
+  }
+  await Sharing.shareAsync(uri, {
+    mimeType: 'application/pdf',
+    UTI: '.pdf',
+    dialogTitle: `فاتورة ${invoice.invoiceNumber}`,
+  });
 }
 
 function InvoiceActions({ invoice }: { invoice: SavedInvoice }) {
@@ -168,6 +190,15 @@ function InvoiceActions({ invoice }: { invoice: SavedInvoice }) {
       >
         <Text style={styles.invoiceActionText}>🖨️ طباعة الفاتورة</Text>
       </Pressable>
+      {Platform.OS !== 'web' && (
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => run(() => shareInvoicePdf(invoice), 'تعذر تجهيز ملف PDF للفاتورة.')}
+          style={[styles.invoiceAction, styles.pdfAction]}
+        >
+          <Text style={styles.invoiceActionText}>📄 مشاركة PDF</Text>
+        </Pressable>
+      )}
       <Pressable
         accessibilityRole="button"
         onPress={() => run(
@@ -593,5 +624,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14, paddingVertical: 11,
   },
   whatsappAction: { backgroundColor: '#16A878' },
+  pdfAction: { backgroundColor: '#7C5CFC' },
   invoiceActionText: { color: '#fff', fontWeight: '800' },
 });

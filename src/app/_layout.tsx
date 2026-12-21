@@ -8,6 +8,7 @@ export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
     <View style={styles.errorWrap}>
       <Text style={styles.errorTitle}>حدث خطأ في تشغيل VIT</Text>
       <Text style={styles.errorText}>{error.message}</Text>
+      <Text style={styles.errorStack}>{error.stack ?? ''}</Text>
       <Pressable accessibilityRole="button" onPress={retry} style={styles.retry}>
         <Text style={styles.retryText}>إعادة المحاولة</Text>
       </Pressable>
@@ -35,6 +36,7 @@ const styles = StyleSheet.create({
   },
   errorTitle: { color: '#B3261E', fontSize: 22, fontWeight: '900', textAlign: 'center' },
   errorText: { color: '#43516A', fontSize: 14, textAlign: 'center' },
+  errorStack: { color: '#718096', fontSize: 10, textAlign: 'left' },
   retry: { backgroundColor: '#246BFD', borderRadius: 12, paddingHorizontal: 22, paddingVertical: 13 },
   retryText: { color: '#FFFFFF', fontWeight: '900' },
 });

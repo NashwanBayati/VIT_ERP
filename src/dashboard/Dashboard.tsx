@@ -128,11 +128,15 @@ function BusinessInsightsBanner() {
 
 function QuickActionsSection() {
   return (
-    <DashboardBanner
-      icon="⚡"
-      title="الإجراءات السريعة"
-      description="ستظهر الإجراءات المتاحة بعد إعداد الصلاحيات وربط صفحات العمليات."
-    />
+    <View style={styles.banner}>
+      <Text style={styles.bannerTitle}>⚡ الإجراءات السريعة</Text>
+      <Text style={styles.bannerDescription}>أنشئ فاتورة بيع واخصم المخزون، أو أدخل كمية مخزون جديدة.</Text>
+      <Link href="/sales" asChild>
+        <Pressable accessibilityRole="button" style={styles.salesLink}>
+          <Text style={styles.salesLinkText}>🧾 المبيعات والمخزون</Text>
+        </Pressable>
+      </Link>
+    </View>
   );
 }
 
@@ -326,5 +330,18 @@ const styles = StyleSheet.create({
   contactArrow: {
     color: '#138A4A',
     fontSize: 26,
+  },
+
+  salesLink: {
+    alignItems: 'center',
+    backgroundColor: '#246BFD',
+    borderRadius: 12,
+    marginTop: 14,
+    padding: 14,
+  },
+  salesLinkText: {
+    color: '#FFFFFF',
+    fontSize: 16,
+    fontWeight: '800',
   },
 });

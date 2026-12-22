@@ -65,15 +65,6 @@ export type PendingSale = {
   conflictAvailable?: number;
 };
 
-export class StockConflictError extends SalesValidationError {
-  constructor(
-    message: string,
-    readonly productName: string,
-    readonly requested: number,
-    readonly available: number,
-  ) { super(message); }
-}
-
 export function isOfflineError(error: unknown): boolean {
   const code = (error as { code?: string })?.code ?? '';
   const message = error instanceof Error ? error.message : '';
@@ -96,6 +87,15 @@ export type CreateSaleInput = {
 };
 
 export class SalesValidationError extends Error {}
+
+export class StockConflictError extends SalesValidationError {
+  constructor(
+    message: string,
+    readonly productName: string,
+    readonly requested: number,
+    readonly available: number,
+  ) { super(message); }
+}
 
 function isNonNegativeInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;

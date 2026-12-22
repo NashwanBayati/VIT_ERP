@@ -17,6 +17,11 @@ import type { MasterRecord } from '../masterData/repository';
 import type { ProductRecord } from '../products/repository';
 import { loadProductImage } from '../products/productImages';
 
+function matchesSearch(haystack: string, query: string): boolean {
+  const words = haystack.toLowerCase().split(/\s+/).filter(Boolean);
+  return query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+    .every((token) => words.some((word) => word.startsWith(token)));
+}
 const numberFormat = new Intl.NumberFormat('en-US');
 
 function parseAmount(text: string): number {
@@ -380,18 +385,14 @@ export function SalesScreen() {
   const customerMatches = useMemo(() => {
     const q = customerSearch.trim().toLowerCase();
     if (!q) return [];
-    return customers.filter((c) =>
-      (c.values.name ?? '').toLowerCase().includes(q)
-      || (c.values.phoneNumber ?? '').includes(q)
-      || c.id.toLowerCase().includes(q)).slice(0, 6);
+    return customers.filter((c) => matchesSearch(
+      `${c.values.name ?? ''} ${c.values.phoneNumber ?? ''} ${c.id}`, q)).slice(0, 6);
   }, [customers, customerSearch]);
   const productMatches = useMemo(() => {
     const q = productSearch.trim().toLowerCase();
     if (!q) return [];
-    return products.filter((product) =>
-      product.input.name.toLowerCase().includes(q)
-      || product.sku.includes(q)
-      || product.input.barcode.includes(q)).slice(0, 8);
+    return products.filter((product) => matchesSearch(
+      `${product.input.name} ${product.sku} ${product.input.barcode}`, q)).slice(0, 8);
   }, [products, productSearch]);
   const invoiceLines = products.filter(
     (product) => (parseAmount(quantities[product.id] ?? '') || 0) > 0,
@@ -421,13 +422,11 @@ export function SalesScreen() {
   };
   const pickerCustomers = customers.filter((c) => {
     const q = pickerSearch.trim().toLowerCase();
-    return !q || (c.values.name ?? '').toLowerCase().includes(q)
-      || (c.values.phoneNumber ?? '').includes(q) || c.id.toLowerCase().includes(q);
+    return !q || matchesSearch(`${c.values.name ?? ''} ${c.values.phoneNumber ?? ''} ${c.id}`, q);
   });
   const pickerProducts = products.filter((product) => {
     const q = pickerSearch.trim().toLowerCase();
-    return !q || product.input.name.toLowerCase().includes(q)
-      || product.sku.includes(q) || product.input.barcode.includes(q);
+    return !q || matchesSearch(`${product.input.name} ${product.sku} ${product.input.barcode}`, q);
   });
 
   const refresh = () => setAttempt((value) => value + 1);
@@ -1026,7 +1025,7 @@ export function SalesScreen() {
               )}
               <Text style={styles.label}>المنتج</Text>
               <View style={styles.chips}>
-                {products.map((product) => (
+                {products.filter((product) => product.input.itemType !== 'service').map((product) => (
                   <Chip
                     key={product.id}
                     label={product.input.name}

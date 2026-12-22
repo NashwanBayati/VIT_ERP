@@ -43,9 +43,12 @@ export function ExpensesScreen() {
         // Keep just-saved expenses that the server query has not caught up
         // with yet, so totals never lag one step behind a save.
         setExpenses((current) => {
+          const local = new Map(current.map((row) => [row.id, row]));
+          const merged = rows.map((row) => row.createdAt ? row
+            : { ...row, createdAt: local.get(row.id)?.createdAt ?? new Date() });
           const known = new Set(rows.map((row) => row.id));
           const pending = current.filter((row) => !known.has(row.id));
-          return [...pending, ...rows].sort((a, b) =>
+          return [...pending, ...merged].sort((a, b) =>
             (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0));
         });
         setState('ready');
@@ -79,7 +82,6 @@ export function ExpensesScreen() {
       setAmount('');
       setNote('');
       setSuccess('تم حفظ المصروف في قاعدة البيانات.');
-      setAttempt((value) => value + 1);
     } catch (error) {
       setMessage(error instanceof SalesValidationError
         ? error.message

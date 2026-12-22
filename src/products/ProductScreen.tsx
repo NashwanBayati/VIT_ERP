@@ -194,7 +194,8 @@ export function ProductScreen() {
       categories.find((c) => c.id === record.input.categoryId)?.name ?? '',
       ...stockSummaryFor(record.id).filter((e) => e.quantity !== 0).map((e) => e.name),
     ].join(' ').toLowerCase();
-    return tokens.every((token) => haystack.includes(token));
+    const words = haystack.split(/\s+/).filter(Boolean);
+    return tokens.every((token) => words.some((word) => word.startsWith(token)));
   });
   const safeIndex = Math.min(index, Math.max(0, visibleRecords.length - 1));
   const currentRecord = visibleRecords[safeIndex];

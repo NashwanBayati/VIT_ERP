@@ -61,11 +61,13 @@ export function supportRepository() {
 
     /** Super Admin inbox: latest support messages across all companies. */
     async inbox(): Promise<SupportMessage[]> {
+      // No orderBy: a collectionGroup orderBy needs a composite index that
+      // may not exist, which silently emptied the inbox. Sort client-side.
       const snapshot = await getDocsFromServer(query(
-        collectionGroup(db, 'supportMessages'),
-        orderBy('createdAt', 'desc'), limit(200),
+        collectionGroup(db, 'supportMessages'), limit(500),
       ));
-      return snapshot.docs.map((entry) => decode(entry.id, entry.data()));
+      return snapshot.docs.map((entry) => decode(entry.id, entry.data()))
+        .sort((a, b) => (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0));
     },
   };
 }

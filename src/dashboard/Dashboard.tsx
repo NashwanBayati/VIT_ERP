@@ -151,8 +151,10 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
       inventoryValue += item.quantity * amount(byId.get(item.productId)?.input.purchasePrice ?? '');
     }
     const lowStock = (data?.products ?? []).filter((p) => {
+      if (p.input.itemType === 'service') return false;
       const minimum = amount(p.input.minimumStock);
-      return minimum > 0 && (stockByProduct.get(p.id) ?? 0) <= minimum;
+      const quantity = stockByProduct.get(p.id) ?? 0;
+      return quantity <= 0 || (minimum > 0 && quantity <= minimum);
     });
     const days = Array.from({ length: 7 }, (_, i) => {
       const day = new Date(now.getTime() - (6 - i) * 86400000);
@@ -169,11 +171,12 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
       return parts.year === nowParts.year && (period === 'year' || parts.month === nowParts.month);
     };
     const periodSummary = (period: 'month' | 'year') => {
-      const income = sales.filter((sale) => inPeriod(sale.createdAt, period))
-        .reduce((sum, sale) => sum + sale.total, 0);
+      const periodSales = sales.filter((sale) => inPeriod(sale.createdAt, period));
+      const tips = periodSales.reduce((sum, sale) => sum + (sale.tipAmount ?? 0), 0);
+      const income = periodSales.reduce((sum, sale) => sum + sale.total, 0) + tips;
       const expenses = (data?.expenses ?? []).filter((expense) => inPeriod(expense.createdAt, period))
         .reduce((sum, expense) => sum + expense.amount, 0);
-      return { income, expenses, net: income - expenses };
+      return { income, tips, expenses, net: income - expenses };
     };
     const debtNow = Date.now();
     const openDebts = sales.filter((sale) => sale.remainingAmount > 0);
@@ -201,15 +204,21 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
       month: periodSummary('month'),
       year: periodSummary('year'),
       todayTotal: today.reduce((sum, s) => sum + s.total, 0),
-      todayCash: today.reduce((sum, s) => sum + s.paidAmount, 0),
+      todayCash: today.reduce((sum, s) => sum + s.paidAmount + (s.tipAmount ?? 0), 0),
+      todayTips: today.reduce((sum, s) => sum + (s.tipAmount ?? 0), 0),
       todayCredit: today.reduce((sum, s) => sum + s.remainingAmount, 0),
       todayCount: today.length,
       receivables: sales.reduce((sum, s) => sum + s.remainingAmount, 0),
       inventoryValue, lowStock, days,
       topProducts: (() => {
         const totals = new Map<string, number>();
-        for (const sale of sales) for (const item of sale.items) {
-          totals.set(item.productName, (totals.get(item.productName) ?? 0) + item.total);
+        for (const sale of sales) {
+          const subtotal = sale.items.reduce((sum, item) => sum + item.total, 0);
+          const factor = subtotal > 0 ? sale.total / subtotal : 1;
+          for (const item of sale.items) {
+            totals.set(item.productName,
+              (totals.get(item.productName) ?? 0) + Math.round(item.total * factor));
+          }
         }
         return [...totals.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3);
       })(),
@@ -302,6 +311,10 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
               <Text style={styles.heroStatValue}>{data ? `${nf.format(stats.todayCredit)} د.ع` : '—'}</Text>
               <Text style={styles.heroStatLabel}>آجل</Text>
             </View>
+            <View style={styles.heroStat}>
+              <Text style={styles.heroStatValue}>{data ? `${nf.format(stats.todayTips)} د.ع` : '—'}</Text>
+              <Text style={styles.heroStatLabel}>بخشيش</Text>
+            </View>
           </View>
         </View>
 
@@ -336,6 +349,10 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
               <View style={styles.periodRow}>
                 <Text style={styles.periodLabel}>الواردات (المبيعات)</Text>
                 <Text style={styles.periodIncome}>{data ? `${nf.format(summary.income)} د.ع` : '—'}</Text>
+              </View>
+              <View style={styles.periodRow}>
+                <Text style={styles.periodLabel}>منها بخشيش</Text>
+                <Text style={styles.periodIncome}>{data ? `${nf.format(summary.tips)} د.ع` : '—'}</Text>
               </View>
               <View style={styles.periodRow}>
                 <Text style={styles.periodLabel}>المصروفات</Text>
@@ -442,6 +459,18 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
               </>
             )}
         </View>
+
+        {data && stats.tipsByWorker.length > 0 && (
+          <View style={styles.card}>
+            <Text style={styles.cardTitle}>بخشيش كل عامل</Text>
+            {stats.tipsByWorker.map((entry) => (
+              <View key={entry.name} style={styles.invoiceRow}>
+                <Text style={styles.invoiceTitle}>🛎️ {entry.name}</Text>
+                <Text style={styles.invoiceTotal}>{nf.format(entry.tips)} د.ع</Text>
+              </View>
+            ))}
+          </View>
+        )}
 
         <View style={styles.card}>
           <Text style={styles.cardTitle}>آخر الفواتير</Text>

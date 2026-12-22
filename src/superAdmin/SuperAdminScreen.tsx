@@ -51,9 +51,9 @@ export function SuperAdminScreen() {
       const [rows, prices, inbox] = await Promise.all([
         superAdminRepository().companies(),
         superAdminRepository().pricing(),
-        supportRepository().inbox().catch(() => [] as SupportMessage[]),
+        supportRepository().inbox().catch(() => null),
       ]);
-      if (active) { setCompanies(rows); setPricing(prices); setSupportMessages(inbox); }
+      if (active) { setCompanies(rows); setPricing(prices); setSupportMessages(inbox ?? []); if (!inbox) setMessage('تعذر تحميل رسائل الدعم. تحقق من نشر قواعد Firebase.'); }
     }).catch(() => { if (active) setAllowed(false); });
     return () => { active = false; };
   }, [session.user.uid, attempt]);

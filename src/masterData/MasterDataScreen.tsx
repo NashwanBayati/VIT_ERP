@@ -127,7 +127,8 @@ export function MasterDataScreen({ kind }: { kind: MasterKind }) {
     const haystack = [record.id, ...Object.values(record.values)]
       .filter((value) => typeof value === 'string')
       .join(' ').toLowerCase();
-    return tokens.every((token) => haystack.includes(token));
+    const words = haystack.split(/\s+/).filter(Boolean);
+    return tokens.every((token) => words.some((word) => word.startsWith(token)));
   });
   const safeIndex = Math.min(index, Math.max(0, visibleRecords.length - 1));
   const currentRecord = visibleRecords[safeIndex];

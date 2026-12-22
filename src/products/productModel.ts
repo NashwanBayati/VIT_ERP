@@ -9,6 +9,7 @@ export type ProductInput = {
   salePrice: string;
   minimumStock: string;
   status: 'active' | 'inactive';
+  itemType: 'product' | 'service';
 };
 
 export type ProductValues = {
@@ -22,6 +23,7 @@ export type ProductValues = {
   salePrice?: number;
   minimumStock?: number;
   status: 'active' | 'inactive';
+  itemType: 'product' | 'service';
 };
 
 export class ProductValidationError extends Error {}
@@ -58,6 +60,6 @@ export function validateProduct(input: ProductInput): ProductValues {
 export function emptyProduct(): ProductInput {
   return {
     name: '', unit: '', barcode: '', description: '', notes: '', categoryId: '',
-    purchasePrice: '', salePrice: '', minimumStock: '', status: 'active',
+    purchasePrice: '', salePrice: '', minimumStock: '', status: 'active', itemType: 'product',
   };
 }

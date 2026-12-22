@@ -41,6 +41,8 @@ export type RecentSale = {
   total: number;
   paidAmount: number;
   remainingAmount: number;
+  tipAmount?: number;
+  servedByName?: string;
   itemCount: number;
   status: 'posted' | 'returned' | 'cancelled' | 'draft';
   createdAt?: Date;
@@ -430,9 +432,10 @@ export function createSalesRepository(db: Firestore) {
           if (typeof data.name !== 'string' || !data.name.trim() || !isNonNegativeInteger(data.salePrice)) {
             throw new SalesValidationError(`سعر بيع «${String(data.name ?? 'المنتج')}» غير مضبوط.`);
           }
+          const isService = data.itemType === 'service';
           const available = stock.exists() ? stock.data().quantity : 0;
           if (!isNonNegativeInteger(available)) throw new Error('Invalid stock balance');
-          if (available < item.quantity) {
+          if (!isService && available < item.quantity) {
             throw new StockConflictError(
               `المخزون غير كافٍ لمنتج «${data.name}»: المتاح ${available} والمطلوب ${item.quantity}.`,
               String(data.name), item.quantity, available,
@@ -449,6 +452,7 @@ export function createSalesRepository(db: Firestore) {
             discount: 0,
             total,
             available,
+            isService,
           };
         });
 
@@ -456,8 +460,10 @@ export function createSalesRepository(db: Firestore) {
         if (!Number.isSafeInteger(subtotal)) throw new SalesValidationError('إجمالي الفاتورة كبير جداً.');
         if (discount > subtotal) throw new SalesValidationError('الخصم أكبر من إجمالي الفاتورة.');
         const total = subtotal - discount;
-        if (paidAmount > total) throw new SalesValidationError('المبلغ المدفوع أكبر من إجمالي الفاتورة.');
-        const remainingAmount = total - paidAmount;
+        // Overpayment is a tip (بخشيش), recorded separately, never lost.
+        const tipAmount = Math.max(0, paidAmount - total);
+        const paidPortion = Math.min(paidAmount, total);
+        const remainingAmount = total - paidPortion;
         if (remainingAmount > 0 && !input.customerId) {
           throw new SalesValidationError('البيع الآجل يحتاج اختيار عميل.');
         }
@@ -488,13 +494,15 @@ export function createSalesRepository(db: Firestore) {
           warehouseId: input.warehouseId,
           warehouseName,
           status: 'posted',
-          items: saleItems.map(({ available: _available, ...item }) => item),
+          items: saleItems.map(({ available: _a, isService: _s, ...item }) => item),
           subtotal,
           discount,
           total,
-          paidAmount,
+          paidAmount: paidPortion,
           remainingAmount,
-          cashAmount: paidAmount,
+          tipAmount,
+          ...(member.data()?.displayName ? { servedByName: String(member.data().displayName) } : {}),
+          cashAmount: paidPortion,
           creditAmount: remainingAmount,
           createdBy: userId,
           soldAt: serverTimestamp(),
@@ -502,6 +510,7 @@ export function createSalesRepository(db: Firestore) {
           updatedAt: serverTimestamp(),
         });
         saleItems.forEach((item, index) => {
+          if (item.isService) return; // services never deduct stock
           transaction.set(stockRefs[index], {
             warehouseId: input.warehouseId,
             productId: item.productId,
@@ -529,12 +538,14 @@ export function createSalesRepository(db: Firestore) {
           customerPhone,
           dueDate: remainingAmount > 0 ? input.dueDate : undefined,
           warehouseName,
-          items: saleItems.map(({ available: _available, ...item }) => item),
+          items: saleItems.map(({ available: _a, isService: _s, ...item }) => item),
           subtotal,
           discount,
           total,
-          paidAmount,
+          paidAmount: paidPortion,
           remainingAmount,
+          tipAmount,
+          servedByName: member.data()?.displayName ? String(member.data().displayName) : undefined,
           itemCount: saleItems.length,
           status: 'posted',
           createdAt: new Date(),
@@ -596,6 +607,8 @@ export function createSalesRepository(db: Firestore) {
             items: Array.isArray(data.items) ? data.items : [],
             discount: isNonNegativeInteger(data.discount) ? data.discount : 0,
             paidAmount: isNonNegativeInteger(data.paidAmount) ? data.paidAmount : 0,
+          tipAmount: isNonNegativeInteger(data.tipAmount) ? data.tipAmount : 0,
+          servedByName: typeof data.servedByName === 'string' ? data.servedByName : undefined,
             dueDate: typeof data.dueDateMs === 'number' ? new Date(data.dueDateMs) : undefined,
           }, entry.id);
           await updateDoc(pendingRef, {

@@ -80,6 +80,7 @@ function invoiceText(invoice: SavedInvoice, branding?: Branding): string {
     `إجمالي الفاتورة: ${numberFormat.format(invoice.total)} د.ع`,
     `المدفوع: ${numberFormat.format(invoice.paidAmount)} د.ع`,
     `المتبقي: ${numberFormat.format(invoice.remainingAmount)} د.ع`,
+    ...(invoice.tipAmount ? [`بخشيش: ${numberFormat.format(invoice.tipAmount)} د.ع`] : []),
     'شكراً لتعاملكم معنا',
   ];
   return lines.join('\n');
@@ -143,7 +144,7 @@ ${branding?.logoUrl?.startsWith('https://') ? `<div style="text-align:center"><i
   ${invoice.discount > 0 ? `الخصم: ${numberFormat.format(invoice.discount)} د.ع<br>` : ''}
   إجمالي الفاتورة: ${numberFormat.format(invoice.total)} د.ع<br>
   المدفوع: ${numberFormat.format(invoice.paidAmount)} د.ع<br>
-  المتبقي: ${numberFormat.format(invoice.remainingAmount)} د.ع
+  المتبقي: ${numberFormat.format(invoice.remainingAmount)} د.ع${invoice.tipAmount ? `<br>بخشيش: ${numberFormat.format(invoice.tipAmount)} د.ع` : ''}
 </div>
 <p style="text-align:center">شكراً لتعاملكم معنا</p>
 </body></html>`;
@@ -316,7 +317,8 @@ export function SalesScreen() {
     const paidValue = parseAmount(paid);
     const total = Number.isSafeInteger(discountValue) ? Math.max(0, subtotal - discountValue) : subtotal;
     const remaining = Number.isSafeInteger(paidValue) ? Math.max(0, total - paidValue) : total;
-    return { subtotal, total, remaining, itemCount };
+    const tip = Number.isSafeInteger(paidValue) ? Math.max(0, paidValue - total) : 0;
+    return { subtotal, total, remaining, itemCount, tip };
   }, [products, quantities, discount, paid]);
 
   const refresh = () => setAttempt((value) => value + 1);
@@ -714,6 +716,9 @@ export function SalesScreen() {
                 <Text style={styles.totalLine}>المجموع قبل الخصم: {numberFormat.format(totals.subtotal)} د.ع</Text>
                 <Text style={styles.totalStrong}>إجمالي الفاتورة: {numberFormat.format(totals.total)} د.ع</Text>
                 <Text style={styles.totalLine}>المتبقي: {numberFormat.format(totals.remaining)} د.ع</Text>
+                {totals.tip > 0 && (
+                  <Text style={styles.totalStrong}>بخشيش: {numberFormat.format(totals.tip)} د.ع</Text>
+                )}
               </View>
 
               <ActionButton
@@ -827,7 +832,7 @@ export function SalesScreen() {
                       {sale.warehouseName} · {numberFormat.format(sale.itemCount)} صنف · الإجمالي {numberFormat.format(sale.total)} د.ع
                     </Text>
                     <Text style={styles.detail}>
-                      المدفوع {numberFormat.format(sale.paidAmount)} د.ع · المتبقي {numberFormat.format(sale.remainingAmount)} د.ع
+                      المدفوع {numberFormat.format(sale.paidAmount)} د.ع · المتبقي {numberFormat.format(sale.remainingAmount)} د.ع{sale.tipAmount ? ` · بخشيش ${numberFormat.format(sale.tipAmount)} د.ع` : ''}{sale.servedByName ? ` · العامل: ${sale.servedByName}` : ''}
                       {sale.createdAt
                         ? ` · ${sale.createdAt.toLocaleString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium', timeStyle: 'short' })}`
                         : ''}

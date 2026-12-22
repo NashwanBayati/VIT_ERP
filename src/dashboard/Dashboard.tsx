@@ -179,7 +179,17 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
     const dueSoon = openDebts.filter((sale) => sale.dueDate
       && sale.dueDate.getTime() >= debtNow
       && sale.dueDate.getTime() <= debtNow + 3 * 24 * 60 * 60 * 1000);
+    const tipMap = new Map<string, number>();
+    for (const sale of sales) {
+      if (sale.tipAmount) {
+        const name = sale.servedByName || 'غير معروف';
+        tipMap.set(name, (tipMap.get(name) ?? 0) + sale.tipAmount);
+      }
+    }
     return {
+      tipsByWorker: [...tipMap.entries()]
+        .map(([name, tips]) => ({ name, tips }))
+        .sort((a, b) => b.tips - a.tips),
       debtAlert: {
         overdueTotal: overdue.reduce((sum, sale) => sum + sale.remainingAmount, 0),
         overdueCount: overdue.length,

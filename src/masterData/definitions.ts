@@ -1,7 +1,7 @@
 export type MasterKind = 'customers' | 'products' | 'warehouses' | 'suppliers';
 export type FieldName = 'name' | 'phoneNumber' | 'address' | 'sku' | 'barcode' | 'unit' |
   'purchasePrice' | 'salePrice' | 'minimumStock' | 'code' | 'email' | 'businessName' |
-  'notes' | 'customerCategory' | 'creditLimit';
+  'notes' | 'customerCategory' | 'creditLimit' | 'itemType';
 export type MasterValues = Partial<Record<FieldName, string | number>> & {
   name: string;
   status: 'active' | 'inactive';
@@ -48,9 +48,10 @@ export const definitions: Record<MasterKind, Definition> = {
       { name: 'sku', label: 'رمز المنتج', required: true, maxLength: 60 },
       { name: 'barcode', label: 'الباركود', maxLength: 80 },
       { name: 'unit', label: 'الوحدة', required: true, maxLength: 40 },
-      { name: 'purchasePrice', label: 'سعر الشراء (د.ع)', required: true, numeric: true, maxLength: 16 },
+      { name: 'purchasePrice', label: 'سعر الشراء (د.ع) — للخدمة اتركه فارغاً', numeric: true, maxLength: 16 },
       { name: 'salePrice', label: 'سعر البيع (د.ع)', required: true, numeric: true, maxLength: 16 },
-      { name: 'minimumStock', label: 'حد التنبيه للكمية (عدد صحيح)', required: true, numeric: true, maxLength: 16 },
+      { name: 'minimumStock', label: 'حد التنبيه للكمية (عدد صحيح)', numeric: true, maxLength: 16 },
+      { name: 'itemType', label: 'النوع: product منتج / service خدمة', maxLength: 10 },
     ],
   },
 };

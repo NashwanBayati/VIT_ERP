@@ -168,6 +168,14 @@ export function MasterDataScreen({ kind }: { kind: MasterKind }) {
               />
             </View>
           ))}
+          {kind === 'products' && (
+            <Pressable accessibilityRole="button" style={styles.secondaryButton}
+              onPress={() => setForm({ ...form, itemType: form.itemType === 'service' ? 'product' : 'service' })}>
+              <Text style={styles.secondaryText}>
+                النوع: {form.itemType === 'service' ? 'خدمة (بدون مخزون) ✂' : 'منتج (يخصم مخزون)'} — اضغط للتغيير
+              </Text>
+            </Pressable>
+          )}
           {kind === 'customers' && <Text style={styles.muted}>الموظف المسؤول: يُسجّل تلقائياً عند الحفظ.</Text>}
           <Pressable accessibilityRole="button" style={styles.secondaryButton} onPress={() => setForm({ ...form, status: form.status === 'active' ? 'inactive' : 'active' })}>
             <Text style={styles.secondaryText}>الحالة: {form.status === 'active' ? 'نشط' : 'غير نشط'} (تغيير)</Text>

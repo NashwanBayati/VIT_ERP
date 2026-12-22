@@ -72,6 +72,7 @@ export function createProductRepository(db: Firestore) {
             categoryId: text(data.categoryId), status: data.status,
             purchasePrice: amount(data.purchasePrice), salePrice: amount(data.salePrice),
             minimumStock: amount(data.minimumStock),
+            itemType: data.itemType === 'service' ? 'service' : 'product',
           },
           updatedBy,
         };

@@ -200,7 +200,10 @@ export function ProductScreen() {
       ...stockSummaryFor(record.id).filter((e) => e.quantity !== 0).map((e) => e.name),
     ].join(' ').toLowerCase();
     const words = haystack.split(/\s+/).filter(Boolean);
-    return tokens.every((token) => words.some((word) => word.startsWith(token)));
+    // Letter tokens also match inside a word (names stored without spaces);
+    // numeric tokens stay word-prefix so SKU/ID search stays precise.
+    return tokens.every((token) => words.some((word) => word.startsWith(token))
+      || (/[^\d]/.test(token) && haystack.includes(token)));
   });
   const safeIndex = Math.min(index, Math.max(0, visibleRecords.length - 1));
   const currentRecord = visibleRecords[safeIndex];

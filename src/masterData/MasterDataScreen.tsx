@@ -144,7 +144,11 @@ export function MasterDataScreen({ kind }: { kind: MasterKind }) {
       .filter((value) => typeof value === 'string')
       .join(' ').toLowerCase();
     const words = haystack.split(/\s+/).filter(Boolean);
-    return tokens.every((token) => words.some((word) => word.startsWith(token)));
+    // Letter tokens also match inside a word, so «اختبار كامل» finds a name
+    // stored without spaces («اختباركامل ناشوان»); numeric tokens stay
+    // word-prefix so «عميل 1» does not match every phone containing 1.
+    return tokens.every((token) => words.some((word) => word.startsWith(token))
+      || (/[^\d]/.test(token) && haystack.includes(token)));
   });
   const safeIndex = Math.min(index, Math.max(0, visibleRecords.length - 1));
   const currentRecord = visibleRecords[safeIndex];
@@ -289,7 +293,7 @@ export function MasterDataScreen({ kind }: { kind: MasterKind }) {
               <Text style={[styles.statusPill, item.values.status === 'active' ? styles.statusActive : styles.statusInactive]}>
                 {item.values.status === 'active' ? '● نشط' : '● غير نشط'}
               </Text>
-              <Text style={styles.idPill}>ID: {item.id}{item.values.code ? ` · الكود: ${item.values.code}` : ''}</Text>
+              <Text style={styles.idPill}>ID: {item.id}</Text>
             </View>
             {item.incomplete && <Text style={styles.error}>بيانات هذا السجل غير مكتملة؛ يلزم التحقق منها قبل التعديل.</Text>}
             <View style={styles.hero}>

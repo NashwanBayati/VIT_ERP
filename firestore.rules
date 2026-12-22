@@ -100,7 +100,12 @@ service cloud.firestore {
     }
 
     function isSuperAdmin() {
-      return signedIn() && request.auth.token.vitSuperAdmin == true;
+      return signedIn() && (
+        request.auth.token.vitSuperAdmin == true
+        || (exists(/databases/$(database)/documents/systemConfig/superAdmins)
+            && request.auth.uid in
+              get(/databases/$(database)/documents/systemConfig/superAdmins).data.uids)
+      );
     }
 
     function masterKeys(kind) {
@@ -293,6 +298,28 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    // Super Admin allowlist: created manually in Firebase Console only.
+    // Clients can never write it; only a listed UID (or custom claim) reads it.
+    match /systemConfig/superAdmins {
+      allow read: if signedIn()
+        && request.auth.uid in resource.data.uids;
+      allow write: if false;
+    }
+
+    match /systemConfig/pricing {
+      allow read: if signedIn();
+      allow write: if isSuperAdmin();
+    }
+
+    match /licenseAudit/{auditId} {
+      allow read: if isSuperAdmin();
+      allow create: if isSuperAdmin()
+        && request.resource.data.performedBy == request.auth.uid
+        && request.resource.data.companyId is string
+        && request.resource.data.action is string;
+      allow update, delete: if false;
+    }
+
     match /companies/{companyId} {
       allow create: if (
         isSuperAdmin()
@@ -303,8 +330,15 @@ service cloud.firestore {
         ) || validTrialCompany(companyId, request.resource.data);
       // Members may read the company doc (name/logo for invoices). Private
       // contact data lives in private/profile, admin-only below.
-      allow read: if isMember(companyId);
-      allow update: if isCompanyAdmin(companyId)
+      allow read: if isMember(companyId) || isSuperAdmin();
+      allow update: if isSuperAdmin()
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['licenseStatus', 'licenseEndsAt', 'workerLimit', 'updatedAt'])
+        && request.resource.data.licenseStatus in ['trial', 'active', 'expired']
+        && request.resource.data.workerLimit is int
+        && request.resource.data.workerLimit >= 0
+        && request.resource.data.updatedAt == request.time
+        || isCompanyAdmin(companyId)
         && request.resource.data.ownerId == resource.data.ownerId
         && request.resource.data.diff(resource.data).affectedKeys()
           .hasOnly(['name', 'logoUrl', 'updatedAt'])
@@ -328,7 +362,7 @@ service cloud.firestore {
       }
 
       match /members/{userId} {
-        allow read: if isCompanyAdmin(companyId)
+        allow read: if isSuperAdmin() || isCompanyAdmin(companyId)
           || (signedIn() && userId == request.auth.uid && isMember(companyId));
         allow create: if (
           isTrialOwner(companyId) && userId == request.auth.uid
@@ -370,7 +404,14 @@ service cloud.firestore {
         );
         // Admin may deactivate/reactivate a worker or change their checkbox
         // permissions. The owner member can never be edited this way.
-        allow update: if isCompanyAdmin(companyId)
+        allow update: if isSuperAdmin()
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['licenseStatus', 'licenseEndsAt', 'workerLimit', 'updatedAt'])
+        && request.resource.data.licenseStatus in ['trial', 'active', 'expired']
+        && request.resource.data.workerLimit is int
+        && request.resource.data.workerLimit >= 0
+        && request.resource.data.updatedAt == request.time
+        || isCompanyAdmin(companyId)
           && resource.data.role != 'owner'
           && userId != request.auth.uid
           && request.resource.data.diff(resource.data).affectedKeys()
@@ -558,21 +599,21 @@ service cloud.firestore {
       }
 
       match /warehouseStock/{stockId} {
-        allow read: if isMember(companyId);
+        allow read: if isMember(companyId) || isSuperAdmin();
         allow create, update: if (canManageStock(companyId) || canSell(companyId))
           && validStock(companyId, stockId, request.resource.data);
         allow delete: if false;
       }
 
       match /inventoryMovements/{movementId} {
-        allow read: if isMember(companyId);
+        allow read: if isMember(companyId) || isSuperAdmin();
         allow create: if (canManageStock(companyId) || canSell(companyId))
           && validMovement(companyId, request.resource.data);
         allow update, delete: if false;
       }
 
       match /categories/{categoryId} {
-        allow read: if isMember(companyId);
+        allow read: if isMember(companyId) || isSuperAdmin();
         allow create: if isCompanyAdmin(companyId)
           && request.resource.data.keys().hasOnly(['name', 'status', 'createdAt', 'updatedAt'])
           && requiredText(request.resource.data, 'name', 120)
@@ -604,7 +645,7 @@ service cloud.firestore {
       }
 
       match /products/{productId} {
-        allow read: if isMember(companyId);
+        allow read: if isMember(companyId) || isSuperAdmin();
         allow create: if hasPerm(companyId, 'products')
           && request.resource.data.keys().hasOnly([
             'name', 'unit', 'barcode', 'description', 'notes', 'categoryId',

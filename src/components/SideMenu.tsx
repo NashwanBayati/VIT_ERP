@@ -13,6 +13,7 @@ import { router, usePathname } from 'expo-router';
 import { isCompanyAdmin, useCompanySession } from '../session/CompanySession';
 import type { PermissionKey } from '../company/permissions';
 import { salesRepository } from '../sales/repository';
+import { superAdminRepository } from '../superAdmin/repository';
 
 type MenuChild = { label: string; href: string; actionNew?: boolean };
 type MenuSection = {
@@ -23,6 +24,7 @@ type MenuSection = {
   children?: MenuChild[];
   permission?: PermissionKey | PermissionKey[];
   adminOnly?: boolean;
+  superOnly?: boolean;
 };
 
 // Only modules that actually exist in VIT today.
@@ -87,6 +89,10 @@ const SECTIONS: MenuSection[] = [
     ],
   },
   {
+    id: 'superAdmin', label: 'Super Admin — التراخيص', icon: '👑', superOnly: true,
+    children: [{ label: 'الشركات والتراخيص والأسعار', href: '/super-admin' }],
+  },
+  {
     id: 'profile', label: 'ملف الشركة Profile', icon: '🏢', adminOnly: true,
     children: [
       { label: 'بيانات الشركة واللوغو', href: '/profile' },
@@ -104,6 +110,7 @@ function sectionForPath(pathname: string): string {
   if (pathname.includes('/suppliers')) return 'suppliers';
   if (pathname.startsWith('/debts')) return 'debts';
   if (pathname.startsWith('/workers')) return 'workers';
+  if (pathname.startsWith('/super-admin')) return 'superAdmin';
   if (pathname.startsWith('/profile')) return 'profile';
   return 'home';
 }
@@ -156,8 +163,16 @@ function ConnectionBanner() {
 export function AppShell({ children }: { children: ReactNode }) {
   const session = useCompanySession();
   const admin = isCompanyAdmin(session);
+  const [superAdmin, setSuperAdmin] = useState(false);
+  useEffect(() => {
+    let active = true;
+    superAdminRepository().isSuperAdmin(session.user.uid)
+      .then((ok) => { if (active) setSuperAdmin(ok); })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, [session.user.uid]);
   const allowedSections = SECTIONS.filter((section) =>
-    (admin || !section.adminOnly)
+    (admin || !section.adminOnly) && (!section.superOnly || superAdmin)
     && (!section.permission
       || (Array.isArray(section.permission)
         ? section.permission.some((key) => session.permissions[key])

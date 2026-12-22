@@ -55,6 +55,7 @@ let db: Firestore | null = null;
 export function getFirebaseDb(): Firestore {
   if (db) return db;
   try {
+    if (typeof window === 'undefined') throw new Error('server render');
     // Offline persistence on web: IndexedDB cache, shared across tabs.
     // Reads fall back to cache and writes queue until the network returns.
     db = initializeFirestore(getFirebaseApp(), {

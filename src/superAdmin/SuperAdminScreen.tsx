@@ -1,0 +1,162 @@
+import { useEffect, useState } from 'react';
+import {
+  ActivityIndicator, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View,
+} from 'react-native';
+import { router } from 'expo-router';
+import { useCompanySession } from '../session/CompanySession';
+import {
+  superAdminRepository, type CompanyLicense, type Pricing,
+} from './repository';
+
+const nf = new Intl.NumberFormat('en-US');
+
+function dateLabel(date?: Date): string {
+  return date
+    ? date.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad' })
+    : '—';
+}
+
+export function SuperAdminScreen() {
+  const session = useCompanySession();
+  const [allowed, setAllowed] = useState<boolean | null>(null);
+  const [companies, setCompanies] = useState<CompanyLicense[]>([]);
+  const [pricing, setPricing] = useState<Pricing | null>(null);
+  const [months, setMonths] = useState<Record<string, string>>({});
+  const [limits, setLimits] = useState<Record<string, string>>({});
+  const [message, setMessage] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    superAdminRepository().isSuperAdmin(session.user.uid).then(async (ok) => {
+      if (!active) return;
+      setAllowed(ok);
+      if (!ok) return;
+      const [rows, prices] = await Promise.all([
+        superAdminRepository().companies(),
+        superAdminRepository().pricing(),
+      ]);
+      if (active) { setCompanies(rows); setPricing(prices); }
+    }).catch(() => { if (active) setAllowed(false); });
+    return () => { active = false; };
+  }, [session.user.uid, attempt]);
+
+  const activate = async (company: CompanyLicense) => {
+    const monthCount = Number(months[company.id] ?? '12');
+    const workerLimit = Number(limits[company.id] ?? String(company.workerLimit || 1));
+    if (!Number.isSafeInteger(monthCount) || monthCount <= 0
+      || !Number.isSafeInteger(workerLimit) || workerLimit < 0) {
+      setMessage('أدخل مدة وعدد عمال صحيحين.');
+      return;
+    }
+    try {
+      await superAdminRepository().activate(
+        company.id, session.user.uid, monthCount, workerLimit,
+      );
+      setMessage(`تم تفعيل ترخيص ${company.name} وسُجل في سجل التدقيق.`);
+      setAttempt((value) => value + 1);
+    } catch {
+      setMessage('تعذر التفعيل. تأكد أن قواعد Firebase الجديدة منشورة وصلاحية Super Admin مفعلة لحسابك.');
+    }
+  };
+
+  return (
+    <SafeAreaView style={styles.safe}>
+      <ScrollView contentContainerStyle={styles.content}>
+        <View style={styles.top}>
+          <Pressable accessibilityRole="button" style={styles.back}
+            onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))}>
+            <Text style={styles.backText}>الرئيسية ‹</Text>
+          </Pressable>
+          <Text style={styles.title}>👑 Super Admin — تراخيص VIT</Text>
+        </View>
+        {allowed === null && <ActivityIndicator color="#246BFD" style={styles.loading} />}
+        {allowed === false && (
+          <View style={styles.card}>
+            <Text style={styles.notice}>
+              هذه الشاشة لصاحب نظام VIT فقط. صلاحيتك الحالية لا تتيحها،
+              والقواعد تمنع الوصول حتى لو فُتح الرابط مباشرة.
+            </Text>
+          </View>
+        )}
+        {allowed && (
+          <>
+            <Text style={styles.note}>
+              سنة 2027 مجانية لكل الشركات. الترخيص المدفوع يبدأ بعد نهايتها.
+              هنا بيانات الاشتراك فقط، بدون مبيعات أو زبائن المحلات.
+            </Text>
+            {message && <Text style={styles.success}>{message}</Text>}
+            {pricing && (
+              <View style={styles.card}>
+                <Text style={styles.cardTitle}>جدول الأسعار الأولي (شهري، قابل للتعديل)</Text>
+                <Text style={styles.line}>المدير/فتح الحساب: {nf.format(pricing.managerMonthly)} د.ع</Text>
+                <Text style={styles.line}>عامل واحد: +{nf.format(pricing.oneWorkerMonthly)} د.ع</Text>
+                <Text style={styles.line}>عاملان: +{nf.format(pricing.twoWorkersMonthly)} د.ع</Text>
+                <Text style={styles.line}>خمسة عمال: +{nf.format(pricing.fiveWorkersMonthly)} د.ع</Text>
+                <Text style={styles.line}>
+                  ستة عمال: {pricing.sixWorkersMonthly === null
+                    ? 'غير محسوم بعد' : `+${nf.format(pricing.sixWorkersMonthly)} د.ع`}
+                </Text>
+                <Text style={styles.note}>
+                  الدفع Online مستقبلي؛ حالياً التفعيل يدوي بعد تواصل العميل مع الدعم.
+                </Text>
+              </View>
+            )}
+            {companies.map((company) => (
+              <View key={company.id} style={styles.card}>
+                <Text style={styles.cardTitle}>{company.name}</Text>
+                <Text style={styles.line}>المالك: {company.ownerId}</Text>
+                <Text style={styles.line}>
+                  التسجيل: {dateLabel(company.createdAt)} · التجربة حتى {dateLabel(company.trialEndsAt)}
+                </Text>
+                <Text style={styles.line}>
+                  الترخيص: {company.licenseStatus} · الانتهاء {dateLabel(company.licenseEndsAt)}
+                </Text>
+                <Text style={styles.line}>
+                  العمال: {company.workerCount ?? '—'} حالياً / {nf.format(company.workerLimit)} مسموح
+                </Text>
+                <View style={styles.row}>
+                  <TextInput accessibilityLabel="مدة الترخيص بالأشهر"
+                    value={months[company.id] ?? '12'}
+                    onChangeText={(value) => setMonths((c) => ({ ...c, [company.id]: value }))}
+                    keyboardType="number-pad" placeholder="أشهر" style={styles.input} />
+                  <TextInput accessibilityLabel="عدد العمال المسموح"
+                    value={limits[company.id] ?? String(company.workerLimit || 1)}
+                    onChangeText={(value) => setLimits((c) => ({ ...c, [company.id]: value }))}
+                    keyboardType="number-pad" placeholder="عمال" style={styles.input} />
+                  <Pressable accessibilityRole="button" style={styles.primary}
+                    onPress={() => void activate(company)}>
+                    <Text style={styles.primaryText}>تفعيل/تمديد</Text>
+                  </Pressable>
+                </View>
+              </View>
+            ))}
+            {companies.length === 0 && (
+              <View style={styles.card}><Text style={styles.notice}>لا شركات ظاهرة بعد.</Text></View>
+            )}
+          </>
+        )}
+      </ScrollView>
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  safe: { flex: 1, backgroundColor: '#F6F8FC' },
+  content: { width: '100%', maxWidth: 760, alignSelf: 'center', paddingHorizontal: 18, paddingTop: 24, paddingBottom: 40 },
+  top: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 },
+  back: { paddingVertical: 8, paddingRight: 8 },
+  backText: { color: '#246BFD', fontWeight: '700', fontSize: 15 },
+  title: { color: '#14213D', fontSize: 21, fontWeight: '900', textAlign: 'right', writingDirection: 'rtl' },
+  card: { backgroundColor: '#FFFFFF', borderRadius: 18, borderColor: '#E8ECF3', borderWidth: 1, padding: 16, marginBottom: 12 },
+  cardTitle: { color: '#14213D', fontSize: 16, fontWeight: '900', textAlign: 'right', writingDirection: 'rtl', marginBottom: 8 },
+  line: { color: '#43516A', textAlign: 'right', writingDirection: 'rtl', lineHeight: 22 },
+  note: { color: '#8A94A6', fontSize: 12, textAlign: 'right', writingDirection: 'rtl', lineHeight: 18, marginBottom: 12 },
+  notice: { color: '#43516A', textAlign: 'right', writingDirection: 'rtl', lineHeight: 22 },
+  success: { color: '#12805C', fontWeight: '700', textAlign: 'right', writingDirection: 'rtl', marginBottom: 12 },
+  row: { flexDirection: 'row-reverse', gap: 10, marginTop: 12, alignItems: 'stretch' },
+  input: { width: 90, borderWidth: 1, borderColor: '#DDE4EF', borderRadius: 12, paddingHorizontal: 10, paddingVertical: 11, color: '#14213D', textAlign: 'center', fontSize: 16 },
+  primary: { flex: 1, backgroundColor: '#246BFD', borderRadius: 12, alignItems: 'center', justifyContent: 'center', padding: 13 },
+  primaryText: { color: '#FFFFFF', fontWeight: '900' },
+  loading: { marginTop: 30 },
+});

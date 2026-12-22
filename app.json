@@ -1,48 +1,48 @@
 {
-  "expo": {
-    "name": "VIT",
-    "slug": "VIT",
-    "scheme": "vit",
-    "version": "1.0.0",
-    "orientation": "portrait",
-    "icon": "./assets/icon.png",
-    "userInterfaceStyle": "light",
-    "ios": {
-      "supportsTablet": true,
-      "bundleIdentifier": "com.vit.erp"
-    },
-    "android": {
-      "package": "com.vit.erp",
-      "googleServicesFile": "./google-services.json",
-      "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
-        "foregroundImage": "./assets/android-icon-foreground.png",
-        "backgroundImage": "./assets/android-icon-background.png",
-        "monochromeImage": "./assets/android-icon-monochrome.png"
-      },
-      "predictiveBackGestureEnabled": false
-    },
-    "plugins": [
-      "expo-router",
-      "@react-native-firebase/app",
-      "@react-native-firebase/auth",
-      [
-        "expo-image-picker",
-        {
-          "photosPermission": "يسمح VIT باختيار صور المنتجات من جهازك.",
-          "microphonePermission": false
+    "expo": {
+        "android": {
+            "adaptiveIcon": {
+                "backgroundColor": "#0645B8",
+                "backgroundImage": "./assets/android-icon-background.png",
+                "foregroundImage": "./assets/android-icon-foreground.png"
+            },
+            "googleServicesFile": "./google-services.json",
+            "package": "com.vit.erp",
+            "predictiveBackGestureEnabled": false,
+            "versionCode": 110
+        },
+        "experiments": {
+            "baseUrl": "/VIT_ERP"
+        },
+        "icon": "./assets/icon.png",
+        "ios": {
+            "bundleIdentifier": "com.vit.erp",
+            "supportsTablet": true
+        },
+        "name": "VIT",
+        "orientation": "portrait",
+        "plugins": [
+            "expo-router",
+            "@react-native-firebase/app",
+            "@react-native-firebase/auth",
+            [
+                "expo-image-picker",
+                {
+                    "microphonePermission": false,
+                    "photosPermission": "يسمح VIT باختيار صور المنتجات من جهازك."
+                }
+            ],
+            "./plugins/withKotlinVersion",
+            "expo-status-bar"
+        ],
+        "scheme": "vit",
+        "slug": "VIT",
+        "userInterfaceStyle": "light",
+        "version": "1.1.0",
+        "web": {
+            "bundler": "metro",
+            "favicon": "./assets/favicon.png",
+            "output": "static"
         }
-      ],
-      "./plugins/withKotlinVersion",
-      "expo-status-bar"
-    ],
-    "web": {
-      "favicon": "./assets/favicon.png",
-      "bundler": "metro",
-      "output": "static"
-    },
-    "experiments": {
-      "baseUrl": "/VIT_ERP"
     }
-  }
 }

@@ -144,7 +144,8 @@ export default function App({ children }: { children: ReactNode }) {
           setCompanyState({
             uid, status: 'error',
             message: error instanceof Error && /[\u0600-\u06FF]/.test(error.message)
-              ? error.message : undefined,
+              ? error.message
+              : `تعذر قبول الدعوة/التحقق من الوصول. اطلب دعوة جديدة من صاحب المحل. (${(error as { code?: string })?.code ?? 'unknown'})`,
           });
         }
       });
@@ -251,6 +252,24 @@ function LoadingScreen() {
   );
 }
 
+function authErrorMessage(error: unknown): string {
+  const code = (error as { code?: string })?.code ?? '';
+  const known: Record<string, string> = {
+    'auth/email-already-in-use': 'هذا الحساب منشأ سابقاً. جرّب تسجيل الدخول بنفس كلمة المرور، أو اطلب دعوة جديدة من صاحب المحل.',
+    'auth/weak-password': 'كلمة المرور ضعيفة. اختر كلمة مرور من 6 أحرف على الأقل.',
+    'auth/invalid-email': 'صيغة البريد/ID غير صحيحة. تأكد من رابط الدعوة.',
+    'auth/invalid-credential': 'كلمة المرور غير صحيحة لهذا الحساب.',
+    'auth/wrong-password': 'كلمة المرور غير صحيحة لهذا الحساب.',
+    'auth/user-not-found': 'الحساب غير موجود. افتح رابط الدعوة أول مرة لإنشاء الحساب.',
+    'auth/operation-not-allowed': 'إنشاء الحساب بالبريد غير مفعّل في Firebase. تواصل مع صاحب المحل.',
+    'auth/network-request-failed': 'تعذر الاتصال بالإنترنت. تحقق من الاتصال وحاول مجدداً.',
+    'auth/too-many-requests': 'محاولات كثيرة. انتظر قليلاً ثم حاول مجدداً.',
+    'permission-denied': 'رفض Firebase قبول الدعوة (صلاحيات). قد تكون الدعوة مستخدمة/منتهية أو القواعد غير محدثة؛ اطلب دعوة جديدة.',
+  };
+  const base = known[code] ?? 'تعذر إنشاء الحساب/تسجيل الدخول. حاول مجدداً أو اطلب دعوة جديدة من صاحب المحل.';
+  return code ? `${base} (${code})` : base;
+}
+
 function LoginScreen({
   error,
   onError,
@@ -307,12 +326,24 @@ function LoginScreen({
     onError(null);
     try {
       if (mode === 'register') {
-        await registerWithEmail(loginEmail, password, displayName.trim() || 'عامل');
+        try {
+          await registerWithEmail(loginEmail, password, displayName.trim() || 'عامل');
+        } catch (registerError: unknown) {
+          const code = (registerError as { code?: string })?.code ?? '';
+          // Account may already exist from a first attempt whose invitation
+          // acceptance did not finish: sign in with the same password and
+          // let the invitation acceptance continue instead of dead-ending.
+          if (who === 'worker' && code.includes('email-already-in-use')) {
+            await signInWithEmail(loginEmail, password);
+          } else {
+            throw registerError;
+          }
+        }
       } else {
         await signInWithEmail(loginEmail, password);
       }
     } catch (requestError: unknown) {
-      onError(requestError instanceof Error ? requestError.message : 'تعذر تسجيل الدخول.');
+      onError(authErrorMessage(requestError));
     } finally {
       setIsBusy(false);
     }

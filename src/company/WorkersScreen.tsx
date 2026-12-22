@@ -68,6 +68,7 @@ export function WorkersScreen() {
   const [success, setSuccess] = useState<string | null>(null);
   const [lastLink, setLastLink] = useState('');
   const [lastWorkerId, setLastWorkerId] = useState('');
+  const [makeAdmin, setMakeAdmin] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingPermissions, setEditingPermissions] = useState<Permissions>(NO_PERMISSIONS);
 
@@ -103,7 +104,7 @@ export function WorkersScreen() {
 
   const createInvite = () => run(async () => {
     const invite = await companyRepository().createInvitation(
-      session.companyId, session.user.uid, name, permissions,
+      session.companyId, session.user.uid, name, permissions, makeAdmin,
     );
     setLastLink(inviteLink(invite));
     setLastWorkerId(invite.workerId ?? '');
@@ -179,7 +180,18 @@ export function WorkersScreen() {
                 style={styles.input}
               />
               <Text style={styles.label}>صلاحيات العامل</Text>
-              <PermissionChecks value={permissions} onChange={setPermissions} />
+              <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: makeAdmin }}
+                accessibilityLabel="مدير admin بكل الصلاحيات"
+                onPress={() => setMakeAdmin(!makeAdmin)} style={styles.checkRow}>
+                <View style={[styles.checkBox, makeAdmin && styles.checkBoxOn]}>
+                  <Text style={styles.checkMark}>{makeAdmin ? '✓' : ''}</Text>
+                </View>
+                <View style={styles.checkText}>
+                  <Text style={styles.checkLabel}>👑 مدير (admin) — كل الصلاحيات</Text>
+                  <Text style={styles.checkCaption}>يدير العمال والدعوات وكل الأقسام مثل صاحب المحل</Text>
+                </View>
+              </Pressable>
+              {!makeAdmin && <PermissionChecks value={permissions} onChange={setPermissions} />}
               <Pressable accessibilityRole="button" disabled={busy}
                 onPress={() => void createInvite()}
                 style={[styles.primary, busy && styles.disabled]}>
@@ -276,7 +288,7 @@ export function WorkersScreen() {
                 <Text style={styles.memberName}>{invitation.displayName}</Text>
                 {invitation.workerId
                   ? <Text style={styles.meta}>ID العامل: {invitation.workerId}</Text> : null}
-                <Text style={styles.meta}>الصلاحيات: {permissionSummary(invitation.permissions)}</Text>
+                <Text style={styles.meta}>{invitation.role === 'admin' ? '👑 مدير (admin) — ' : ''}الصلاحيات: {permissionSummary(invitation.permissions)}</Text>
                 <Text style={styles.meta}>
                   الحالة: {invitation.status === 'pending' ? 'بانتظار القبول'
                     : invitation.status === 'accepted' ? 'تم قبولها'

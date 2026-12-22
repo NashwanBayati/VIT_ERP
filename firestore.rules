@@ -467,7 +467,7 @@ service cloud.firestore {
           ])
           && requiredText(request.resource.data, 'displayName', 120)
           && validWorkerId(request.resource.data)
-          && request.resource.data.role in ['sales', 'warehouse', 'accounting']
+          && request.resource.data.role in ['admin', 'sales', 'warehouse', 'accounting']
           && validPermissions(request.resource.data.permissions)
           && request.resource.data.status == 'pending'
           && request.resource.data.createdBy == request.auth.uid

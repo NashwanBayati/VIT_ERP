@@ -5,7 +5,7 @@ import {
   runTransaction, serverTimestamp, setDoc, Timestamp, updateDoc,
 } from './firestoreApi';
 import {
-  normalizePermissions, roleForPermissions,
+  ALL_PERMISSIONS, normalizePermissions, roleForPermissions,
   type MemberRole, type Permissions,
 } from './permissions';
 
@@ -220,6 +220,7 @@ export function createCompanyRepository(db: Firestore) {
       createdBy: string,
       displayName: string,
       permissions: Permissions,
+      makeAdmin = false,
     ): Promise<InviteRef> {
       const name = displayName.trim();
       if (!name) throw new CompanyValidationError('أدخل اسم العامل.');
@@ -233,8 +234,8 @@ export function createCompanyRepository(db: Firestore) {
       await setDoc(ref, {
         displayName: name,
         workerId,
-        role: roleForPermissions(permissions),
-        permissions,
+        role: makeAdmin ? 'admin' : roleForPermissions(permissions),
+        permissions: makeAdmin ? { ...ALL_PERMISSIONS } : permissions,
         status: 'pending',
         createdBy,
         createdAt: serverTimestamp(),
@@ -297,11 +298,13 @@ export function createCompanyRepository(db: Firestore) {
           throw new CompanyValidationError('هذه الدعوة منتهية أو مستخدمة. اطلب دعوة جديدة من صاحب المحل.');
         }
         const permissions = normalizePermissions(text(data.role), data.permissions);
+        const invitedRole = ['admin', 'sales', 'warehouse', 'accounting'].includes(text(data.role))
+          ? text(data.role) : roleForPermissions(permissions);
         const memberData = {
           displayName: text(data.displayName) || 'عامل',
           workerId: text(data.workerId),
           email: user.email ?? '',
-          role: roleForPermissions(permissions),
+          role: invitedRole,
           permissions,
           status: 'active',
           invitationId: invite.token,

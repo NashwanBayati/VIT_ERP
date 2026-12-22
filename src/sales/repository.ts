@@ -5,7 +5,7 @@ import { productRepository } from '../products/repository';
 import { normalizePermissions, type Permissions } from '../company/permissions';
 import {
   collection, deleteField, doc, getDocFromServer, getDocsFromServer, limit, orderBy, query,
-  runTransaction, serverTimestamp, Timestamp, updateDoc,
+  runTransaction, serverTimestamp, setDoc, Timestamp, updateDoc, where,
 } from './firestoreApi';
 
 export type SalesRole = 'owner' | 'admin' | 'sales' | 'warehouse' | 'accounting' | null;
@@ -46,7 +46,41 @@ export type RecentSale = {
   createdAt?: Date;
 };
 
-export type SavedInvoice = RecentSale;
+export type SavedInvoice = RecentSale & { queuedOffline?: boolean };
+
+export type PendingSale = {
+  id: string;
+  tempNumber: string;
+  status: 'pending' | 'posted' | 'conflict' | 'cancelled';
+  customerName: string;
+  createdByName: string;
+  total: number;
+  clientCreatedAt: number;
+  invoiceNumber?: string;
+  conflictMessage?: string;
+  conflictProduct?: string;
+  conflictRequested?: number;
+  conflictAvailable?: number;
+};
+
+export class StockConflictError extends SalesValidationError {
+  constructor(
+    message: string,
+    readonly productName: string,
+    readonly requested: number,
+    readonly available: number,
+  ) { super(message); }
+}
+
+export function isOfflineError(error: unknown): boolean {
+  const code = (error as { code?: string })?.code ?? '';
+  const message = error instanceof Error ? error.message : '';
+  return /unavailable|failed-precondition|deadline-exceeded|network|offline/i.test(`${code} ${message}`);
+}
+
+export function browserOffline(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
 
 export type SaleItemInput = { productId: string; quantity: number };
 
@@ -270,6 +304,69 @@ export function createSalesRepository(db: Firestore) {
       companyId: string,
       userId: string,
       input: CreateSaleInput,
+      options?: { fixedSaleId?: string; createdByName?: string; customerName?: string;
+        warehouseName?: string; itemsSnapshot?: InvoiceItem[]; total?: number },
+    ): Promise<SavedInvoice> {
+      if (!options?.fixedSaleId && browserOffline()) {
+        return this.queueSale(companyId, userId, input, options);
+      }
+      try {
+        return await this.postSale(companyId, userId, input, options?.fixedSaleId);
+      } catch (error) {
+        if (!options?.fixedSaleId && isOfflineError(error)) {
+          return this.queueSale(companyId, userId, input, options);
+        }
+        throw error;
+      }
+    },
+
+    async queueSale(
+      companyId: string, userId: string, input: CreateSaleInput,
+      options?: { createdByName?: string; customerName?: string; warehouseName?: string;
+        itemsSnapshot?: InvoiceItem[]; total?: number },
+    ): Promise<SavedInvoice> {
+      const ref = doc(collection(db, ...company(companyId), 'pendingSales'));
+      const tempNumber = `TMP-${ref.id.slice(0, 6).toUpperCase()}`;
+      const items = input.items.filter((item) => item.quantity > 0);
+      // Fire-and-forget: with offline persistence the write is stored on the
+      // device immediately and syncs to Firebase when the network returns.
+      void setDoc(ref, {
+        status: 'pending',
+        tempNumber,
+        warehouseId: input.warehouseId,
+        warehouseName: options?.warehouseName ?? '',
+        ...(input.customerId ? { customerId: input.customerId } : {}),
+        customerName: options?.customerName ?? 'زبون نقدي',
+        items,
+        itemsSnapshot: options?.itemsSnapshot ?? [],
+        discount: input.discount,
+        paidAmount: input.paidAmount,
+        total: options?.total ?? 0,
+        ...(input.dueDate ? { dueDateMs: input.dueDate.getTime() } : {}),
+        createdBy: userId,
+        createdByName: options?.createdByName ?? '',
+        clientCreatedAt: Date.now(),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }).catch(() => undefined);
+      const snapshot = options?.itemsSnapshot ?? [];
+      const subtotal = snapshot.reduce((sum, item) => sum + item.total, 0);
+      const total = options?.total ?? Math.max(0, subtotal - input.discount);
+      return {
+        id: ref.id, invoiceNumber: tempNumber, customerId: input.customerId,
+        customerName: options?.customerName ?? 'زبون نقدي',
+        dueDate: input.dueDate, warehouseName: options?.warehouseName ?? '',
+        items: snapshot, subtotal, discount: input.discount, total,
+        paidAmount: input.paidAmount, remainingAmount: Math.max(0, total - input.paidAmount),
+        itemCount: items.length, status: 'draft', createdAt: new Date(), queuedOffline: true,
+      };
+    },
+
+    async postSale(
+      companyId: string,
+      userId: string,
+      input: CreateSaleInput,
+      fixedSaleId?: string,
     ): Promise<SavedInvoice> {
       if (!input.warehouseId) throw new SalesValidationError('اختر المخزن أولاً.');
       const items = input.items.filter((item) => item.quantity > 0);
@@ -292,7 +389,9 @@ export function createSalesRepository(db: Firestore) {
         ? doc(db, ...company(companyId), 'customers', input.customerId)
         : null;
       const sequenceRef = doc(db, ...company(companyId), 'sequences', 'sales');
-      const saleRef = doc(collection(db, ...company(companyId), 'sales'));
+      const saleRef = fixedSaleId
+        ? doc(db, ...company(companyId), 'sales', fixedSaleId)
+        : doc(collection(db, ...company(companyId), 'sales'));
       const productRefs = items.map((item) => doc(db, ...company(companyId), 'products', item.productId));
       const stockRefs = items.map((item) => doc(
         db, ...company(companyId), 'warehouseStock', stockId(input.warehouseId, item.productId),
@@ -334,8 +433,9 @@ export function createSalesRepository(db: Firestore) {
           const available = stock.exists() ? stock.data().quantity : 0;
           if (!isNonNegativeInteger(available)) throw new Error('Invalid stock balance');
           if (available < item.quantity) {
-            throw new SalesValidationError(
+            throw new StockConflictError(
               `المخزون غير كافٍ لمنتج «${data.name}»: المتاح ${available} والمطلوب ${item.quantity}.`,
+              String(data.name), item.quantity, available,
             );
           }
           const total = data.salePrice * item.quantity;
@@ -441,28 +541,126 @@ export function createSalesRepository(db: Firestore) {
         };
       });
     },
+    async loadPending(companyId: string): Promise<PendingSale[]> {
+      const snapshot = await getDocsFromServer(query(
+        collection(db, ...company(companyId), 'pendingSales'),
+        orderBy('clientCreatedAt', 'asc'), limit(50),
+      ));
+      return snapshot.docs.map((entry) => {
+        const data = entry.data();
+        return {
+          id: entry.id,
+          tempNumber: String(data.tempNumber ?? entry.id),
+          status: data.status as PendingSale['status'],
+          customerName: String(data.customerName ?? ''),
+          createdByName: String(data.createdByName ?? ''),
+          total: isNonNegativeInteger(data.total) ? data.total : 0,
+          clientCreatedAt: typeof data.clientCreatedAt === 'number' ? data.clientCreatedAt : 0,
+          invoiceNumber: typeof data.invoiceNumber === 'string' ? data.invoiceNumber : undefined,
+          conflictMessage: typeof data.conflictMessage === 'string' ? data.conflictMessage : undefined,
+          conflictProduct: typeof data.conflictProduct === 'string' ? data.conflictProduct : undefined,
+          conflictRequested: isNonNegativeInteger(data.conflictRequested) ? data.conflictRequested : undefined,
+          conflictAvailable: isNonNegativeInteger(data.conflictAvailable) ? data.conflictAvailable : undefined,
+        };
+      }).filter((entry) => entry.status === 'pending' || entry.status === 'conflict');
+    },
+
+    // Post queued offline invoices in creation order. First invoice wins the
+    // server stock; a later one that no longer fits becomes a visible
+    // conflict for the manager instead of negative stock or silent loss.
+    // Sale document id equals the pending id, so retries never duplicate.
+    async processPending(companyId: string, userId: string): Promise<void> {
+      if (browserOffline()) return;
+      const snapshot = await getDocsFromServer(query(
+        collection(db, ...company(companyId), 'pendingSales'),
+        where('status', '==', 'pending'), orderBy('clientCreatedAt', 'asc'), limit(20),
+      ));
+      for (const entry of snapshot.docs) {
+        const data = entry.data();
+        const pendingRef = doc(db, ...company(companyId), 'pendingSales', entry.id);
+        const existing = await getDocFromServer(
+          doc(db, ...company(companyId), 'sales', entry.id),
+        );
+        if (existing.exists()) {
+          await updateDoc(pendingRef, {
+            status: 'posted',
+            invoiceNumber: String(existing.data().invoiceNumber ?? ''),
+            updatedAt: serverTimestamp(),
+          });
+          continue;
+        }
+        try {
+          const posted = await this.postSale(companyId, userId, {
+            warehouseId: String(data.warehouseId ?? ''),
+            customerId: typeof data.customerId === 'string' ? data.customerId : undefined,
+            items: Array.isArray(data.items) ? data.items : [],
+            discount: isNonNegativeInteger(data.discount) ? data.discount : 0,
+            paidAmount: isNonNegativeInteger(data.paidAmount) ? data.paidAmount : 0,
+            dueDate: typeof data.dueDateMs === 'number' ? new Date(data.dueDateMs) : undefined,
+          }, entry.id);
+          await updateDoc(pendingRef, {
+            status: 'posted', invoiceNumber: posted.invoiceNumber,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (error) {
+          if (isOfflineError(error)) return; // still offline: keep queue order
+          const conflict = error instanceof StockConflictError ? error : null;
+          await updateDoc(pendingRef, {
+            status: 'conflict',
+            conflictMessage: error instanceof Error ? error.message : 'تعذر ترحيل الفاتورة.',
+            ...(conflict ? {
+              conflictProduct: conflict.productName,
+              conflictRequested: conflict.requested,
+              conflictAvailable: conflict.available,
+            } : {}),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+      // Queued offline payments, oldest first.
+      const payments = await getDocsFromServer(query(
+        collection(db, ...company(companyId), 'pendingPayments'),
+        where('status', '==', 'pending'), orderBy('clientCreatedAt', 'asc'), limit(20),
+      ));
+      for (const entry of payments.docs) {
+        const data = entry.data();
+        const ref = doc(db, ...company(companyId), 'pendingPayments', entry.id);
+        try {
+          await this.postPayment(
+            companyId, userId, String(data.saleId ?? ''),
+            isNonNegativeInteger(data.amount) ? data.amount : 0, entry.id,
+          );
+          await updateDoc(ref, { status: 'posted', updatedAt: serverTimestamp() });
+        } catch (error) {
+          if (isOfflineError(error)) return;
+          await updateDoc(ref, {
+            status: 'conflict',
+            conflictMessage: error instanceof Error ? error.message : 'تعذر تسجيل الدفعة.',
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+    },
+
+    async cancelPending(companyId: string, pendingId: string): Promise<void> {
+      await updateDoc(doc(db, ...company(companyId), 'pendingSales', pendingId), {
+        status: 'cancelled', updatedAt: serverTimestamp(),
+      });
+    },
+
+    async retryPending(companyId: string, pendingId: string): Promise<void> {
+      await updateDoc(doc(db, ...company(companyId), 'pendingSales', pendingId), {
+        status: 'pending', updatedAt: serverTimestamp(),
+      });
+    },
+
     async setDueDate(
       companyId: string, userId: string, saleId: string, dueDate: Date | null,
     ): Promise<void> {
-      const memberRef = doc(db, ...company(companyId), 'members', userId);
-      const saleRef = doc(db, ...company(companyId), 'sales', saleId);
-      await runTransaction(db, async (transaction) => {
-        const [member, sale] = await Promise.all([
-          transaction.get(memberRef), transaction.get(saleRef),
-        ]);
-        const access = memberAccess(member.data());
-        if (!canSell(access.role, access.permissions)) {
-          throw new SalesValidationError('صلاحيتك لا تتيح تعيين تاريخ الاستحقاق.');
-        }
-        if (!sale.exists() || sale.data().status !== 'posted'
-          || !isNonNegativeInteger(sale.data().remainingAmount)
-          || sale.data().remainingAmount === 0) {
-          throw new SalesValidationError('هذه الفاتورة ليس عليها مبلغ متبقٍ.');
-        }
-        transaction.update(saleRef, {
-          dueDate: dueDate ? Timestamp.fromDate(dueDate) : deleteField(),
-          updatedAt: serverTimestamp(),
-        });
+      void userId; // permission enforced by Firestore rules (canSell)
+      await updateDoc(doc(db, ...company(companyId), 'sales', saleId), {
+        dueDate: dueDate ? Timestamp.fromDate(dueDate) : deleteField(),
+        updatedAt: serverTimestamp(),
       });
     },
 
@@ -496,39 +694,73 @@ export function createSalesRepository(db: Firestore) {
       if (!isNonNegativeInteger(input.amount) || input.amount <= 0) {
         throw new SalesValidationError('أدخل مبلغ مصروف صحيحاً أكبر من صفر.');
       }
-      const memberRef = doc(db, ...company(companyId), 'members', userId);
-      const expenseRef = doc(collection(db, ...company(companyId), 'expenses'));
-      await runTransaction(db, async (transaction) => {
-        const member = await transaction.get(memberRef);
-        const { role, permissions } = memberAccess(member.data());
-        if (role !== 'owner' && role !== 'admin' && !permissions.expenses) {
-          throw new SalesValidationError('صلاحيتك لا تتيح تسجيل المصروفات.');
-        }
-        transaction.set(expenseRef, {
-          title,
-          amount: input.amount,
-          category: input.category.trim() || 'عام',
-          note: (input.note ?? '').trim(),
-          createdBy: userId,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      });
+      const member = await getDocFromServer(
+        doc(db, ...company(companyId), 'members', userId),
+      );
+      const { role, permissions } = memberAccess(member.data());
+      if (role !== 'owner' && role !== 'admin' && !permissions.expenses) {
+        throw new SalesValidationError('صلاحيتك لا تتيح تسجيل المصروفات.');
+      }
+      // Plain setDoc queues in the offline cache and syncs on reconnect.
+      void setDoc(doc(collection(db, ...company(companyId), 'expenses')), {
+        title,
+        amount: input.amount,
+        category: input.category.trim() || 'عام',
+        note: (input.note ?? '').trim(),
+        createdBy: userId,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }).catch(() => undefined);
     },
 
     async receivePayment(
       companyId: string, userId: string, saleId: string, amount: number,
+    ): Promise<'posted' | 'queued'> {
+      if (!isNonNegativeInteger(amount) || amount <= 0) {
+        throw new SalesValidationError('أدخل مبلغ دفعة صحيحاً أكبر من صفر.');
+      }
+      if (browserOffline()) {
+        void setDoc(doc(collection(db, ...company(companyId), 'pendingPayments')), {
+          status: 'pending', saleId, amount, createdBy: userId,
+          clientCreatedAt: Date.now(),
+          createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+        }).catch(() => undefined);
+        return 'queued';
+      }
+      try {
+        await this.postPayment(companyId, userId, saleId, amount);
+        return 'posted';
+      } catch (error) {
+        if (isOfflineError(error)) {
+          void setDoc(doc(collection(db, ...company(companyId), 'pendingPayments')), {
+            status: 'pending', saleId, amount, createdBy: userId,
+            clientCreatedAt: Date.now(),
+            createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+          }).catch(() => undefined);
+          return 'queued';
+        }
+        throw error;
+      }
+    },
+
+    async postPayment(
+      companyId: string, userId: string, saleId: string, amount: number,
+      fixedPaymentId?: string,
     ): Promise<void> {
       if (!isNonNegativeInteger(amount) || amount <= 0) {
         throw new SalesValidationError('أدخل مبلغ دفعة صحيحاً أكبر من صفر.');
       }
       const memberRef = doc(db, ...company(companyId), 'members', userId);
       const saleRef = doc(db, ...company(companyId), 'sales', saleId);
-      const paymentRef = doc(collection(db, ...company(companyId), 'payments'));
+      const paymentRef = fixedPaymentId
+        ? doc(db, ...company(companyId), 'payments', fixedPaymentId)
+        : doc(collection(db, ...company(companyId), 'payments'));
       await runTransaction(db, async (transaction) => {
-        const [member, sale] = await Promise.all([
+        const [member, sale, existingPayment] = await Promise.all([
           transaction.get(memberRef), transaction.get(saleRef),
+          fixedPaymentId ? transaction.get(paymentRef) : Promise.resolve(null),
         ]);
+        if (existingPayment?.exists()) return; // already applied: no duplicate
         if (!canSell(...Object.values(memberAccess(member.data())) as [SalesRole, Permissions])) {
           throw new SalesValidationError('صلاحيتك لا تتيح تسجيل الدفعات.');
         }

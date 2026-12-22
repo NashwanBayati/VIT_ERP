@@ -486,6 +486,55 @@ service cloud.firestore {
         allow update, delete: if false;
       }
 
+      // Offline queue: invoices created without internet wait here with a
+      // temporary number, then post in order when connectivity returns.
+      match /pendingSales/{pendingId} {
+        allow read: if canSell(companyId) || isAdmin(companyId);
+        allow create: if canSell(companyId)
+          && request.resource.data.keys().hasOnly([
+            'status', 'tempNumber', 'warehouseId', 'warehouseName', 'customerId',
+            'customerName', 'items', 'itemsSnapshot', 'discount', 'paidAmount',
+            'total', 'dueDateMs', 'createdBy', 'createdByName', 'clientCreatedAt',
+            'createdAt', 'updatedAt'])
+          && request.resource.data.status == 'pending'
+          && request.resource.data.tempNumber is string
+          && request.resource.data.warehouseId is string
+          && request.resource.data.items is list
+          && request.resource.data.items.size() >= 1
+          && request.resource.data.items.size() <= 50
+          && request.resource.data.discount is int
+          && request.resource.data.discount >= 0
+          && request.resource.data.paidAmount is int
+          && request.resource.data.paidAmount >= 0
+          && request.resource.data.createdBy == request.auth.uid
+          && request.resource.data.clientCreatedAt is int;
+        allow update: if (canSell(companyId) || isAdmin(companyId))
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'status', 'invoiceNumber', 'conflictMessage', 'conflictProduct',
+            'conflictRequested', 'conflictAvailable', 'updatedAt'])
+          && request.resource.data.status in ['pending', 'posted', 'conflict', 'cancelled'];
+        allow delete: if false;
+      }
+
+      match /pendingPayments/{pendingId} {
+        allow read: if canSell(companyId) || isAdmin(companyId);
+        allow create: if canSell(companyId)
+          && request.resource.data.keys().hasOnly([
+            'status', 'saleId', 'amount', 'createdBy', 'clientCreatedAt',
+            'createdAt', 'updatedAt'])
+          && request.resource.data.status == 'pending'
+          && request.resource.data.saleId is string
+          && request.resource.data.amount is int
+          && request.resource.data.amount > 0
+          && request.resource.data.createdBy == request.auth.uid
+          && request.resource.data.clientCreatedAt is int;
+        allow update: if (canSell(companyId) || isAdmin(companyId))
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'status', 'conflictMessage', 'updatedAt'])
+          && request.resource.data.status in ['pending', 'posted', 'conflict', 'cancelled'];
+        allow delete: if false;
+      }
+
       match /expenses/{expenseId} {
         allow read: if hasPerm(companyId, 'expenses') || hasPerm(companyId, 'dashboard');
         allow create: if hasPerm(companyId, 'expenses')

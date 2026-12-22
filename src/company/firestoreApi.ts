@@ -1,4 +1,5 @@
 export {
-  collection, doc, getDocFromServer, getDocsFromServer, limit, orderBy, query,
+  onSnapshot, where,
+  collection, doc, getDoc as getDocFromServer, getDocs as getDocsFromServer, limit, orderBy, query,
   runTransaction, serverTimestamp, setDoc, Timestamp, updateDoc,
 } from 'firebase/firestore';

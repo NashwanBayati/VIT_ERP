@@ -1,6 +1,9 @@
 import { getApp, getApps, initializeApp, type FirebaseApp } from 'firebase/app';
 import { getAuth, type Auth } from 'firebase/auth';
-import { getFirestore, type Firestore } from 'firebase/firestore';
+import {
+  getFirestore, initializeFirestore, persistentLocalCache,
+  persistentMultipleTabManager, type Firestore,
+} from 'firebase/firestore';
 
 type FirebaseConfig = {
   apiKey: string;
@@ -47,6 +50,18 @@ export function getFirebaseAuth(): Auth {
   return getAuth(getFirebaseApp());
 }
 
+let db: Firestore | null = null;
+
 export function getFirebaseDb(): Firestore {
-  return getFirestore(getFirebaseApp());
+  if (db) return db;
+  try {
+    // Offline persistence on web: IndexedDB cache, shared across tabs.
+    // Reads fall back to cache and writes queue until the network returns.
+    db = initializeFirestore(getFirebaseApp(), {
+      localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
+    });
+  } catch {
+    db = getFirestore(getFirebaseApp());
+  }
+  return db;
 }

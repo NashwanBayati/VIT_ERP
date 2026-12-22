@@ -107,6 +107,51 @@ function sectionForPath(pathname: string): string {
   return 'home';
 }
 
+function ConnectionBanner() {
+  const session = useCompanySession();
+  const [online, setOnline] = useState(true);
+  const [pendingCount, setPendingCount] = useState(0);
+  useEffect(() => {
+    if (typeof window !== 'undefined' && typeof navigator !== 'undefined') {
+      const update = () => setOnline(navigator.onLine);
+      update();
+      window.addEventListener('online', update);
+      window.addEventListener('offline', update);
+      return () => {
+        window.removeEventListener('online', update);
+        window.removeEventListener('offline', update);
+      };
+    }
+    return undefined;
+  }, []);
+  useEffect(() => {
+    let active = true;
+    const load = () => salesRepository().loadPending(session.companyId)
+      .then((rows) => { if (active) setPendingCount(rows.length); })
+      .catch(() => undefined);
+    load();
+    const timer = setInterval(load, 30000);
+    return () => { active = false; clearInterval(timer); };
+  }, [session.companyId, online]);
+  if (online && pendingCount === 0) {
+    return (
+      <View style={styles.bannerOnline}>
+        <Text style={styles.bannerOnlineText}>متصل ✓</Text>
+      </View>
+    );
+  }
+  return (
+    <View style={styles.bannerOffline}>
+      <Text style={styles.bannerOfflineText}>
+        {online
+          ? `متصل — ${pendingCount} فاتورة معلقة/تعارض بانتظار المعالجة`
+          : 'بدون إنترنت — البيانات تنحفظ بالجهاز وتتزامن من يرجع النت'}
+        {!online && pendingCount > 0 ? ` (${pendingCount} معلقة)` : ''}
+      </Text>
+    </View>
+  );
+}
+
 export function AppShell({ children }: { children: ReactNode }) {
   const session = useCompanySession();
   const admin = isCompanyAdmin(session);
@@ -220,7 +265,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   if (wide) {
     return (
       <View style={styles.rootRow}>
-        <View style={styles.content}>{children}</View>
+        <View style={styles.content}><ConnectionBanner />{children}</View>
         <View style={styles.sidebar}>{menu}</View>
       </View>
     );
@@ -239,7 +284,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <Text style={styles.burgerText}>☰</Text>
         </Pressable>
       </View>
-      <View style={styles.content}>{children}</View>
+      <View style={styles.content}><ConnectionBanner />{children}</View>
       {drawerOpen && (
         <Pressable
           accessibilityRole="button"
@@ -267,6 +312,10 @@ export function AppShell({ children }: { children: ReactNode }) {
 }
 
 const styles = StyleSheet.create({
+  bannerOnline: { backgroundColor: '#E4F8F1', paddingVertical: 5, paddingHorizontal: 12 },
+  bannerOnlineText: { color: '#12805C', fontSize: 12, fontWeight: '800', textAlign: 'center', writingDirection: 'rtl' },
+  bannerOffline: { backgroundColor: '#FFF4E0', paddingVertical: 7, paddingHorizontal: 12 },
+  bannerOfflineText: { color: '#A85B16', fontSize: 12, fontWeight: '800', textAlign: 'center', writingDirection: 'rtl' },
   rootRow: { flex: 1, flexDirection: 'row', height: '100%' },
   rootCol: { flex: 1, height: '100%' },
   content: { flex: 1, minHeight: 0, minWidth: 0 },

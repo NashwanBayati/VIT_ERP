@@ -11,7 +11,7 @@ import { companyRepository } from '../company/repository';
 import type { Permissions } from '../company/permissions';
 import {
   canManageStock, canSell, salesRepository, SalesValidationError,
-  type RecentSale, type SalesRole, type SavedInvoice, type StockBalance,
+  type PendingSale, type RecentSale, type SalesRole, type SavedInvoice, type StockBalance,
 } from './repository';
 import type { MasterRecord } from '../masterData/repository';
 import type { ProductRecord } from '../products/repository';
@@ -234,7 +234,7 @@ function InvoiceActions({ invoice, branding }: { invoice: SavedInvoice; branding
 }
 
 export function SalesScreen() {
-  const { companyId, user } = useCompanySession();
+  const { companyId, user, displayName } = useCompanySession();
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [role, setRole] = useState<SalesRole>(null);
   const [permissions, setPermissions] = useState<Permissions | undefined>(undefined);
@@ -244,6 +244,7 @@ export function SalesScreen() {
   const [products, setProducts] = useState<ProductRecord[]>([]);
   const [stock, setStock] = useState<StockBalance[]>([]);
   const [sales, setSales] = useState<RecentSale[]>([]);
+  const [pending, setPending] = useState<PendingSale[]>([]);
   const [warehouseId, setWarehouseId] = useState('');
   const [customerId, setCustomerId] = useState('');
   const [quantities, setQuantities] = useState<Record<string, string>>({});
@@ -282,6 +283,12 @@ export function SalesScreen() {
       .catch(() => {
         if (active) setState('error');
       });
+    salesRepository().processPending(companyId, user.uid)
+      .then(() => salesRepository().loadPending(companyId))
+      .then((loaded) => { if (active) setPending(loaded); })
+      .catch(() => salesRepository().loadPending(companyId)
+        .then((loaded) => { if (active) setPending(loaded); })
+        .catch(() => undefined));
     companyRepository().branding(companyId)
       .then((loaded) => { if (active) setBranding(loaded); })
       .catch(() => undefined);
@@ -388,6 +395,20 @@ export function SalesScreen() {
         discount: parseAmount(discount),
         paidAmount: parseAmount(paid),
         dueDate: dueDays > 0 ? new Date(Date.now() + dueDays * 24 * 60 * 60 * 1000) : undefined,
+      }, {
+        createdByName: displayName,
+        customerName: customers.find((c) => c.id === customerId)?.input.name,
+        warehouseName: warehouses.find((w) => w.id === warehouseId)?.input.name,
+        total: totals.total,
+        itemsSnapshot: products
+          .map((product) => ({
+            productId: product.id, productName: product.input.name,
+            unit: product.input.unit ?? '',
+            quantity: parseAmount(quantities[product.id] ?? ''),
+            unitPrice: parseAmount(product.input.salePrice) || 0, discount: 0,
+            total: (parseAmount(product.input.salePrice) || 0) * parseAmount(quantities[product.id] ?? ''),
+          }))
+          .filter((item) => item.quantity > 0),
       });
       if (!mounted.current) return;
       setQuantities({});
@@ -395,8 +416,10 @@ export function SalesScreen() {
       setPaid('');
       setDueDays(0);
       setLastInvoice(result);
-      setSuccess(
-        `تم حفظ الفاتورة ${result.invoiceNumber} في قاعدة البيانات بمبلغ ${numberFormat.format(result.total)} د.ع` +
+      setSuccess(result.queuedOffline
+        ? `بدون إنترنت: حُفظت الفاتورة بالجهاز برقم مؤقت ${result.invoiceNumber} ` +
+          'وستُرحَّل إلى Firebase برقم نهائي وخصم مخزون عند عودة النت.'
+        : `تم حفظ الفاتورة ${result.invoiceNumber} في قاعدة البيانات بمبلغ ${numberFormat.format(result.total)} د.ع` +
         (result.remainingAmount > 0
           ? `، والمتبقي على العميل ${numberFormat.format(result.remainingAmount)} د.ع.`
           : '، مدفوعة بالكامل.'),
@@ -751,6 +774,44 @@ export function SalesScreen() {
                 })}
             </View>
 
+            {pending.length > 0 && (
+              <View style={styles.card}>
+                <Text style={styles.cardTitle}>فواتير أوفلاين معلقة / تعارض مخزون</Text>
+                <Text style={styles.detail}>
+                  تُرحَّل بالترتيب عند عودة النت. الفاتورة التي لا يكفيها المخزون
+                  تبقى هنا للمدير: لا خصم سالب ولا حذف صامت.
+                </Text>
+                {pending.map((entry) => (
+                  <View key={entry.id} style={styles.pendingRow}>
+                    <Text style={entry.status === 'conflict' ? styles.pendingConflict : styles.pendingTitle}>
+                      {entry.tempNumber} — {entry.customerName} — {numberFormat.format(entry.total)} د.ع
+                      {entry.status === 'conflict' ? ' (تعارض)' : ' (بانتظار النت)'}
+                    </Text>
+                    <Text style={styles.detail}>
+                      العامل: {entry.createdByName || 'غير معروف'}
+                      {entry.conflictProduct
+                        ? ` · المنتج: ${entry.conflictProduct} · المطلوب ${entry.conflictRequested} · المتوفر ${entry.conflictAvailable}`
+                        : ''}
+                    </Text>
+                    {entry.conflictMessage && <Text style={styles.detail}>{entry.conflictMessage}</Text>}
+                    {(role === 'owner' || role === 'admin') && (
+                      <View style={styles.chips}>
+                        <Chip label="إلغاء الفاتورة المعلقة" active={false}
+                          onPress={() => void salesRepository().cancelPending(companyId, entry.id)
+                            .then(() => refresh())} />
+                        {entry.status === 'conflict' && (
+                          <Chip label="إعادة المحاولة بعد تعديل المخزون" active={false}
+                            onPress={() => void salesRepository().retryPending(companyId, entry.id)
+                              .then(() => salesRepository().processPending(companyId, user.uid))
+                              .then(() => refresh())} />
+                        )}
+                      </View>
+                    )}
+                  </View>
+                ))}
+              </View>
+            )}
+
             <View style={styles.card}>
               <Text style={styles.cardTitle}>آخر الفواتير</Text>
               {sales.length > 0 && (
@@ -834,6 +895,9 @@ const styles = StyleSheet.create({
   title: { color: '#14213D', fontSize: 23, fontWeight: '800', textAlign: 'right', writingDirection: 'rtl' },
   intro: { color: '#718096', textAlign: 'right', marginTop: 8, lineHeight: 21 },
   card: { backgroundColor: '#fff', borderRadius: 16, padding: 16, marginTop: 14 },
+  pendingRow: { borderTopColor: '#E8ECF3', borderTopWidth: 1, paddingTop: 12, marginTop: 12 },
+  pendingTitle: { color: '#A85B16', fontWeight: '900', textAlign: 'right', writingDirection: 'rtl' },
+  pendingConflict: { color: '#B3261E', fontWeight: '900', textAlign: 'right', writingDirection: 'rtl' },
   cardTitle: { color: '#14213D', fontSize: 19, fontWeight: '700', textAlign: 'right' },
   label: { color: '#263853', fontWeight: '700', textAlign: 'right', marginTop: 16, marginBottom: 8 },
   chips: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 8 },

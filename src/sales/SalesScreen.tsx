@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator, Alert, Linking, Modal, Platform, Pressable, SafeAreaView, ScrollView,
+  ActivityIndicator, Alert, Image, Linking, Modal, Platform, Pressable, SafeAreaView, ScrollView,
   StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
@@ -15,6 +15,7 @@ import {
 } from './repository';
 import type { MasterRecord } from '../masterData/repository';
 import type { ProductRecord } from '../products/repository';
+import { loadProductImage } from '../products/productImages';
 
 const numberFormat = new Intl.NumberFormat('en-US');
 
@@ -61,6 +62,24 @@ function ActionButton({
 
 
 type Branding = { name: string; logoUrl: string };
+
+function ProductThumb({ companyId, product }: { companyId: string; product: ProductRecord }) {
+  const [uri, setUri] = useState<string | null>(null);
+  useEffect(() => {
+    if (!product.imageId) return;
+    let active = true;
+    let loaded: { uri: string; dispose: () => void } | undefined;
+    loadProductImage(companyId, product.id, product.imageId)
+      .then((result) => {
+        if (active) { loaded = result; setUri(result.uri); } else result.dispose();
+      })
+      .catch(() => undefined);
+    return () => { active = false; loaded?.dispose(); };
+  }, [companyId, product.id, product.imageId]);
+  if (!uri) return null;
+  return <Image source={{ uri }} style={styles.productThumb}
+    accessibilityLabel={`صورة ${product.input.name}`} />;
+}
 
 function invoiceText(invoice: SavedInvoice, branding?: Branding): string {
   const lines = [
@@ -803,6 +822,7 @@ export function SalesScreen() {
                 ? <Text style={styles.detail}>لم تُضف منتجات بعد. ابحث أو افتح «كل المنتجات» واختر واحداً، ثم الثاني والثالث.</Text>
                 : invoiceLines.map((product) => (
                 <View key={product.id} style={styles.productRow}>
+                  <ProductThumb companyId={companyId} product={product} />
                   <View style={styles.productInfo}>
                     <Text style={styles.productName}>
                       {product.input.itemType === 'service' ? '🛎️' : '📦'} {product.input.name}
@@ -1205,6 +1225,7 @@ export function SalesScreen() {
                     accessibilityLabel={`إضافة ${product.input.name} للفاتورة`}
                     onPress={() => { addProductLine(product.id); setPicker(null); }}
                     style={styles.matchRow}>
+                    <ProductThumb companyId={companyId} product={product} />
                     <Text style={styles.productName}>
                       {product.input.itemType === 'service' ? '🛎️' : '📦'} {product.input.name}
                       {(parseAmount(quantities[product.id] ?? '') || 0) > 0
@@ -1284,6 +1305,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20, paddingTop: 24, paddingBottom: 24,
   },
   pickerSearch: { marginTop: 14, marginBottom: 6, flexGrow: 0 },
+  productThumb: {
+    width: 52, height: 52, borderRadius: 12,
+    backgroundColor: '#EEF2F8', alignSelf: 'flex-end', marginBottom: 6,
+  },
   stockWarning: {
     backgroundColor: '#FFF3E0', borderColor: '#EF9847', borderWidth: 1,
     borderRadius: 12, padding: 14, marginTop: 16,

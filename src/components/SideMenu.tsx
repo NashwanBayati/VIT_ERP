@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Animated,
+  Image,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -14,6 +15,7 @@ import { isCompanyAdmin, useCompanySession } from '../session/CompanySession';
 import type { PermissionKey } from '../company/permissions';
 import { salesRepository } from '../sales/repository';
 import { superAdminRepository } from '../superAdmin/repository';
+import { companyRepository } from '../company/repository';
 
 type MenuChild = { label: string; href: string; actionNew?: boolean };
 type MenuSection = {
@@ -164,6 +166,14 @@ export function AppShell({ children }: { children: ReactNode }) {
   const session = useCompanySession();
   const admin = isCompanyAdmin(session);
   const [superAdmin, setSuperAdmin] = useState(false);
+  const [branding, setBranding] = useState<{ name: string; logoUrl: string } | null>(null);
+  useEffect(() => {
+    let active = true;
+    companyRepository().branding(session.companyId)
+      .then((loaded) => { if (active) setBranding(loaded); })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, [session.companyId]);
   useEffect(() => {
     let active = true;
     superAdminRepository().isSuperAdmin(session.user.uid)
@@ -220,9 +230,12 @@ export function AppShell({ children }: { children: ReactNode }) {
   const menu = (
     <View style={styles.menu}>
       <View style={styles.brand}>
-        <View style={styles.brandMark}><Text style={styles.brandMarkText}>V</Text></View>
+        {branding?.logoUrl?.startsWith('https://')
+          ? <Image source={{ uri: branding.logoUrl }} style={styles.brandLogo}
+              accessibilityLabel="لوجو الشركة" />
+          : <View style={styles.brandMark}><Text style={styles.brandMarkText}>V</Text></View>}
         <View>
-          <Text style={styles.brandTitle}>VIT</Text>
+          <Text style={styles.brandTitle}>{branding?.name?.trim() || 'VIT'}</Text>
           <Text style={styles.brandSub}>نظام إدارة الأعمال ERP</Text>
         </View>
       </View>
@@ -384,6 +397,7 @@ const styles = StyleSheet.create({
     alignItems: 'center', justifyContent: 'center',
   },
   brandMarkText: { color: '#FFFFFF', fontSize: 20, fontWeight: '900' },
+  brandLogo: { width: 44, height: 44, borderRadius: 12, backgroundColor: '#EEF2F8' },
   brandTitle: { color: '#14213D', fontSize: 19, fontWeight: '900', textAlign: 'right' },
   brandSub: { color: '#718096', fontSize: 12, textAlign: 'right', marginTop: 1 },
   search: {

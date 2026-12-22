@@ -4,6 +4,8 @@ import {
   StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import { router } from 'expo-router';
+import * as ImagePicker from 'expo-image-picker';
+import { uploadCompanyLogo } from './logoImage';
 import { isCompanyAdmin, useCompanySession } from '../session/CompanySession';
 import { companyRepository, CompanyValidationError, type CompanyProfile } from './repository';
 
@@ -26,6 +28,27 @@ export function ProfileScreen() {
       .catch(() => { if (active) setState('error'); });
     return () => { active = false; };
   }, [admin, session.companyId]);
+
+  const pickLogo = async () => {
+    if (busy) return;
+    setMessage(null); setSuccess(null);
+    try {
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'], quality: 1,
+      });
+      if (result.canceled || !result.assets[0]) return;
+      setBusy(true);
+      const logoUrl = await uploadCompanyLogo(session.companyId, result.assets[0]);
+      const next = { ...profile, logoUrl };
+      setProfile(next);
+      await companyRepository().saveProfile(session.companyId, next);
+      setSuccess('تم رفع اللوجو وحفظه في Firebase، وسيظهر بالفاتورة والطباعة والواجهة.');
+    } catch (error) {
+      setMessage(error instanceof Error && /[\u0600-\u06FF]/.test(error.message)
+        ? error.message
+        : 'تعذر رفع اللوجو. تأكد أن قواعد Storage منشورة وصلاحيتك مدير.');
+    } finally { setBusy(false); }
+  };
 
   const save = async () => {
     if (busy) return;
@@ -98,7 +121,24 @@ export function ProfileScreen() {
             {field('رقم الهاتف', 'phone', '0770...', 'phone-pad')}
             {field('البريد الإلكتروني', 'email', 'shop@example.com', 'email-address')}
             {field('موقع الشركة / العنوان', 'address', 'المدينة، الحي، الشارع')}
-            {field('رابط اللوغو (https)', 'logoUrl', 'https://.../logo.png', 'url')}
+            <View style={styles.field}>
+              <Text style={styles.label}>لوجو الشركة</Text>
+              <Pressable accessibilityRole="button" disabled={busy}
+                onPress={() => void pickLogo()}
+                style={[styles.secondary, busy && styles.disabled]}>
+                <Text style={styles.secondaryText}>
+                  {busy ? 'جارٍ الرفع...' : '🖼️ اختيار اللوجو من الجهاز / الصور ورفعه'}
+                </Text>
+              </Pressable>
+              {profile.logoUrl.trim() !== '' && (
+                <Pressable accessibilityRole="button" disabled={busy}
+                  onPress={() => setProfile((current) => ({ ...current, logoUrl: '' }))}
+                  style={styles.secondary}>
+                  <Text style={styles.secondaryText}>إزالة اللوجو</Text>
+                </Pressable>
+              )}
+            </View>
+            {field('أو رابط اللوغو (https)', 'logoUrl', 'https://.../logo.png', 'url')}
             <Text style={styles.hint}>
               اسم الشركة واللوغو يظهران في ترويسة الفاتورة عند الطباعة والإرسال واتساب.
               الهاتف والإيميل والعنوان بيانات خاصة بالمدير.
@@ -135,6 +175,11 @@ const styles = StyleSheet.create({
   notice: { color: '#43516A', textAlign: 'right', writingDirection: 'rtl', lineHeight: 22 },
   error: { color: '#B3261E', textAlign: 'right', writingDirection: 'rtl', marginTop: 12, lineHeight: 21 },
   success: { color: '#12805C', fontWeight: '700', textAlign: 'right', marginTop: 12 },
+  secondary: {
+    backgroundColor: '#EEF4FF', borderRadius: 12, padding: 13,
+    alignItems: 'center', marginTop: 10,
+  },
+  secondaryText: { color: '#246BFD', fontWeight: '800' },
   primary: { backgroundColor: '#246BFD', borderRadius: 13, padding: 15, alignItems: 'center', marginTop: 18 },
   primaryText: { color: '#FFFFFF', fontWeight: '900', fontSize: 16 },
   disabled: { opacity: 0.55 },

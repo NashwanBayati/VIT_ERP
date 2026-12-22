@@ -17,6 +17,17 @@ service firebase.storage {
         && firestore.get(memberPath(companyId)).data.role in ['owner', 'admin'];
     }
 
+    match /companies/{companyId}/logo/{imageId} {
+      allow read: if isMember(companyId);
+      allow create: if isAdmin(companyId)
+        && resource == null
+        && imageId.matches('^[A-Za-z0-9]{20}$')
+        && request.resource.size > 0 && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|png|webp)');
+      allow update: if false;
+      allow delete: if isAdmin(companyId);
+    }
+
     match /companies/{companyId}/productImages/{productId}/{imageId} {
       allow read: if isMember(companyId);
       allow create: if isAdmin(companyId)

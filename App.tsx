@@ -71,10 +71,23 @@ export default function App({ children }: { children: ReactNode }) {
       if (invite) {
         pendingInvite.current = invite;
         setInviteFromLink(invite);
+        // Keep the invite for this browser session: signing in from the
+        // login tab or reloading must not lose it, otherwise the worker
+        // falls through to the owner flow and acceptance never runs.
+        try {
+          (globalThis as { sessionStorage?: Storage }).sessionStorage
+            ?.setItem('vitPendingInvite', url);
+        } catch { /* native / storage unavailable */ }
       }
     };
     const location = (globalThis as { location?: { href: string } }).location;
     capture(location?.href ?? null);
+    if (!pendingInvite.current) {
+      try {
+        capture((globalThis as { sessionStorage?: Storage }).sessionStorage
+          ?.getItem('vitPendingInvite') ?? null);
+      } catch { /* native / storage unavailable */ }
+    }
     Linking.getInitialURL().then(capture).catch(() => undefined);
     const subscription = Linking.addEventListener('url', (event) => capture(event.url));
     return () => subscription.remove();
@@ -101,6 +114,10 @@ export default function App({ children }: { children: ReactNode }) {
         const invite = pendingInvite.current;
         const member = await repo.acceptInvitation(invite, authUser!);
         pendingInvite.current = null;
+        try {
+          (globalThis as { sessionStorage?: Storage }).sessionStorage
+            ?.removeItem('vitPendingInvite');
+        } catch { /* native / storage unavailable */ }
         const trialEndsAt = await repo.companyTrialEndsAt(invite.companyId).catch(() => undefined);
         return {
           companyId: invite.companyId, trialEndsAt,
@@ -118,6 +135,10 @@ export default function App({ children }: { children: ReactNode }) {
           role: member.role, permissions: member.permissions, displayName: member.displayName,
         };
       }
+      // A worker account without an invitation/link must never fall
+      // through to owner trial-company creation (that path is denied by
+      // the rules for worker accounts and masks the real invite state).
+      if (authUser!.email?.endsWith('@workers.vit-erp.app')) return null;
       // 3) Shop owner: own trial company, exactly as before.
       if (!TRIAL_ONBOARDING_ENABLED) {
         const hasAccess = await hasDemoCompanyAccess();

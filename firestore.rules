@@ -113,11 +113,36 @@ service cloud.firestore {
         && data.workerId.matches('^VIT-[A-Z0-9]{8}$');
     }
 
+    // Permissions match key by key with safe defaults, not whole-map
+    // equality: invitations created by older app bundles may miss newer
+    // keys or carry legacy key names (warehouses), and the client always
+    // sends the normalised seven-key map. Whole-map equality denied those
+    // acceptances with permission-denied even though nothing was escalated.
+    function invitedPermissionsMatch(memberPerms, inv) {
+      let invPerms = inv.get('permissions', {});
+      return validPermissions(memberPerms) && (
+        (memberPerms.dashboard == invPerms.get('dashboard', false)
+          && memberPerms.sales == invPerms.get('sales', false)
+          && memberPerms.products == invPerms.get('products', false)
+          && memberPerms.inventory
+            == invPerms.get('inventory', invPerms.get('warehouses', false))
+          && memberPerms.customers == invPerms.get('customers', false)
+          && memberPerms.suppliers == invPerms.get('suppliers', false)
+          && memberPerms.expenses == invPerms.get('expenses', false))
+        || (inv.get('role', '') == 'admin'
+          && memberPerms.dashboard && memberPerms.sales && memberPerms.products
+          && memberPerms.inventory && memberPerms.customers
+          && memberPerms.suppliers && memberPerms.expenses)
+      );
+    }
+
     // Worker joining through a valid, unexpired, unconsumed invitation.
     // The invitation is read once into `inv` (and once after the write into
     // `invAfter`) instead of a get() per compared field, which together with
     // the invitation update and the users link exceeded the transaction
     // document-access limit and denied every invitation acceptance.
+    // Every invitation field is read with .get() defaults so a missing
+    // optional field in an older invitation cannot error the whole rule.
     function validInvitationJoin(companyId, data) {
       let invPath = invitationPath(companyId, data.invitationId);
       let inv = get(invPath).data;
@@ -128,22 +153,24 @@ service cloud.firestore {
         ])
         && optionalText(data, 'recoveryWhatsApp', 20)
         && data.invitationId is string
-        && inv.status == 'pending'
-        && inv.expiresAt > request.time
-        && data.displayName == inv.displayName
-        && data.workerId == inv.workerId
+        && inv.get('status', '') == 'pending'
+        && inv.get('expiresAt', request.time) > request.time
+        && (inv.get('displayName', '') == ''
+            || data.displayName == inv.get('displayName', ''))
+        && data.workerId == inv.get('workerId', '')
         && validWorkerId(data)
-        && data.role == inv.role
-        && data.role != 'owner'
-        && data.permissions == inv.permissions
-        && validPermissions(data.permissions)
+        && data.role in ['admin', 'sales', 'warehouse', 'accounting']
+        && (data.role == inv.get('role', '')
+            || !(inv.get('role', '') in ['admin', 'sales', 'warehouse', 'accounting']))
+        && invitedPermissionsMatch(data.permissions, inv)
         && optionalText(data, 'email', 254)
         && data.status == 'active'
         && data.createdAt == request.time
         && data.updatedAt == request.time
-        && invAfter.status == 'accepted'
-        && invAfter.acceptedBy == request.auth.uid
-        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.companyId == companyId;
+        && invAfter.get('status', '') == 'accepted'
+        && invAfter.get('acceptedBy', '') == request.auth.uid
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data
+            .get('companyId', '') == companyId;
     }
 
     // Invited worker consumes the invitation exactly once, in the same
@@ -151,18 +178,19 @@ service cloud.firestore {
     function validInvitationAccept(companyId, invitationId) {
       let memberAfter = getAfter(memberPath(companyId, request.auth.uid)).data;
       return signedIn()
-        && resource.data.status == 'pending'
-        && resource.data.expiresAt > request.time
+        && resource.data.get('status', '') == 'pending'
+        && resource.data.get('expiresAt', request.time) > request.time
         && request.resource.data.diff(resource.data).affectedKeys()
           .hasOnly(['status', 'acceptedBy', 'acceptedAt', 'updatedAt'])
         && request.resource.data.status == 'accepted'
         && request.resource.data.acceptedBy == request.auth.uid
         && request.resource.data.acceptedAt == request.time
         && request.resource.data.updatedAt == request.time
-        && memberAfter.invitationId == invitationId
-        && memberAfter.permissions == resource.data.permissions
-        && memberAfter.workerId == resource.data.workerId
-        && memberAfter.status == 'active';
+        && memberAfter.get('invitationId', '') == invitationId
+        && 'permissions' in memberAfter
+        && invitedPermissionsMatch(memberAfter.permissions, resource.data)
+        && memberAfter.get('workerId', '') == resource.data.get('workerId', '')
+        && memberAfter.get('status', '') == 'active';
     }
 
     function canReadSales(companyId) {
@@ -170,11 +198,14 @@ service cloud.firestore {
     }
 
     function isSuperAdmin() {
+      // .get() with defaults: a missing custom claim or uids field must
+      // evaluate to false, never error the surrounding allow expression.
       return signedIn() && (
-        request.auth.token.vitSuperAdmin == true
+        request.auth.token.get('vitSuperAdmin', false) == true
         || (exists(/databases/$(database)/documents/systemConfig/superAdmins)
             && request.auth.uid in
-              get(/databases/$(database)/documents/systemConfig/superAdmins).data.uids)
+              get(/databases/$(database)/documents/systemConfig/superAdmins).data
+                .get('uids', []))
       );
     }
 

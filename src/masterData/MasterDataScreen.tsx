@@ -16,6 +16,7 @@ export function MasterDataScreen({ kind }: { kind: MasterKind }) {
   const [canEdit, setCanEdit] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [search, setSearch] = useState('');
+  const [index, setIndex] = useState(0);
   const [moreBusy, setMoreBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [form, setForm] = useState<FormValues | null>(null);
@@ -117,13 +118,19 @@ export function MasterDataScreen({ kind }: { kind: MasterKind }) {
     }
   };
 
+  // Partial search: every typed word must appear somewhere in the record
+  // (name, phone, code, ID...), so «تشيبس» finds all chips and
+  // «تشيبس ليز» narrows to the matching one.
   const visibleRecords = records.filter((record) => {
-    const q = search.trim().toLowerCase();
-    if (!q) return true;
-    return Object.values(record.values).some(
-      (value) => typeof value === 'string' && value.toLowerCase().includes(q),
-    );
+    const tokens = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) return true;
+    const haystack = [record.id, ...Object.values(record.values)]
+      .filter((value) => typeof value === 'string')
+      .join(' ').toLowerCase();
+    return tokens.every((token) => haystack.includes(token));
   });
+  const safeIndex = Math.min(index, Math.max(0, visibleRecords.length - 1));
+  const currentRecord = visibleRecords[safeIndex];
 
   const header = (
     <>
@@ -201,8 +208,8 @@ export function MasterDataScreen({ kind }: { kind: MasterKind }) {
         <TextInput
           accessibilityLabel="بحث في السجلات"
           value={search}
-          onChangeText={setSearch}
-          placeholder={`🔎 ابحث في ${definition.title} بالاسم أو الهاتف أو الرمز`}
+          onChangeText={(text) => { setSearch(text); setIndex(0); }}
+          placeholder={`🔎 ابحث في ${definition.title} بالاسم أو الهاتف أو الرمز أو ID`}
           placeholderTextColor="#718096"
           style={styles.searchInput}
         />
@@ -219,13 +226,37 @@ export function MasterDataScreen({ kind }: { kind: MasterKind }) {
       <FlatList
         ref={listRef}
         contentContainerStyle={styles.content}
-        data={loadState === 'ready' ? visibleRecords : []}
+        data={loadState === 'ready' && currentRecord ? [currentRecord] : []}
         keyExtractor={(item) => item.id}
         keyboardShouldPersistTaps="handled"
         ListHeaderComponent={header}
         renderItem={({ item }) => (
           <View style={styles.card}>
-            <Text style={styles.cardTitle}>{item.values.name || 'اسم غير متاح'}</Text>
+            <View style={styles.navRow}>
+              <Pressable accessibilityRole="button" accessibilityLabel="السجل التالي"
+                disabled={safeIndex >= visibleRecords.length - 1 && !nextId}
+                onPress={() => {
+                  if (safeIndex < visibleRecords.length - 1) setIndex(safeIndex + 1);
+                  else void loadMore().then(() => setIndex(safeIndex + 1));
+                }}
+                style={[styles.nextButton,
+                  safeIndex >= visibleRecords.length - 1 && !nextId && styles.disabled]}>
+                <Text style={styles.nextButtonText}>التالي Next ›</Text>
+              </Pressable>
+              <Text style={styles.counter}>
+                {visibleRecords.length > 0 ? `${safeIndex + 1} من ${visibleRecords.length}` : '0'}
+              </Text>
+              <Pressable accessibilityRole="button" accessibilityLabel="السجل السابق"
+                disabled={safeIndex <= 0}
+                onPress={() => setIndex(Math.max(0, safeIndex - 1))}
+                style={[styles.prevButton, safeIndex <= 0 && styles.disabled]}>
+                <Text style={styles.secondaryText}>‹ السابق</Text>
+              </Pressable>
+            </View>
+            <Text style={styles.cardTitle}>{definition.icon} {item.values.name || 'اسم غير متاح'}</Text>
+            <Text style={styles.detail}>
+              ID: {item.id}{item.values.code ? ` · الكود: ${item.values.code}` : ''}
+            </Text>
             {item.incomplete && <Text style={styles.error}>بيانات هذا السجل غير مكتملة؛ يلزم التحقق منها قبل التعديل.</Text>}
             {!item.incomplete && <Text style={styles.muted}>{item.values.status === 'active' ? 'نشط' : 'غير نشط'}</Text>}
             {kind === 'customers' && <Text style={styles.detail}>آخر تعديل بواسطة: {item.editorName ?? 'غير مسجل'}</Text>}
@@ -278,6 +309,20 @@ const styles = StyleSheet.create({
   error: { color: '#AF3131', textAlign: 'right', writingDirection: 'rtl', lineHeight: 20, marginTop: 10 },
   loading: { marginTop: 24 },
 
+  navRow: {
+    flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between',
+    gap: 10, marginBottom: 14,
+  },
+  nextButton: {
+    backgroundColor: '#246BFD', borderRadius: 12,
+    paddingHorizontal: 20, paddingVertical: 13,
+  },
+  nextButtonText: { color: '#FFFFFF', fontWeight: '900', fontSize: 16 },
+  prevButton: {
+    backgroundColor: '#E8F0FF', borderRadius: 12,
+    paddingHorizontal: 16, paddingVertical: 13,
+  },
+  counter: { color: '#43516A', fontWeight: '800', fontSize: 15 },
   searchInput: {
     borderWidth: 1, borderColor: '#D8E0EB', borderRadius: 12, padding: 13,
     color: '#14213D', textAlign: 'right', fontSize: 16,

@@ -87,6 +87,8 @@ export type CreateSaleInput = {
   discount: number;
   paidAmount: number;
   dueDate?: Date;
+  // Owner/admin approved selling beyond available stock (negative stock).
+  allowStockOverride?: boolean;
 };
 
 export class SalesValidationError extends Error {}
@@ -175,7 +177,7 @@ export function createSalesRepository(db: Firestore) {
         const data = item.data();
         if (
           typeof data.warehouseId === 'string' && typeof data.productId === 'string' &&
-          isNonNegativeInteger(data.quantity)
+          typeof data.quantity === 'number' && Number.isSafeInteger(data.quantity)
         ) {
           stock.push({
             id: item.id,
@@ -353,6 +355,7 @@ export function createSalesRepository(db: Firestore) {
         itemsSnapshot: options?.itemsSnapshot ?? [],
         discount: input.discount,
         paidAmount: input.paidAmount,
+        ...(input.allowStockOverride ? { allowStockOverride: true } : {}),
         total: options?.total ?? 0,
         ...(input.dueDate ? { dueDateMs: input.dueDate.getTime() } : {}),
         createdBy: userId,
@@ -445,8 +448,13 @@ export function createSalesRepository(db: Firestore) {
           }
           const isService = data.itemType === 'service';
           const available = stock.exists() ? stock.data().quantity : 0;
-          if (!isNonNegativeInteger(available)) throw new Error('Invalid stock balance');
-          if (!isService && available < item.quantity) {
+          if (!(typeof available === 'number' && Number.isSafeInteger(available))) {
+            throw new Error('Invalid stock balance');
+          }
+          const memberRole = memberAccess(member.data()).role;
+          const overrideApproved = input.allowStockOverride === true
+            && (memberRole === 'owner' || memberRole === 'admin');
+          if (!isService && available < item.quantity && !overrideApproved) {
             throw new StockConflictError(
               `المخزون غير كافٍ لمنتج «${data.name}»: المتاح ${available} والمطلوب ${item.quantity}.`,
               String(data.name), item.quantity, available,
@@ -466,6 +474,7 @@ export function createSalesRepository(db: Firestore) {
             total,
             available,
             isService,
+            stockOverride: !isService && available < item.quantity,
           };
         });
 
@@ -514,6 +523,12 @@ export function createSalesRepository(db: Firestore) {
           paidAmount: paidPortion,
           remainingAmount,
           tipAmount,
+          ...(saleItems.some((item) => item.stockOverride)
+            ? {
+              stockOverrideApproved: true,
+              stockOverrideBy: String(member.data()?.displayName ?? userId),
+            }
+            : {}),
           ...(member.data()?.displayName ? { servedByName: String(member.data().displayName) } : {}),
           cashAmount: paidPortion,
           creditAmount: remainingAmount,
@@ -537,7 +552,9 @@ export function createSalesRepository(db: Firestore) {
             quantity: -item.quantity,
             referenceId: saleRef.id,
             referenceType: 'sale',
-            note: `فاتورة ${invoiceNumber}`,
+            note: item.stockOverride
+              ? `فاتورة ${invoiceNumber} — بموافقة المالك/المدير رغم نقص المخزون`
+              : `فاتورة ${invoiceNumber}`,
             createdBy: userId,
             createdAt: serverTimestamp(),
           });
@@ -620,6 +637,7 @@ export function createSalesRepository(db: Firestore) {
             items: Array.isArray(data.items) ? data.items : [],
             discount: isNonNegativeInteger(data.discount) ? data.discount : 0,
             paidAmount: isNonNegativeInteger(data.paidAmount) ? data.paidAmount : 0,
+            allowStockOverride: data.allowStockOverride === true,
           tipAmount: isNonNegativeInteger(data.tipAmount) ? data.tipAmount : 0,
           servedByName: typeof data.servedByName === 'string' ? data.servedByName : undefined,
             dueDate: typeof data.dueDateMs === 'number' ? new Date(data.dueDateMs) : undefined,

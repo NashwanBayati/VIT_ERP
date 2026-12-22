@@ -219,7 +219,8 @@ service cloud.firestore {
           'companyId', 'invoiceNumber', 'customerId', 'customerName', 'customerPhone', 'warehouseId',
           'warehouseName', 'status', 'items', 'subtotal', 'discount', 'total',
           'paidAmount', 'remainingAmount', 'cashAmount', 'creditAmount', 'createdBy',
-          'soldAt', 'createdAt', 'updatedAt', 'dueDate', 'tipAmount', 'servedByName'
+          'soldAt', 'createdAt', 'updatedAt', 'dueDate', 'tipAmount', 'servedByName',
+          'stockOverrideApproved', 'stockOverrideBy'
         ])
         && data.keys().hasAll([
           'companyId', 'invoiceNumber', 'customerName', 'warehouseId', 'warehouseName',
@@ -255,6 +256,11 @@ service cloud.firestore {
         && (!('dueDate' in data) || (data.dueDate is timestamp && data.remainingAmount > 0))
         && (!('tipAmount' in data) || amount(data, 'tipAmount'))
         && optionalText(data, 'servedByName', 120)
+        && (!('stockOverrideApproved' in data) || (
+          data.stockOverrideApproved == true
+          && optionalText(data, 'stockOverrideBy', 150)
+          && get(memberPath(companyId, request.auth.uid)).data.role in ['owner', 'admin']
+        ))
         && data.soldAt == request.time
         && data.createdAt == request.time
         && data.updatedAt == request.time
@@ -276,7 +282,11 @@ service cloud.firestore {
         && requiredText(data, 'warehouseId', 150)
         && requiredText(data, 'productId', 150)
         && stockId == data.warehouseId + '_' + data.productId
-        && amount(data, 'quantity')
+        && data.quantity is int
+        && data.quantity <= 9007199254740991
+        // Negative stock only when the owner/admin approved the sale.
+        && (data.quantity >= 0
+          || get(memberPath(companyId, request.auth.uid)).data.role in ['owner', 'admin'])
         && data.updatedAt == request.time;
     }
 
@@ -544,12 +554,12 @@ service cloud.firestore {
       // Offline queue: invoices created without internet wait here with a
       // temporary number, then post in order when connectivity returns.
       match /pendingSales/{pendingId} {
-        allow read: if canSell(companyId) || isAdmin(companyId);
+        allow read: if canSell(companyId) || isCompanyAdmin(companyId);
         allow create: if canSell(companyId)
           && request.resource.data.keys().hasOnly([
             'status', 'tempNumber', 'warehouseId', 'warehouseName', 'customerId',
             'customerName', 'items', 'itemsSnapshot', 'discount', 'paidAmount',
-            'total', 'dueDateMs', 'createdBy', 'createdByName', 'clientCreatedAt',
+            'total', 'dueDateMs', 'allowStockOverride', 'createdBy', 'createdByName', 'clientCreatedAt',
             'createdAt', 'updatedAt'])
           && request.resource.data.status == 'pending'
           && request.resource.data.tempNumber is string
@@ -563,7 +573,7 @@ service cloud.firestore {
           && request.resource.data.paidAmount >= 0
           && request.resource.data.createdBy == request.auth.uid
           && request.resource.data.clientCreatedAt is int;
-        allow update: if (canSell(companyId) || isAdmin(companyId))
+        allow update: if (canSell(companyId) || isCompanyAdmin(companyId))
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'status', 'invoiceNumber', 'conflictMessage', 'conflictProduct',
             'conflictRequested', 'conflictAvailable', 'updatedAt'])
@@ -572,7 +582,7 @@ service cloud.firestore {
       }
 
       match /pendingPayments/{pendingId} {
-        allow read: if canSell(companyId) || isAdmin(companyId);
+        allow read: if canSell(companyId) || isCompanyAdmin(companyId);
         allow create: if canSell(companyId)
           && request.resource.data.keys().hasOnly([
             'status', 'saleId', 'amount', 'createdBy', 'clientCreatedAt',
@@ -583,7 +593,7 @@ service cloud.firestore {
           && request.resource.data.amount > 0
           && request.resource.data.createdBy == request.auth.uid
           && request.resource.data.clientCreatedAt is int;
-        allow update: if (canSell(companyId) || isAdmin(companyId))
+        allow update: if (canSell(companyId) || isCompanyAdmin(companyId))
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'status', 'conflictMessage', 'updatedAt'])
           && request.resource.data.status in ['pending', 'posted', 'conflict', 'cancelled'];

@@ -63,6 +63,10 @@ export function ProductScreen() {
   const [selectedImage, setSelectedImage] = useState<ImagePicker.ImagePickerAsset | null>(null);
   const [removeImage, setRemoveImage] = useState(false);
   const [categoryName, setCategoryName] = useState('');
+  const [search, setSearch] = useState('');
+  const [index, setIndex] = useState(0);
+  const [warehouses, setWarehouses] = useState<{ id: string; name: string }[]>([]);
+  const [stock, setStock] = useState<{ warehouseId: string; productId: string; quantity: number }[]>([]);
   const generation = useRef(0);
   const mounted = useRef(false);
   const listRef = useRef<FlatList<ProductRecord>>(null);
@@ -75,9 +79,11 @@ export function ProductScreen() {
       productRepository().list(companyId),
       productRepository().categories(companyId),
       masterDataRepository().canEdit(companyId, user.uid),
-    ]).then(([page, list, allowed]) => {
+      productRepository().stockAndWarehouses(companyId).catch(() => ({ warehouses: [], stock: [] })),
+    ]).then(([page, list, allowed, stockData]) => {
       if (!active) return;
-      setRecords(page.records); setNextId(page.nextId); setCategories(list); setCanEdit(allowed); setState('ready');
+      setRecords(page.records); setNextId(page.nextId); setCategories(list); setCanEdit(allowed);
+      setWarehouses(stockData.warehouses); setStock(stockData.stock); setState('ready');
     }).catch(() => { if (active) setState('error'); });
     return () => { active = false; mounted.current = false; generation.current += 1; };
   }, [companyId, user.uid, attempt]);
@@ -169,6 +175,29 @@ export function ProductScreen() {
     setSelectedImage(null); setRemoveImage(false); setMessage(null);
     listRef.current?.scrollToOffset({ offset: 0, animated: true });
   };
+  const stockSummaryFor = (productId: string) => warehouses
+    .map((warehouse) => ({
+      name: warehouse.name,
+      quantity: stock.find(
+        (item) => item.warehouseId === warehouse.id && item.productId === productId,
+      )?.quantity ?? 0,
+    }))
+    .sort((a, b) => b.quantity - a.quantity);
+  // Partial search: every typed word must match name/SKU/barcode/ID or a
+  // warehouse where the product is stocked («تشيبس», «تشيبس ليز», «بغداد»).
+  const visibleRecords = records.filter((record) => {
+    const tokens = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) return true;
+    const haystack = [
+      record.id, record.sku, record.input.name, record.input.barcode,
+      record.input.unit, record.input.description,
+      categories.find((c) => c.id === record.input.categoryId)?.name ?? '',
+      ...stockSummaryFor(record.id).filter((e) => e.quantity !== 0).map((e) => e.name),
+    ].join(' ').toLowerCase();
+    return tokens.every((token) => haystack.includes(token));
+  });
+  const safeIndex = Math.min(index, Math.max(0, visibleRecords.length - 1));
+  const currentRecord = visibleRecords[safeIndex];
   const header = (
     <>
       <View style={styles.top}>
@@ -224,18 +253,58 @@ export function ProductScreen() {
       {message && <Text accessibilityRole="alert" style={styles.error}>{message}</Text>}
       {state === 'loading' && <ActivityIndicator style={styles.loading} color="#246BFD" />}
       {state === 'error' && <View style={styles.card}><Text style={styles.error}>تعذر تحميل المنتجات أو التصنيفات. تحقق من الاتصال والصلاحيات.</Text><Button label="إعادة المحاولة" onPress={refresh} secondary /></View>}
+      {state === 'ready' && records.length > 0 && (
+        <TextInput accessibilityLabel="بحث عن منتج" value={search}
+          onChangeText={(text) => { setSearch(text); setIndex(0); }}
+          placeholder="🔎 ابحث بالاسم أو SKU أو الباركود أو ID أو المخزن"
+          placeholderTextColor="#718096" style={styles.searchInput} />
+      )}
+      {state === 'ready' && records.length > 0 && visibleRecords.length === 0 && (
+        <Text style={styles.notice}>لا توجد نتائج مطابقة للبحث.</Text>
+      )}
       {state === 'ready' && records.length === 0 && <Text style={styles.notice}>لا توجد منتجات بعد.</Text>}
     </>
   );
   return (
     <SafeAreaView style={styles.safe}>
-      <FlatList ref={listRef} contentContainerStyle={styles.content} data={state === 'ready' ? records : []}
+      <FlatList ref={listRef} contentContainerStyle={styles.content}
+        data={state === 'ready' && currentRecord ? [currentRecord] : []}
         keyExtractor={(item) => item.id} keyboardShouldPersistTaps="handled" ListHeaderComponent={header}
         renderItem={({ item }) => (
           <View style={styles.card}>
-            <Text style={styles.cardTitle}>{item.input.name}</Text>
+            <View style={styles.navRow}>
+              <Pressable accessibilityRole="button" accessibilityLabel="المنتج التالي"
+                disabled={safeIndex >= visibleRecords.length - 1 && !nextId}
+                onPress={() => {
+                  if (safeIndex < visibleRecords.length - 1) setIndex(safeIndex + 1);
+                  else void loadMore().then(() => setIndex(safeIndex + 1));
+                }}
+                style={[styles.nextButton,
+                  safeIndex >= visibleRecords.length - 1 && !nextId && styles.disabled]}>
+                <Text style={styles.nextButtonText}>التالي Next ›</Text>
+              </Pressable>
+              <Text style={styles.counter}>
+                {visibleRecords.length > 0 ? `${safeIndex + 1} من ${visibleRecords.length}` : '0'}
+              </Text>
+              <Pressable accessibilityRole="button" accessibilityLabel="المنتج السابق"
+                disabled={safeIndex <= 0}
+                onPress={() => setIndex(Math.max(0, safeIndex - 1))}
+                style={[styles.prevButton, safeIndex <= 0 && styles.disabled]}>
+                <Text style={styles.secondaryText}>‹ السابق</Text>
+              </Pressable>
+            </View>
+            <Text style={styles.cardTitle}>
+              {item.input.itemType === 'service' ? '🛎️' : '📦'} {item.input.name}
+            </Text>
+            <Text style={styles.detail}>SKU: {item.sku} · ID: {item.id}</Text>
             <Text style={styles.detail}>النوع: {item.input.itemType === 'service' ? 'خدمة بدون مخزون' : 'منتج يخصم مخزون'}</Text>
-            <Text style={styles.detail}>رقم الصنف: {item.sku}</Text>
+            {item.input.itemType !== 'service' && (
+              <Text style={styles.detail}>
+                🏬 المخزون: {stockSummaryFor(item.id)
+                  .map((entry) => `${entry.name}: ${entry.quantity}`).join(' · ') || 'لا مخزون'}
+                {' '}{item.input.unit}
+              </Text>
+            )}
             <Text style={styles.detail}>الوحدة: {item.input.unit}</Text>
             <Text style={styles.detail}>التصنيف: {categories.find((category) => category.id === item.input.categoryId)?.name ?? (item.input.categoryId ? 'غير متاح' : 'بدون تصنيف')}</Text>
             <Text style={styles.detail}>الحالة: {item.input.status === 'active' ? 'نشط' : 'غير نشط'}</Text>
@@ -273,4 +342,23 @@ const styles = StyleSheet.create({
   error: { color: '#B3261E', textAlign: 'right', marginTop: 10 },
   loading: { margin: 20 },
   image: { width: 120, height: 120, borderRadius: 10, alignSelf: 'flex-end', marginTop: 10 },
+  searchInput: {
+    borderWidth: 1, borderColor: '#D8E0EB', borderRadius: 12, padding: 13,
+    color: '#14213D', textAlign: 'right', fontSize: 16,
+    backgroundColor: '#FFFFFF', marginTop: 14,
+  },
+  navRow: {
+    flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between',
+    gap: 10, marginBottom: 14,
+  },
+  nextButton: {
+    backgroundColor: '#246BFD', borderRadius: 12,
+    paddingHorizontal: 20, paddingVertical: 13,
+  },
+  nextButtonText: { color: '#FFFFFF', fontWeight: '900', fontSize: 16 },
+  prevButton: {
+    backgroundColor: '#EEF4FF', borderRadius: 12,
+    paddingHorizontal: 16, paddingVertical: 13,
+  },
+  counter: { color: '#43516A', fontWeight: '800', fontSize: 15 },
 });

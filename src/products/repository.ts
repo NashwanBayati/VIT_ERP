@@ -27,6 +27,30 @@ function amount(value: unknown): string {
 
 export function createProductRepository(db: Firestore) {
   return {
+    async stockAndWarehouses(companyId: string) {
+      const [stockSnapshot, warehouseSnapshot] = await Promise.all([
+        getDocsFromServer(query(
+          collection(db, 'companies', companyId, 'warehouseStock'), limit(500),
+        )),
+        getDocsFromServer(query(
+          collection(db, 'companies', companyId, 'warehouses'), limit(50),
+        )),
+      ]);
+      const warehouses = warehouseSnapshot.docs
+        .filter((item) => item.data().status === 'active')
+        .map((item) => ({
+          id: item.id,
+          name: typeof item.data().name === 'string' ? item.data().name : '',
+        }));
+      const stock = stockSnapshot.docs.flatMap((item) => {
+        const data = item.data();
+        return typeof data.warehouseId === 'string' && typeof data.productId === 'string'
+          && typeof data.quantity === 'number' && Number.isSafeInteger(data.quantity)
+          ? [{ warehouseId: data.warehouseId, productId: data.productId, quantity: data.quantity }]
+          : [];
+      });
+      return { warehouses, stock };
+    },
     async categories(companyId: string): Promise<CategoryRecord[]> {
       const result = await getDocsFromServer(query(
         collection(db, 'companies', companyId, 'categories'), orderBy(documentId()), limit(500),

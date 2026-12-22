@@ -262,6 +262,7 @@ export function SalesScreen() {
   const [pickerSearch, setPickerSearch] = useState('');
   const [lineWarehouseOverride, setLineWarehouseOverride] = useState<Record<string, string>>({});
   const [changingLineWarehouse, setChangingLineWarehouse] = useState('');
+  const [stockOverrideApproved, setStockOverrideApproved] = useState(false);
   const [nextInvoiceNumber, setNextInvoiceNumber] = useState<string | null>(null);
   const [paymentAmounts, setPaymentAmounts] = useState<Record<string, string>>({});
   const [stockQuantity, setStockQuantity] = useState('');
@@ -376,6 +377,23 @@ export function SalesScreen() {
   const invoiceLines = products.filter(
     (product) => (parseAmount(quantities[product.id] ?? '') || 0) > 0,
   );
+  const shortages = invoiceLines
+    .filter((product) => product.input.itemType !== 'service')
+    .map((product) => {
+      const warehouseIdForLine = chosenWarehouseFor(product);
+      const available = stock.find(
+        (item) => item.warehouseId === warehouseIdForLine && item.productId === product.id,
+      )?.quantity ?? 0;
+      return {
+        product,
+        requested: parseAmount(quantities[product.id] ?? '') || 0,
+        available,
+        warehouseName: warehouses.find((w) => w.id === warehouseIdForLine)?.values.name ?? '',
+      };
+    })
+    .filter((entry) => entry.requested > entry.available);
+  const isOwnerOrAdmin = role === 'owner' || role === 'admin';
+  const saveBlockedByStock = shortages.length > 0 && !(isOwnerOrAdmin && stockOverrideApproved);
   const addProductLine = (productId: string) => {
     setQuantities((current) => ({
       ...current,
@@ -473,6 +491,7 @@ export function SalesScreen() {
         items: lineItems,
         discount: parseAmount(discount),
         paidAmount: parseAmount(paid),
+        allowStockOverride: isOwnerOrAdmin && stockOverrideApproved,
         dueDate: dueDays > 0 ? new Date(Date.now() + dueDays * 24 * 60 * 60 * 1000) : undefined,
       }, {
         createdByName: displayName,
@@ -494,6 +513,8 @@ export function SalesScreen() {
       setDiscount('');
       setPaid('');
       setDueDays(0);
+      setStockOverrideApproved(false);
+      setLineWarehouseOverride({});
       setLastInvoice(result);
       setSuccess(result.queuedOffline
         ? `بدون إنترنت: حُفظت الفاتورة بالجهاز برقم مؤقت ${result.invoiceNumber} ` +
@@ -910,6 +931,44 @@ export function SalesScreen() {
                 </>
               )}
 
+              {shortages.length > 0 && (
+                <View style={styles.stockWarning}>
+                  <Text style={styles.stockWarningTitle}>⚠️ تحذير: المخزون غير كافٍ</Text>
+                  {shortages.map((entry) => (
+                    <Text key={entry.product.id} style={styles.stockWarningText}>
+                      «{entry.product.input.name}» — المطلوب {numberFormat.format(entry.requested)}،
+                      المتوفر {numberFormat.format(entry.available)} {entry.product.input.unit}
+                      {entry.available <= 0 ? ' (غير موجود بالمخزون حالياً)' : ''}
+                      {' '}في مخزن {entry.warehouseName}.
+                    </Text>
+                  ))}
+                  {isOwnerOrAdmin ? (
+                    <>
+                      <Text style={styles.stockWarningText}>
+                        بصفتك صاحب المحل/المدير تقدر توافق وتكمل البيعة وسيصبح المخزون سالباً
+                        ويُسجَّل ذلك بالفاتورة، أو تعدّل الكمية/المخزن.
+                      </Text>
+                      <View style={styles.scanRow}>
+                        <Chip
+                          label={stockOverrideApproved
+                            ? '✓ موافق: إكمال البيعة رغم نقص المخزون'
+                            : 'إكمال البيعة رغم نقص المخزون'}
+                          active={stockOverrideApproved}
+                          onPress={() => setStockOverrideApproved((v) => !v)}
+                        />
+                        <Chip label="إلغاء الموافقة والتعديل" active={false}
+                          onPress={() => setStockOverrideApproved(false)} />
+                      </View>
+                    </>
+                  ) : (
+                    <Text style={styles.stockWarningText}>
+                      إكمال البيعة رغم نقص المخزون يحتاج موافقة صاحب المحل أو المدير.
+                      عدّل الكمية أو اختر مخزناً آخر.
+                    </Text>
+                  )}
+                </View>
+              )}
+
               <View style={styles.totals}>
                 <Text style={styles.totalLine}>المجموع قبل الخصم: {numberFormat.format(totals.subtotal)} د.ع</Text>
                 <Text style={styles.totalStrong}>إجمالي الفاتورة: {numberFormat.format(totals.total)} د.ع</Text>
@@ -921,7 +980,7 @@ export function SalesScreen() {
 
               <ActionButton
                 label={busy === 'sale' ? 'جارٍ حفظ الفاتورة وخصم المخزون...' : 'حفظ الفاتورة وخصم المخزون'}
-                disabled={busy !== null || !canSell(role, permissions) || !warehouseId || totals.itemCount === 0}
+                disabled={busy !== null || !canSell(role, permissions) || !warehouseId || totals.itemCount === 0 || saveBlockedByStock}
                 onPress={() => void saveSale()}
               />
             </View>
@@ -1093,8 +1152,9 @@ export function SalesScreen() {
               {numberFormat.format(totals.itemCount)} صنف · متبقي {numberFormat.format(totals.remaining)} د.ع
             </Text>
           </View>
-          <Pressable accessibilityRole="button" disabled={busy !== null || !canSell(role, permissions)}
-            onPress={() => void saveSale()} style={styles.stickySave}>
+          <Pressable accessibilityRole="button"
+            disabled={busy !== null || !canSell(role, permissions) || saveBlockedByStock}
+            onPress={() => void saveSale()} style={[styles.stickySave, saveBlockedByStock && styles.disabled]}>
             <Text style={styles.stickySaveText}>{busy === 'sale' ? 'جارٍ الحفظ...' : 'حفظ الفاتورة'}</Text>
           </Pressable>
         </View>
@@ -1224,6 +1284,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20, paddingTop: 24, paddingBottom: 24,
   },
   pickerSearch: { marginTop: 14, marginBottom: 6, flexGrow: 0 },
+  stockWarning: {
+    backgroundColor: '#FFF3E0', borderColor: '#EF9847', borderWidth: 1,
+    borderRadius: 12, padding: 14, marginTop: 16,
+  },
+  stockWarningTitle: { color: '#A85B16', fontSize: 16, fontWeight: '900', textAlign: 'right' },
+  stockWarningText: { color: '#7A4A12', textAlign: 'right', marginTop: 6, lineHeight: 21 },
   label: { color: '#263853', fontWeight: '700', textAlign: 'right', marginTop: 16, marginBottom: 8 },
   chips: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 8 },
   chip: {

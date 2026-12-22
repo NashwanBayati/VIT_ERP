@@ -16,6 +16,7 @@ import type { PermissionKey } from '../company/permissions';
 import { salesRepository } from '../sales/repository';
 import { superAdminRepository } from '../superAdmin/repository';
 import { companyRepository } from '../company/repository';
+import { signOut } from '../auth';
 
 type MenuChild = { label: string; href: string; actionNew?: boolean };
 type MenuSection = {
@@ -198,6 +199,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   const wide = width >= 900;
   const pathname = usePathname() ?? '/';
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [expanded, setExpanded] = useState<string>(() => sectionForPath(pathname));
   const slide = useRef(new Animated.Value(320)).current;
@@ -213,6 +216,24 @@ export function AppShell({ children }: { children: ReactNode }) {
       useNativeDriver: true,
     }).start();
   }, [drawerOpen, slide]);
+
+  const handleSignOut = async () => {
+    if (signingOut) return;
+    setSigningOut(true);
+    setSignOutError(null);
+    setDrawerOpen(false);
+    try {
+      // Return to the home route first so the login screen (shown by App
+      // once auth clears) is not left on e.g. /workers, then end the
+      // Firebase session. This gives a clean session for invite links.
+      router.replace('/' as never);
+      await signOut();
+    } catch (error) {
+      console.error('Sign out failed:', error);
+      setSignOutError('تعذر تسجيل الخروج. حاول مرة أخرى.');
+      setSigningOut(false);
+    }
+  };
 
   const go = (child: MenuChild) => {
     setDrawerOpen(false);
@@ -295,6 +316,24 @@ export function AppShell({ children }: { children: ReactNode }) {
         })}
         {visible.length === 0 && <Text style={styles.empty}>لا توجد نتائج في القائمة.</Text>}
       </ScrollView>
+      <View style={styles.footer}>
+        <Text style={styles.footerUser} numberOfLines={1}>
+          {session.displayName?.trim() || session.user.email || ''}
+        </Text>
+        {signOutError && <Text style={styles.signOutError}>{signOutError}</Text>}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="تسجيل الخروج"
+          accessibilityState={{ disabled: signingOut }}
+          disabled={signingOut}
+          onPress={handleSignOut}
+          style={[styles.signOutButton, signingOut && styles.signOutButtonDisabled]}
+        >
+          <Text style={styles.signOutText}>
+            {signingOut ? 'جارٍ تسجيل الخروج…' : '🚪 تسجيل الخروج'}
+          </Text>
+        </Pressable>
+      </View>
     </View>
   );
 
@@ -444,4 +483,22 @@ const styles = StyleSheet.create({
   },
   childDot: { color: '#B6C2D6', fontSize: 12 },
   empty: { color: '#718096', textAlign: 'right', marginTop: 14 },
+  footer: {
+    borderTopColor: '#E8ECF3', borderTopWidth: 1,
+    paddingTop: 12, paddingBottom: 16,
+  },
+  footerUser: {
+    color: '#718096', fontSize: 12, textAlign: 'right',
+    writingDirection: 'rtl', marginBottom: 8,
+  },
+  signOutError: {
+    color: '#C0394B', fontSize: 13, textAlign: 'right',
+    writingDirection: 'rtl', marginBottom: 8,
+  },
+  signOutButton: {
+    backgroundColor: '#FDECEC', borderColor: '#F5C6C6', borderWidth: 1,
+    borderRadius: 12, paddingVertical: 13, alignItems: 'center',
+  },
+  signOutButtonDisabled: { opacity: 0.6 },
+  signOutText: { color: '#B3261E', fontSize: 16, fontWeight: '900' },
 });

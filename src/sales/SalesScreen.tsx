@@ -16,14 +16,8 @@ import {
 import type { MasterRecord } from '../masterData/repository';
 import type { ProductRecord } from '../products/repository';
 import { loadProductImage } from '../products/productImages';
+import { matchesSearch } from '../searchText';
 
-function matchesSearch(haystack: string, query: string): boolean {
-  const lower = haystack.toLowerCase();
-  const words = lower.split(/\s+/).filter(Boolean);
-  return query.trim().toLowerCase().split(/\s+/).filter(Boolean)
-    .every((token) => words.some((word) => word.startsWith(token))
-      || (/[^\d]/.test(token) && lower.includes(token)));
-}
 const numberFormat = new Intl.NumberFormat('en-US');
 
 function parseAmount(text: string): number {

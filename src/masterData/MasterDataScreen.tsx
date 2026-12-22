@@ -4,6 +4,7 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useCompanySession } from '../session/CompanySession';
 import { definitions, emptyForm, MasterValidationError, type FormValues, type MasterKind } from './definitions';
 import { MASTER_DATA_WRITES_ENABLED, masterDataRepository, type MasterRecord } from './repository';
+import { matchesSearch } from '../searchText';
 
 type LoadState = 'loading' | 'ready' | 'error';
 
@@ -134,22 +135,11 @@ export function MasterDataScreen({ kind }: { kind: MasterKind }) {
     }
   };
 
-  // Partial search: every typed word must appear somewhere in the record
-  // (name, phone, code, ID...), so «تشيبس» finds all chips and
-  // «تشيبس ليز» narrows to the matching one.
-  const visibleRecords = records.filter((record) => {
-    const tokens = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    if (tokens.length === 0) return true;
-    const haystack = [record.id, ...Object.values(record.values)]
-      .filter((value) => typeof value === 'string')
-      .join(' ').toLowerCase();
-    const words = haystack.split(/\s+/).filter(Boolean);
-    // Letter tokens also match inside a word, so «اختبار كامل» finds a name
-    // stored without spaces («اختباركامل ناشوان»); numeric tokens stay
-    // word-prefix so «عميل 1» does not match every phone containing 1.
-    return tokens.every((token) => words.some((word) => word.startsWith(token))
-      || (/[^\d]/.test(token) && haystack.includes(token)));
-  });
+  // Partial Arabic-aware search (see ../searchText): «تشيبس» finds all
+  // chips and «تشيبس ليز» narrows to the matching one.
+  const visibleRecords = records.filter((record) => matchesSearch(
+    [record.id, ...Object.values(record.values)]
+      .filter((value) => typeof value === 'string').join(' '), search));
   const safeIndex = Math.min(index, Math.max(0, visibleRecords.length - 1));
   const currentRecord = visibleRecords[safeIndex];
 

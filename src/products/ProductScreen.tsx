@@ -7,6 +7,7 @@ import { masterDataRepository } from '../masterData/repository';
 import { emptyProduct, ProductValidationError, validateProduct, type ProductInput } from './productModel';
 import { deleteProductImage, loadProductImage, uploadProductImage } from './productImages';
 import { productRepository, type CategoryRecord, type ProductRecord } from './repository';
+import { matchesSearch } from '../searchText';
 
 // Keep in sync with the deployed Firestore and Storage rules.
 const PRODUCT_WRITES_ENABLED = true;
@@ -190,21 +191,12 @@ export function ProductScreen() {
     .sort((a, b) => b.quantity - a.quantity);
   // Partial search: every typed word must match name/SKU/barcode/ID or a
   // warehouse where the product is stocked («تشيبس», «تشيبس ليز», «بغداد»).
-  const visibleRecords = records.filter((record) => {
-    const tokens = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    if (tokens.length === 0) return true;
-    const haystack = [
-      record.id, record.sku, record.input.name, record.input.barcode,
-      record.input.unit, record.input.description,
-      categories.find((c) => c.id === record.input.categoryId)?.name ?? '',
-      ...stockSummaryFor(record.id).filter((e) => e.quantity !== 0).map((e) => e.name),
-    ].join(' ').toLowerCase();
-    const words = haystack.split(/\s+/).filter(Boolean);
-    // Letter tokens also match inside a word (names stored without spaces);
-    // numeric tokens stay word-prefix so SKU/ID search stays precise.
-    return tokens.every((token) => words.some((word) => word.startsWith(token))
-      || (/[^\d]/.test(token) && haystack.includes(token)));
-  });
+  const visibleRecords = records.filter((record) => matchesSearch([
+    record.id, record.sku, record.input.name, record.input.barcode,
+    record.input.unit, record.input.description,
+    categories.find((c) => c.id === record.input.categoryId)?.name ?? '',
+    ...stockSummaryFor(record.id).filter((e) => e.quantity !== 0).map((e) => e.name),
+  ].join(' '), search));
   const safeIndex = Math.min(index, Math.max(0, visibleRecords.length - 1));
   const currentRecord = visibleRecords[safeIndex];
   const header = (

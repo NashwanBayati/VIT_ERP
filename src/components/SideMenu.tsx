@@ -1,0 +1,319 @@
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  Animated,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  useWindowDimensions,
+} from 'react-native';
+import { router, usePathname } from 'expo-router';
+
+type MenuChild = { label: string; href: string; actionNew?: boolean };
+type MenuSection = {
+  id: string;
+  label: string;
+  icon: string;
+  href?: string;
+  children?: MenuChild[];
+};
+
+// Only modules that actually exist in VIT today.
+const SECTIONS: MenuSection[] = [
+  { id: 'home', label: 'الصفحة الرئيسية', icon: '⌂', href: '/' },
+  {
+    id: 'sales', label: 'المبيعات', icon: '▤',
+    children: [
+      { label: 'فاتورة بيع جديدة', href: '/sales' },
+      { label: 'الفواتير الأخيرة والدفعات', href: '/sales' },
+      { label: 'إدخال كمية مخزون', href: '/sales' },
+    ],
+  },
+  {
+    id: 'products', label: 'المنتجات', icon: '▦',
+    children: [
+      { label: 'كل المنتجات / البحث', href: '/master-data/products' },
+      { label: 'إضافة منتج', href: '/master-data/products' },
+    ],
+  },
+  {
+    id: 'inventory', label: 'المخزون والمستودعات', icon: '▥',
+    children: [
+      { label: 'كل المخازن', href: '/master-data/warehouses' },
+      { label: 'إنشاء مخزن جديد', href: '/master-data/warehouses', actionNew: true },
+      { label: 'إدخال كمية مخزون', href: '/sales' },
+    ],
+  },
+  {
+    id: 'customers', label: 'العملاء', icon: '◎',
+    children: [
+      { label: 'كل العملاء / البحث', href: '/master-data/customers' },
+      { label: 'إنشاء عميل جديد', href: '/master-data/customers', actionNew: true },
+    ],
+  },
+  {
+    id: 'suppliers', label: 'الموردون', icon: '◉',
+    children: [
+      { label: 'كل الموردين / البحث', href: '/master-data/suppliers' },
+      { label: 'إنشاء مورد جديد', href: '/master-data/suppliers', actionNew: true },
+    ],
+  },
+  {
+    id: 'expenses', label: 'المصروفات', icon: '◈',
+    children: [
+      { label: 'كل المصروفات', href: '/expenses' },
+      { label: 'إضافة مصروف', href: '/expenses' },
+    ],
+  },
+];
+
+function sectionForPath(pathname: string): string {
+  if (pathname === '/' || pathname === '') return 'home';
+  if (pathname.startsWith('/sales')) return 'sales';
+  if (pathname.startsWith('/expenses')) return 'expenses';
+  if (pathname.includes('/products')) return 'products';
+  if (pathname.includes('/warehouses')) return 'inventory';
+  if (pathname.includes('/customers')) return 'customers';
+  if (pathname.includes('/suppliers')) return 'suppliers';
+  return 'home';
+}
+
+export function AppShell({ children }: { children: ReactNode }) {
+  const { width } = useWindowDimensions();
+  const wide = width >= 900;
+  const pathname = usePathname() ?? '/';
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [expanded, setExpanded] = useState<string>(() => sectionForPath(pathname));
+  const slide = useRef(new Animated.Value(320)).current;
+
+  useEffect(() => {
+    setExpanded(sectionForPath(pathname));
+  }, [pathname]);
+
+  useEffect(() => {
+    Animated.timing(slide, {
+      toValue: drawerOpen ? 0 : 320,
+      duration: 220,
+      useNativeDriver: true,
+    }).start();
+  }, [drawerOpen, slide]);
+
+  const go = (child: MenuChild) => {
+    setDrawerOpen(false);
+    const href = child.actionNew
+      ? `${child.href}?action=new&t=${Date.now()}`
+      : child.href;
+    router.push(href as never);
+  };
+
+  const visible = useMemo(() => {
+    const q = query.trim();
+    if (!q) return SECTIONS;
+    return SECTIONS
+      .map((section) => {
+        if (section.label.includes(q)) return section;
+        const kids = (section.children ?? []).filter((c) => c.label.includes(q));
+        return kids.length ? { ...section, children: kids } : null;
+      })
+      .filter((s): s is MenuSection => s !== null);
+  }, [query]);
+
+  const menu = (
+    <View style={styles.menu}>
+      <View style={styles.brand}>
+        <View style={styles.brandMark}><Text style={styles.brandMarkText}>V</Text></View>
+        <View>
+          <Text style={styles.brandTitle}>VIT</Text>
+          <Text style={styles.brandSub}>نظام إدارة الأعمال ERP</Text>
+        </View>
+      </View>
+      <TextInput
+        accessibilityLabel="بحث في القائمة"
+        value={query}
+        onChangeText={setQuery}
+        placeholder="ابحث في القائمة..."
+        placeholderTextColor="#8A94A6"
+        style={styles.search}
+      />
+      <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
+        {visible.map((section) => {
+          const active = sectionForPath(pathname) === section.id;
+          const open = query.trim() !== '' || expanded === section.id;
+          return (
+            <View key={section.id}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ selected: active, expanded: section.children ? open : undefined }}
+                onPress={() => {
+                  if (section.href) {
+                    setDrawerOpen(false);
+                    router.push(section.href as never);
+                  } else {
+                    setExpanded(open && query.trim() === '' ? '' : section.id);
+                  }
+                }}
+                style={[styles.item, active && styles.itemActive]}
+              >
+                <Text style={[styles.chevron, active && styles.textActive]}>
+                  {section.children ? (open ? '⌄' : '‹') : ''}
+                </Text>
+                <Text style={[styles.itemLabel, active && styles.textActive]}>{section.label}</Text>
+                <Text style={[styles.itemIcon, active && styles.textActive]}>{section.icon}</Text>
+              </Pressable>
+              {section.children && open && section.children.map((child) => (
+                <Pressable
+                  key={child.label}
+                  accessibilityRole="button"
+                  onPress={() => go(child)}
+                  style={styles.child}
+                >
+                  <Text style={styles.childLabel}>{child.label}</Text>
+                  <Text style={styles.childDot}>•</Text>
+                </Pressable>
+              ))}
+            </View>
+          );
+        })}
+        {visible.length === 0 && <Text style={styles.empty}>لا توجد نتائج في القائمة.</Text>}
+      </ScrollView>
+    </View>
+  );
+
+  if (wide) {
+    return (
+      <View style={styles.rootRow}>
+        <View style={styles.content}>{children}</View>
+        <View style={styles.sidebar}>{menu}</View>
+      </View>
+    );
+  }
+
+  return (
+    <View style={styles.rootCol}>
+      <View style={styles.topBar}>
+        <Text style={styles.topTitle}>VIT ERP</Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="فتح القائمة"
+          onPress={() => setDrawerOpen(true)}
+          style={styles.burger}
+        >
+          <Text style={styles.burgerText}>☰</Text>
+        </Pressable>
+      </View>
+      <View style={styles.content}>{children}</View>
+      {drawerOpen && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="إغلاق القائمة"
+          onPress={() => setDrawerOpen(false)}
+          style={styles.backdrop}
+        />
+      )}
+      <Animated.View
+        pointerEvents={drawerOpen ? 'auto' : 'none'}
+        style={[styles.drawer, { transform: [{ translateX: slide }] }]}
+      >
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="إغلاق القائمة"
+          onPress={() => setDrawerOpen(false)}
+          style={styles.close}
+        >
+          <Text style={styles.closeText}>✕</Text>
+        </Pressable>
+        {menu}
+      </Animated.View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  rootRow: { flex: 1, flexDirection: 'row', height: '100%' },
+  rootCol: { flex: 1, height: '100%' },
+  content: { flex: 1, minHeight: 0, minWidth: 0 },
+  sidebar: {
+    width: 284,
+    backgroundColor: '#FFFFFF',
+    borderLeftColor: '#E3E9F2',
+    borderLeftWidth: 1,
+  },
+  topBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#0B3FA0',
+    paddingHorizontal: 16,
+    paddingTop: 14,
+    paddingBottom: 12,
+  },
+  topTitle: { color: '#FFFFFF', fontSize: 18, fontWeight: '900' },
+  burger: {
+    backgroundColor: 'rgba(255,255,255,0.16)',
+    borderRadius: 10,
+    paddingHorizontal: 13,
+    paddingVertical: 6,
+  },
+  burgerText: { color: '#FFFFFF', fontSize: 20, fontWeight: '900' },
+  backdrop: {
+    position: 'absolute', top: 0, bottom: 0, left: 0, right: 0,
+    backgroundColor: 'rgba(10,20,40,0.45)', zIndex: 40,
+  },
+  drawer: {
+    position: 'absolute', top: 0, bottom: 0, right: 0,
+    width: 300, maxWidth: '86%',
+    backgroundColor: '#FFFFFF', zIndex: 50,
+    shadowColor: '#0A1428', shadowOpacity: 0.25, shadowRadius: 18,
+    shadowOffset: { width: -4, height: 0 }, elevation: 16,
+  },
+  close: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: 14, paddingTop: 12, paddingBottom: 2,
+  },
+  closeText: { color: '#43516A', fontSize: 18, fontWeight: '900' },
+  menu: { flex: 1, backgroundColor: '#FFFFFF', paddingHorizontal: 14, paddingTop: 16 },
+  brand: {
+    flexDirection: 'row-reverse', alignItems: 'center', gap: 10,
+    paddingBottom: 14, borderBottomColor: '#E8ECF3', borderBottomWidth: 1,
+  },
+  brandMark: {
+    width: 42, height: 42, borderRadius: 12, backgroundColor: '#0B3FA0',
+    alignItems: 'center', justifyContent: 'center',
+  },
+  brandMarkText: { color: '#FFFFFF', fontSize: 20, fontWeight: '900' },
+  brandTitle: { color: '#14213D', fontSize: 19, fontWeight: '900', textAlign: 'right' },
+  brandSub: { color: '#718096', fontSize: 12, textAlign: 'right', marginTop: 1 },
+  search: {
+    borderWidth: 1, borderColor: '#DDE4EF', borderRadius: 10,
+    paddingHorizontal: 12, paddingVertical: 9, marginTop: 12,
+    color: '#14213D', textAlign: 'right', fontSize: 14, backgroundColor: '#F8FAFD',
+  },
+  scroll: { flex: 1 },
+  scrollContent: { paddingVertical: 10, paddingBottom: 28 },
+  item: {
+    flexDirection: 'row', alignItems: 'center', gap: 8,
+    borderRadius: 10, paddingHorizontal: 10, paddingVertical: 11, marginTop: 2,
+  },
+  itemActive: { backgroundColor: '#E3EDFF' },
+  itemIcon: { color: '#43516A', fontSize: 17, width: 22, textAlign: 'center' },
+  itemLabel: {
+    flex: 1, color: '#26324A', fontSize: 15, fontWeight: '700',
+    textAlign: 'right', writingDirection: 'rtl',
+  },
+  chevron: { color: '#8A94A6', fontSize: 15, width: 16, textAlign: 'center' },
+  textActive: { color: '#0B3FA0' },
+  child: {
+    flexDirection: 'row', alignItems: 'center', gap: 6,
+    borderRadius: 8, paddingHorizontal: 12, paddingVertical: 9,
+    marginRight: 26, marginTop: 1,
+  },
+  childLabel: {
+    flex: 1, color: '#4A5568', fontSize: 14,
+    textAlign: 'right', writingDirection: 'rtl',
+  },
+  childDot: { color: '#B6C2D6', fontSize: 12 },
+  empty: { color: '#718096', textAlign: 'right', marginTop: 14 },
+});

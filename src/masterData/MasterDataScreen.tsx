@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, SafeAreaView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useCompanySession } from '../session/CompanySession';
 import { definitions, emptyForm, MasterValidationError, type FormValues, type MasterKind } from './definitions';
 import { MASTER_DATA_WRITES_ENABLED, masterDataRepository, type MasterRecord } from './repository';
@@ -21,6 +21,8 @@ export function MasterDataScreen({ kind }: { kind: MasterKind }) {
   const [form, setForm] = useState<FormValues | null>(null);
   const [editingId, setEditingId] = useState<string | undefined>();
   const [saving, setSaving] = useState(false);
+  const { action, t } = useLocalSearchParams<{ action?: string; t?: string }>();
+  const handledAction = useRef<string | null>(null);
   const mounted = useRef(false);
   const generation = useRef(0);
   const listRef = useRef<FlatList<MasterRecord>>(null);
@@ -53,6 +55,18 @@ export function MasterDataScreen({ kind }: { kind: MasterKind }) {
       generation.current += 1;
     };
   }, [companyId, kind, user.uid, attempt]);
+
+  // Side-menu "create new" deep link: open the add form once per tap,
+  // only when data is ready and the user may edit.
+  useEffect(() => {
+    if (action !== 'new' || loadState !== 'ready' || !canEdit) return;
+    const key = `${kind}-new-${t ?? ''}`;
+    if (handledAction.current === key) return;
+    handledAction.current = key;
+    setEditingId(undefined);
+    setForm(emptyForm(kind));
+    setMessage(null);
+  }, [action, t, loadState, canEdit, kind]);
 
   const refresh = () => {
     generation.current += 1;

@@ -16,6 +16,19 @@ function dateLabel(date?: Date): string {
     : '—';
 }
 
+// Monthly price from the current pricing table. Worker counts that are not
+// in the table return null ("غير محسوم") instead of inventing a price.
+function monthlyPrice(pricing: Pricing | null, workerLimit: number): number | null {
+  if (!pricing || !Number.isSafeInteger(workerLimit) || workerLimit < 0) return null;
+  const addon = workerLimit === 0 ? 0
+    : workerLimit === 1 ? pricing.oneWorkerMonthly
+    : workerLimit === 2 ? pricing.twoWorkersMonthly
+    : workerLimit === 5 ? pricing.fiveWorkersMonthly
+    : workerLimit === 6 ? pricing.sixWorkersMonthly
+    : null;
+  return addon === null ? null : pricing.managerMonthly + addon;
+}
+
 export function SuperAdminScreen() {
   const session = useCompanySession();
   const [allowed, setAllowed] = useState<boolean | null>(null);
@@ -102,7 +115,14 @@ export function SuperAdminScreen() {
                 </Text>
               </View>
             )}
-            {companies.map((company) => (
+            {companies.map((company) => {
+              const monthCount = Number(months[company.id] ?? '12');
+              const workerLimit = Number(limits[company.id] ?? String(company.workerLimit || 1));
+              const monthly = monthlyPrice(pricing, workerLimit);
+              const total = monthly !== null
+                && Number.isSafeInteger(monthCount) && monthCount > 0
+                ? monthly * monthCount : null;
+              return (
               <View key={company.id} style={styles.card}>
                 <Text style={styles.cardTitle}>{company.name}</Text>
                 <Text style={styles.line}>المالك: {company.ownerId}</Text>
@@ -116,21 +136,36 @@ export function SuperAdminScreen() {
                   العمال: {company.workerCount ?? '—'} حالياً / {nf.format(company.workerLimit)} مسموح
                 </Text>
                 <View style={styles.row}>
-                  <TextInput accessibilityLabel="مدة الترخيص بالأشهر"
-                    value={months[company.id] ?? '12'}
-                    onChangeText={(value) => setMonths((c) => ({ ...c, [company.id]: value }))}
-                    keyboardType="number-pad" placeholder="أشهر" style={styles.input} />
-                  <TextInput accessibilityLabel="عدد العمال المسموح"
-                    value={limits[company.id] ?? String(company.workerLimit || 1)}
-                    onChangeText={(value) => setLimits((c) => ({ ...c, [company.id]: value }))}
-                    keyboardType="number-pad" placeholder="عمال" style={styles.input} />
+                  <View style={styles.field}>
+                    <Text style={styles.fieldLabel}>مدة الترخيص (أشهر)</Text>
+                    <TextInput accessibilityLabel="مدة الترخيص بالأشهر"
+                      value={months[company.id] ?? '12'}
+                      onChangeText={(value) => setMonths((c) => ({ ...c, [company.id]: value }))}
+                      keyboardType="number-pad" placeholder="أشهر" style={styles.input} />
+                  </View>
+                  <View style={styles.field}>
+                    <Text style={styles.fieldLabel}>عدد العمال المسموح</Text>
+                    <TextInput accessibilityLabel="عدد العمال المسموح"
+                      value={limits[company.id] ?? String(company.workerLimit || 1)}
+                      onChangeText={(value) => setLimits((c) => ({ ...c, [company.id]: value }))}
+                      keyboardType="number-pad" placeholder="عمال" style={styles.input} />
+                  </View>
                   <Pressable accessibilityRole="button" style={styles.primary}
                     onPress={() => void activate(company)}>
                     <Text style={styles.primaryText}>تفعيل/تمديد</Text>
                   </Pressable>
                 </View>
+                <Text style={styles.priceLine}>
+                  {monthly === null
+                    ? 'السعر: غير محسوم لهذا العدد من العمال في جدول الأسعار الحالي.'
+                    : `السعر الشهري: ${nf.format(monthly)} د.ع`
+                      + (total !== null
+                        ? ` · المجموع لمدة ${nf.format(monthCount)} شهر: ${nf.format(total)} د.ع`
+                        : ' · أدخل مدة صحيحة بالأشهر لحساب المجموع.')}
+                </Text>
               </View>
-            ))}
+              );
+            })}
             {companies.length === 0 && (
               <View style={styles.card}><Text style={styles.notice}>لا شركات ظاهرة بعد.</Text></View>
             )}
@@ -154,7 +189,10 @@ const styles = StyleSheet.create({
   note: { color: '#8A94A6', fontSize: 12, textAlign: 'right', writingDirection: 'rtl', lineHeight: 18, marginBottom: 12 },
   notice: { color: '#43516A', textAlign: 'right', writingDirection: 'rtl', lineHeight: 22 },
   success: { color: '#12805C', fontWeight: '700', textAlign: 'right', writingDirection: 'rtl', marginBottom: 12 },
-  row: { flexDirection: 'row-reverse', gap: 10, marginTop: 12, alignItems: 'stretch' },
+  row: { flexDirection: 'row-reverse', gap: 10, marginTop: 12, alignItems: 'flex-end' },
+  field: { alignItems: 'stretch' },
+  fieldLabel: { color: '#43516A', fontSize: 12, fontWeight: '700', textAlign: 'right', writingDirection: 'rtl', marginBottom: 5 },
+  priceLine: { color: '#12805C', fontWeight: '800', textAlign: 'right', writingDirection: 'rtl', lineHeight: 22, marginTop: 10 },
   input: { width: 90, borderWidth: 1, borderColor: '#DDE4EF', borderRadius: 12, paddingHorizontal: 10, paddingVertical: 11, color: '#14213D', textAlign: 'center', fontSize: 16 },
   primary: { flex: 1, backgroundColor: '#246BFD', borderRadius: 12, alignItems: 'center', justifyContent: 'center', padding: 13 },
   primaryText: { color: '#FFFFFF', fontWeight: '900' },

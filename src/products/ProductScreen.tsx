@@ -339,8 +339,7 @@ export function ProductScreen() {
                 <View style={styles.stockBox}>
                   <Text style={styles.stockLabel}>📦 المخزون</Text>
                   {isService
-                    ? <Text style={styles.stockValue}>خدمة{'
-'}بدون مخزون</Text>
+                    ? <Text style={styles.stockValue}>خدمة{'\n'}بدون مخزون</Text>
                     : <>
                         <Text style={styles.stockValue}>{formatNumber(totalStock)} {item.input.unit}</Text>
                         <Text style={[styles.stockState, totalStock > 0 ? styles.stockOk : styles.stockLow]}>

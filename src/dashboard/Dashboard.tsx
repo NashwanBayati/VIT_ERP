@@ -8,6 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { masterDataRepository, type MasterRecord } from '../masterData/repository';
 import { salesRepository, type RecentSale, type StockBalance } from '../sales/repository';
 import type { ProductRecord } from '../products/repository';
+import { useCompanySession } from '../session/CompanySession';
 
 const whatsappNumber = process.env.EXPO_PUBLIC_WHATSAPP_NUMBER ?? '96412345678';
 const whatsappMessage =
@@ -15,10 +16,23 @@ const whatsappMessage =
   'Hallo, ich möchte eine zusätzliche VIT-Lizenz für meine Firma kaufen.';
 const nf = new Intl.NumberFormat('en-US');
 
+type ExpenseRow = { id: string; title: string; amount: number; category: string; createdAt?: Date };
+
 type Data = {
   customers: MasterRecord[]; warehouses: MasterRecord[]; suppliers: MasterRecord[];
   products: ProductRecord[]; stock: StockBalance[]; sales: RecentSale[];
+  expenses: ExpenseRow[];
 };
+
+function baghdadParts(date: Date): { year: number; month: number } {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Baghdad', year: 'numeric', month: '2-digit',
+  }).formatToParts(date);
+  return {
+    year: Number(parts.find((part) => part.type === 'year')?.value ?? 0),
+    month: Number(parts.find((part) => part.type === 'month')?.value ?? 0),
+  };
+}
 
 function amount(text: string): number {
   const value = Number(text.replace(/[^\d]/g, ''));
@@ -75,11 +89,14 @@ function Module({ icon, label, count, href }: {
 export function Dashboard({ email, companyId, trialEndsAt }: {
   email: string | null; companyId: string; trialEndsAt?: Date;
 }) {
+  const session = useCompanySession();
+  const canDashboard = session.permissions.dashboard;
   const [data, setData] = useState<Data | null>(null);
   const [error, setError] = useState(false);
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
+    if (!canDashboard) return;
     let active = true;
     setError(false);
     salesRepository().load(companyId).then((salesData) => {
@@ -91,7 +108,14 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
         products: salesData.products,
         stock: salesData.stock,
         sales: salesData.sales,
+        expenses: previous?.expenses ?? [],
       }));
+      salesRepository().loadExpenses(companyId)
+        .then((expenses) => {
+          if (!active) return;
+          setData((previous) => previous ? { ...previous, expenses } : previous);
+        })
+        .catch(() => undefined);
       masterDataRepository().list(companyId, 'suppliers')
         .then((suppliers) => {
           if (!active) return;
@@ -102,7 +126,7 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
         .catch(() => undefined);
     }).catch(() => { if (active) setError(true); });
     return () => { active = false; };
-  }, [companyId, attempt]);
+  }, [companyId, attempt, canDashboard]);
 
   const firstFocus = useRef(true);
   useFocusEffect(useCallback(() => {
@@ -136,7 +160,22 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
           .reduce((sum, s) => sum + s.total, 0),
       };
     });
+    const nowParts = baghdadParts(now);
+    const inPeriod = (date: Date | undefined, period: 'month' | 'year') => {
+      if (!date) return false;
+      const parts = baghdadParts(date);
+      return parts.year === nowParts.year && (period === 'year' || parts.month === nowParts.month);
+    };
+    const periodSummary = (period: 'month' | 'year') => {
+      const income = sales.filter((sale) => inPeriod(sale.createdAt, period))
+        .reduce((sum, sale) => sum + sale.total, 0);
+      const expenses = (data?.expenses ?? []).filter((expense) => inPeriod(expense.createdAt, period))
+        .reduce((sum, expense) => sum + expense.amount, 0);
+      return { income, expenses, net: income - expenses };
+    };
     return {
+      month: periodSummary('month'),
+      year: periodSummary('year'),
       todayTotal: today.reduce((sum, s) => sum + s.total, 0),
       todayCash: today.reduce((sum, s) => sum + s.paidAmount, 0),
       todayCredit: today.reduce((sum, s) => sum + s.remainingAmount, 0),
@@ -168,6 +207,19 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
       Alert.alert('WhatsApp', 'تعذر فتح واتساب. حاول مرة أخرى.');
     }
   };
+
+  if (!canDashboard) {
+    return (
+      <SafeAreaView style={styles.safe}>
+        <View style={styles.loading}>
+          <Text style={styles.greeting}>مرحباً بك{session.displayName ? `، ${session.displayName}` : ''}</Text>
+          <Text style={styles.muted}>
+            صلاحيتك لا تشمل الـDashboard. افتح القائمة من زر ☰ واختر القسم المسموح لك.
+          </Text>
+        </View>
+      </SafeAreaView>
+    );
+  }
 
   return (
     <SafeAreaView style={styles.safe}>
@@ -228,6 +280,35 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
             </View>
           </View>
         </View>
+
+        <Text style={styles.section}>ملخص الشهر والسنة</Text>
+        <View style={styles.grid}>
+          {([
+            { title: 'الشهر الحالي', summary: stats.month },
+            { title: 'السنة الحالية', summary: stats.year },
+          ]).map(({ title, summary }) => (
+            <View key={title} style={styles.periodCard}>
+              <Text style={styles.periodTitle}>{title}</Text>
+              <View style={styles.periodRow}>
+                <Text style={styles.periodLabel}>الواردات (المبيعات)</Text>
+                <Text style={styles.periodIncome}>{data ? `${nf.format(summary.income)} د.ع` : '—'}</Text>
+              </View>
+              <View style={styles.periodRow}>
+                <Text style={styles.periodLabel}>المصروفات</Text>
+                <Text style={styles.periodExpense}>{data ? `${nf.format(summary.expenses)} د.ع` : '—'}</Text>
+              </View>
+              <View style={[styles.periodRow, styles.periodNetRow]}>
+                <Text style={styles.periodLabel}>الصافي</Text>
+                <Text style={summary.net >= 0 ? styles.periodIncome : styles.periodExpense}>
+                  {data ? `${nf.format(summary.net)} د.ع` : '—'}
+                </Text>
+              </View>
+            </View>
+          ))}
+        </View>
+        <Text style={styles.periodNote}>
+          محسوب من آخر 50 فاتورة وآخر 100 مصروف مسجلة؛ إذا تجاوزت سجلات الشهر أو السنة هذا الحد فالملخص تقريبي.
+        </Text>
 
         <Text style={styles.section}>إجراءات سريعة</Text>
         <View style={styles.grid}>
@@ -378,6 +459,14 @@ const styles = StyleSheet.create({
   heroStat: { flex: 1, backgroundColor: 'rgba(255,255,255,0.14)', borderRadius: 14, padding: 12, alignItems: 'center' },
   heroStatValue: { color: '#fff', fontSize: 15, fontWeight: '800', textAlign: 'center' },
   heroStatLabel: { color: '#D9E5FF', fontSize: 11, marginTop: 3 },
+  periodCard: { flexGrow: 1, flexBasis: '46%', minWidth: 160, backgroundColor: '#fff', borderRadius: 20, padding: 16, borderColor: '#E8ECF3', borderWidth: 1 },
+  periodTitle: { color: '#14213D', fontSize: 16, fontWeight: '900', textAlign: 'right', writingDirection: 'rtl', marginBottom: 8 },
+  periodRow: { flexDirection: 'row-reverse', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 6 },
+  periodNetRow: { borderTopColor: '#E8ECF3', borderTopWidth: 1, marginTop: 4, paddingTop: 10 },
+  periodLabel: { color: '#4A5568', fontSize: 13, fontWeight: '700', textAlign: 'right' },
+  periodIncome: { color: '#12805C', fontSize: 15, fontWeight: '900' },
+  periodExpense: { color: '#C0394B', fontSize: 15, fontWeight: '900' },
+  periodNote: { color: '#8A94A6', fontSize: 11, textAlign: 'right', writingDirection: 'rtl', marginTop: 8, lineHeight: 17 },
   section: { color: '#14213D', fontSize: 19, fontWeight: '900', textAlign: 'right', writingDirection: 'rtl', marginTop: 24, marginBottom: 12 },
   grid: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 12 },
   quick: { flexGrow: 1, flexBasis: '46%', minWidth: 150, borderRadius: 20, padding: 18, alignItems: 'flex-end' },

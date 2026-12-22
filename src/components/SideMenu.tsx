@@ -10,6 +10,8 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { router, usePathname } from 'expo-router';
+import { isCompanyAdmin, useCompanySession } from '../session/CompanySession';
+import type { PermissionKey } from '../company/permissions';
 
 type MenuChild = { label: string; href: string; actionNew?: boolean };
 type MenuSection = {
@@ -18,13 +20,15 @@ type MenuSection = {
   icon: string;
   href?: string;
   children?: MenuChild[];
+  permission?: PermissionKey;
+  adminOnly?: boolean;
 };
 
 // Only modules that actually exist in VIT today.
 const SECTIONS: MenuSection[] = [
-  { id: 'home', label: 'الصفحة الرئيسية', icon: '⌂', href: '/' },
+  { id: 'home', permission: 'dashboard', label: 'الصفحة الرئيسية', icon: '⌂', href: '/' },
   {
-    id: 'sales', label: 'المبيعات', icon: '▤',
+    id: 'sales', permission: 'sales', label: 'المبيعات', icon: '▤',
     children: [
       { label: 'فاتورة بيع جديدة', href: '/sales' },
       { label: 'الفواتير الأخيرة والدفعات', href: '/sales' },
@@ -32,14 +36,14 @@ const SECTIONS: MenuSection[] = [
     ],
   },
   {
-    id: 'products', label: 'المنتجات', icon: '▦',
+    id: 'products', permission: 'products', label: 'المنتجات', icon: '▦',
     children: [
       { label: 'كل المنتجات / البحث', href: '/master-data/products' },
       { label: 'إضافة منتج', href: '/master-data/products' },
     ],
   },
   {
-    id: 'inventory', label: 'المخزون والمستودعات', icon: '▥',
+    id: 'inventory', permission: 'inventory', label: 'المخزون والمستودعات', icon: '▥',
     children: [
       { label: 'كل المخازن', href: '/master-data/warehouses' },
       { label: 'إنشاء مخزن جديد', href: '/master-data/warehouses', actionNew: true },
@@ -47,24 +51,37 @@ const SECTIONS: MenuSection[] = [
     ],
   },
   {
-    id: 'customers', label: 'العملاء', icon: '◎',
+    id: 'customers', permission: 'customers', label: 'العملاء', icon: '◎',
     children: [
       { label: 'كل العملاء / البحث', href: '/master-data/customers' },
       { label: 'إنشاء عميل جديد', href: '/master-data/customers', actionNew: true },
     ],
   },
   {
-    id: 'suppliers', label: 'الموردون', icon: '◉',
+    id: 'suppliers', permission: 'suppliers', label: 'الموردون', icon: '◉',
     children: [
       { label: 'كل الموردين / البحث', href: '/master-data/suppliers' },
       { label: 'إنشاء مورد جديد', href: '/master-data/suppliers', actionNew: true },
     ],
   },
   {
-    id: 'expenses', label: 'المصروفات', icon: '◈',
+    id: 'expenses', permission: 'expenses', label: 'المصروفات', icon: '◈',
     children: [
       { label: 'كل المصروفات', href: '/expenses' },
       { label: 'إضافة مصروف', href: '/expenses' },
+    ],
+  },
+  {
+    id: 'workers', label: 'العمال والصلاحيات', icon: '◎', adminOnly: true,
+    children: [
+      { label: 'كل العمال', href: '/workers' },
+      { label: 'دعوة عامل جديد', href: '/workers' },
+    ],
+  },
+  {
+    id: 'profile', label: 'ملف الشركة Profile', icon: '▣', adminOnly: true,
+    children: [
+      { label: 'بيانات الشركة واللوغو', href: '/profile' },
     ],
   },
 ];
@@ -77,10 +94,17 @@ function sectionForPath(pathname: string): string {
   if (pathname.includes('/warehouses')) return 'inventory';
   if (pathname.includes('/customers')) return 'customers';
   if (pathname.includes('/suppliers')) return 'suppliers';
+  if (pathname.startsWith('/workers')) return 'workers';
+  if (pathname.startsWith('/profile')) return 'profile';
   return 'home';
 }
 
 export function AppShell({ children }: { children: ReactNode }) {
+  const session = useCompanySession();
+  const admin = isCompanyAdmin(session);
+  const allowedSections = SECTIONS.filter((section) =>
+    (admin || !section.adminOnly)
+    && (!section.permission || session.permissions[section.permission]));
   const { width } = useWindowDimensions();
   const wide = width >= 900;
   const pathname = usePathname() ?? '/';
@@ -111,15 +135,15 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const visible = useMemo(() => {
     const q = query.trim();
-    if (!q) return SECTIONS;
-    return SECTIONS
+    if (!q) return allowedSections;
+    return allowedSections
       .map((section) => {
         if (section.label.includes(q)) return section;
         const kids = (section.children ?? []).filter((c) => c.label.includes(q));
         return kids.length ? { ...section, children: kids } : null;
       })
       .filter((s): s is MenuSection => s !== null);
-  }, [query]);
+  }, [query, allowedSections]);
 
   const menu = (
     <View style={styles.menu}>

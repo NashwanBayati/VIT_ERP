@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   ActivityIndicator,
+  Linking,
   Pressable,
   SafeAreaView,
   StyleSheet,
@@ -20,6 +21,8 @@ import { hasDemoCompanyAccess } from './src/data/companyAccess';
 import { getTrialCompany } from './src/data/trialCompany';
 import { getFirebaseApp } from './src/firebase';
 import { CompanySessionContext } from './src/session/CompanySession';
+import { companyRepository, parseInvite, workerLoginEmail, type InviteRef } from './src/company/repository';
+import { ALL_PERMISSIONS, type MemberRole, type Permissions } from './src/company/permissions';
 
 const colors = {
   background: '#F6F8FC',
@@ -44,9 +47,31 @@ export default function App({ children }: { children: ReactNode }) {
     status: 'loading' | 'ready' | 'pending' | 'error';
     companyId?: string;
     trialEndsAt?: Date;
+    role?: MemberRole;
+    permissions?: Permissions;
+    displayName?: string;
+    message?: string;
   } | null>(null);
   const [checkAttempt, setCheckAttempt] = useState(0);
   const [authError, setAuthError] = useState<string | null>(null);
+  const pendingInvite = useRef<InviteRef | null>(null);
+  const [inviteFromLink, setInviteFromLink] = useState<InviteRef | null>(null);
+
+  useEffect(() => {
+    const capture = (url: string | null) => {
+      if (!url) return;
+      const invite = parseInvite(url);
+      if (invite) {
+        pendingInvite.current = invite;
+        setInviteFromLink(invite);
+      }
+    };
+    const location = (globalThis as { location?: { href: string } }).location;
+    capture(location?.href ?? null);
+    Linking.getInitialURL().then(capture).catch(() => undefined);
+    const subscription = Linking.addEventListener('url', (event) => capture(event.url));
+    return () => subscription.remove();
+  }, []);
 
   useEffect(() => {
     getFirebaseApp();
@@ -61,17 +86,67 @@ export default function App({ children }: { children: ReactNode }) {
     let active = true;
     const uid = authUser.uid;
     setCompanyState({ uid, status: 'loading' });
-    const companyAccess = TRIAL_ONBOARDING_ENABLED
-      ? getTrialCompany(uid)
-      : hasDemoCompanyAccess().then((hasAccess) =>
-        hasAccess ? { companyId: 'nashwan90-demo', trialEndsAt: undefined } : null);
-    companyAccess
+
+    async function resolveCompany() {
+      const repo = companyRepository();
+      // 1) Worker opening an invitation link: join that shop first.
+      if (pendingInvite.current) {
+        const invite = pendingInvite.current;
+        const member = await repo.acceptInvitation(invite, authUser!);
+        pendingInvite.current = null;
+        const trialEndsAt = await repo.companyTrialEndsAt(invite.companyId).catch(() => undefined);
+        return {
+          companyId: invite.companyId, trialEndsAt,
+          role: member.role, permissions: member.permissions, displayName: member.displayName,
+        };
+      }
+      // 2) Worker who already accepted: their account is linked to the shop.
+      const linked = await repo.linkedCompanyId(uid).catch(() => null);
+      if (linked) {
+        const member = await repo.myMember(linked, uid);
+        if (!member || member.status !== 'active') return null;
+        const trialEndsAt = await repo.companyTrialEndsAt(linked).catch(() => undefined);
+        return {
+          companyId: linked, trialEndsAt,
+          role: member.role, permissions: member.permissions, displayName: member.displayName,
+        };
+      }
+      // 3) Shop owner: own trial company, exactly as before.
+      if (!TRIAL_ONBOARDING_ENABLED) {
+        const hasAccess = await hasDemoCompanyAccess();
+        return hasAccess
+          ? { companyId: 'nashwan90-demo', trialEndsAt: undefined, role: 'owner' as MemberRole, permissions: ALL_PERMISSIONS }
+          : null;
+      }
+      const trial = await getTrialCompany(uid);
+      const member = await repo.myMember(trial.companyId, uid).catch(() => null);
+      return {
+        ...trial,
+        role: member?.role ?? ('owner' as MemberRole),
+        permissions: member?.permissions ?? ALL_PERMISSIONS,
+        displayName: member?.displayName,
+      };
+    }
+
+    resolveCompany()
       .then((company) => {
-        if (active) setCompanyState(company ? { uid, status: 'ready', ...company } : { uid, status: 'pending' });
+        if (!active) return;
+        setCompanyState(company
+          ? { uid, status: 'ready', ...company }
+          : {
+            uid, status: 'pending',
+            message: 'حسابك موقوف أو غير مرتبط بمحل. تواصل مع صاحب المحل.',
+          });
       })
       .catch((error: unknown) => {
         console.error('Company access check failed:', error);
-        if (active) setCompanyState({ uid, status: 'error' });
+        if (active) {
+          setCompanyState({
+            uid, status: 'error',
+            message: error instanceof Error && /[\u0600-\u06FF]/.test(error.message)
+              ? error.message : undefined,
+          });
+        }
       });
     return () => {
       active = false;
@@ -79,7 +154,16 @@ export default function App({ children }: { children: ReactNode }) {
   }, [authUser, checkAttempt]);
 
   if (authUser === undefined) return <LoadingScreen />;
-  if (!authUser) return <LoginScreen error={authError} onError={setAuthError} />;
+  if (!authUser) {
+    return (
+      <LoginScreen
+        error={authError}
+        onError={setAuthError}
+        inviteFromLink={inviteFromLink}
+        onInvite={(invite) => { pendingInvite.current = invite; }}
+      />
+    );
+  }
   if (!companyState || companyState.uid !== authUser.uid || companyState.status === 'loading') {
     return <LoadingScreen />;
   }
@@ -87,6 +171,7 @@ export default function App({ children }: { children: ReactNode }) {
     return (
       <CompanyAccessScreen
         email={authUser.email}
+        message={companyState.message}
         hasError={companyState.status === 'error'}
         onRetry={() => setCheckAttempt((attempt) => attempt + 1)}
       />
@@ -94,7 +179,14 @@ export default function App({ children }: { children: ReactNode }) {
   }
 
   return (
-    <CompanySessionContext.Provider value={{ user: authUser, companyId: companyState.companyId, trialEndsAt: companyState.trialEndsAt }}>
+    <CompanySessionContext.Provider value={{
+      user: authUser,
+      companyId: companyState.companyId,
+      trialEndsAt: companyState.trialEndsAt,
+      role: companyState.role ?? 'owner',
+      permissions: companyState.permissions ?? ALL_PERMISSIONS,
+      displayName: companyState.displayName,
+    }}>
       {children}
     </CompanySessionContext.Provider>
   );
@@ -102,10 +194,12 @@ export default function App({ children }: { children: ReactNode }) {
 
 function CompanyAccessScreen({
   email,
+  message,
   hasError,
   onRetry,
 }: {
   email: string | null;
+  message?: string;
   hasError: boolean;
   onRetry: () => void;
 }) {
@@ -130,11 +224,11 @@ function CompanyAccessScreen({
         </Text>
         <Text style={styles.loginCaption}>{email}</Text>
         <Text style={styles.loginCaption}>
-          {hasError
+          {message ?? (hasError
             ? TRIAL_ONBOARDING_ENABLED
               ? 'تعذر تجهيز شركة الاختبار. تحقق من اتصال الإنترنت وتواصل مع الدعم إذا استمرت المشكلة.'
               : 'تحقق من اتصال الإنترنت وحاول مرة أخرى.'
-            : 'تم تسجيل الدخول، لكن حسابك لا يملك صلاحية الوصول إلى الشركة التجريبية. تواصل مع مسؤول VIT لتفعيل الوصول.'}
+            : 'تم تسجيل الدخول، لكن حسابك لا يملك صلاحية الوصول إلى الشركة التجريبية. تواصل مع مسؤول VIT لتفعيل الوصول.')}
         </Text>
         {error && <Text style={styles.loginError}>{error}</Text>}
         <Pressable onPress={onRetry} style={styles.loginButton}>
@@ -160,22 +254,51 @@ function LoadingScreen() {
 function LoginScreen({
   error,
   onError,
+  inviteFromLink,
+  onInvite,
 }: {
   error: string | null;
   onError: (message: string | null) => void;
+  inviteFromLink: InviteRef | null;
+  onInvite: (invite: InviteRef) => void;
 }) {
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [who, setWho] = useState<'owner' | 'worker'>(inviteFromLink ? 'worker' : 'owner');
+  const [mode, setMode] = useState<'login' | 'register'>(inviteFromLink ? 'register' : 'login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
+  const [inviteText, setInviteText] = useState('');
   const [isBusy, setIsBusy] = useState(false);
 
   const submitLogin = async () => {
-    if (!email.trim() || password.length < 6 || (mode === 'register' && !displayName.trim())) {
+    let loginEmail = email.trim();
+    if (who === 'worker') {
+      const invite = inviteFromLink ?? parseInvite(inviteText);
+      if (invite) onInvite(invite);
+      if (mode === 'register') {
+        // First activation: account is created under the worker ID from the
+        // invitation; the worker only chooses their own password.
+        const workerId = invite?.workerId;
+        if (!invite || !workerId) {
+          onError('العامل يحتاج رابط دعوة كاملاً من صاحب المحل أول مرة. الصقه في خانة الدعوة.');
+          return;
+        }
+        loginEmail = workerLoginEmail(workerId);
+      } else if (loginEmail && !loginEmail.includes('@')) {
+        // Returning worker: ID/username + password.
+        loginEmail = workerLoginEmail(loginEmail);
+      }
+      // Worker logging in again needs no invite: the account is already
+      // linked to the shop and the system recognises the permissions.
+    }
+    const needsName = mode === 'register' && who === 'owner';
+    if ((who === 'owner' && !loginEmail) || password.length < 6 || (needsName && !displayName.trim())) {
       onError(
         mode === 'register'
-          ? 'أدخل الاسم والبريد الإلكتروني وكلمة المرور (6 أحرف على الأقل).'
-          : 'أدخل البريد الإلكتروني وكلمة المرور (6 أحرف على الأقل).',
+          ? 'أدخل الاسم وكلمة المرور (6 أحرف على الأقل).'
+          : who === 'worker'
+            ? 'أدخل ID العامل وكلمة المرور (6 أحرف على الأقل).'
+            : 'أدخل البريد الإلكتروني وكلمة المرور (6 أحرف على الأقل).',
       );
       return;
     }
@@ -184,9 +307,9 @@ function LoginScreen({
     onError(null);
     try {
       if (mode === 'register') {
-        await registerWithEmail(email.trim(), password, displayName);
+        await registerWithEmail(loginEmail, password, displayName.trim() || 'عامل');
       } else {
-        await signInWithEmail(email.trim(), password);
+        await signInWithEmail(loginEmail, password);
       }
     } catch (requestError: unknown) {
       onError(requestError instanceof Error ? requestError.message : 'تعذر تسجيل الدخول.');
@@ -197,10 +320,50 @@ function LoginScreen({
 
   return (
     <SafeAreaView style={styles.loginSafeArea}>
-      <View style={styles.loginCard}>
+      <View style={[styles.loginCard, { maxWidth: 520, alignSelf: 'center' }]}>
         <Text style={styles.loginLogo}>VIT</Text>
         <Text style={styles.loginTitle}>مرحباً بك في VIT</Text>
-        <Text style={styles.loginCaption}>سجّل الدخول لإدارة بيانات شركتك بأمان</Text>
+        <Text style={styles.loginCaption}>من أنت؟</Text>
+        <View style={styles.authModeRow}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ selected: who === 'owner' }}
+            onPress={() => { setWho('owner'); onError(null); }}
+            style={[styles.authModeButton, who === 'owner' && styles.authModeButtonActive]}
+          >
+            <Text style={[styles.authModeText, who === 'owner' && styles.authModeTextActive]}>
+              صاحب محل
+            </Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ selected: who === 'worker' }}
+            onPress={() => { setWho('worker'); onError(null); }}
+            style={[styles.authModeButton, who === 'worker' && styles.authModeButtonActive]}
+          >
+            <Text style={[styles.authModeText, who === 'worker' && styles.authModeTextActive]}>
+              عامل
+            </Text>
+          </Pressable>
+        </View>
+        <Text style={styles.loginCaption}>
+          {who === 'owner'
+            ? 'صاحب المحل يدخل بإيميله، وإنشاء حساب جديد ينشئ شركته.'
+            : inviteFromLink
+              ? `وصلتك دعوة من صاحب المحل${inviteFromLink.workerId ? `، وID العامل الخاص بك هو ${inviteFromLink.workerId}` : ''}. ضع كلمة مرورك لتفعيل حسابك.`
+              : 'أول مرة تحتاج رابط دعوة صاحب المحل. بعدها تدخل بـID العامل وكلمة مرورك فقط.'}
+        </Text>
+        {who === 'worker' && !inviteFromLink && (
+          <TextInput
+            autoCapitalize="none"
+            onChangeText={setInviteText}
+            placeholder="الصق رابط أو رمز الدعوة (أول مرة فقط)"
+            placeholderTextColor={colors.muted}
+            style={styles.loginInput}
+            textAlign="right"
+            value={inviteText}
+          />
+        )}
         <View style={styles.authModeRow}>
           <Pressable
             onPress={() => {
@@ -225,7 +388,7 @@ function LoginScreen({
             </Text>
           </Pressable>
         </View>
-        {mode === 'register' && (
+        {mode === 'register' && who === 'owner' && (
           <TextInput
             onChangeText={setDisplayName}
             placeholder="الاسم"
@@ -235,17 +398,19 @@ function LoginScreen({
             value={displayName}
           />
         )}
-        <TextInput
-          autoCapitalize="none"
-          autoComplete="email"
-          keyboardType="email-address"
-          onChangeText={setEmail}
-          placeholder="البريد الإلكتروني"
-          placeholderTextColor={colors.muted}
-          style={styles.loginInput}
-          textAlign="right"
-          value={email}
-        />
+        {!(who === 'worker' && mode === 'register') && (
+          <TextInput
+            autoCapitalize="none"
+            autoComplete="email"
+            keyboardType={who === 'worker' ? 'default' : 'email-address'}
+            onChangeText={setEmail}
+            placeholder={who === 'worker' ? 'ID العامل (مثال: VIT-XXXXXX)' : 'البريد الإلكتروني'}
+            placeholderTextColor={colors.muted}
+            style={styles.loginInput}
+            textAlign="right"
+            value={email}
+          />
+        )}
         <TextInput
           autoComplete="password"
           onChangeText={setPassword}

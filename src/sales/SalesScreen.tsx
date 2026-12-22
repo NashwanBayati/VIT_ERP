@@ -7,6 +7,8 @@ import { router } from 'expo-router';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import { useCompanySession } from '../session/CompanySession';
+import { companyRepository } from '../company/repository';
+import type { Permissions } from '../company/permissions';
 import {
   canManageStock, canSell, salesRepository, SalesValidationError,
   type RecentSale, type SalesRole, type SavedInvoice, type StockBalance,
@@ -58,9 +60,11 @@ function ActionButton({
 }
 
 
-function invoiceText(invoice: SavedInvoice): string {
+type Branding = { name: string; logoUrl: string };
+
+function invoiceText(invoice: SavedInvoice, branding?: Branding): string {
   const lines = [
-    'فاتورة بيع — VIT',
+    `فاتورة بيع — ${branding?.name?.trim() || 'VIT'}`,
     `رقم الفاتورة: ${invoice.invoiceNumber}`,
     `العميل: ${invoice.customerName}`,
     ...(invoice.warehouseName ? [`المخزن: ${invoice.warehouseName}`] : []),
@@ -95,14 +99,14 @@ function normalizeWhatsAppPhone(phone?: string): string {
   return digits;
 }
 
-async function sendInvoiceWhatsApp(invoice: SavedInvoice): Promise<void> {
+async function sendInvoiceWhatsApp(invoice: SavedInvoice, branding?: Branding): Promise<void> {
   const phone = normalizeWhatsAppPhone(invoice.customerPhone);
-  const text = encodeURIComponent(invoiceText(invoice));
+  const text = encodeURIComponent(invoiceText(invoice, branding));
   const url = phone ? `https://wa.me/${phone}?text=${text}` : `https://wa.me/?text=${text}`;
   await Linking.openURL(url);
 }
 
-function invoiceHtml(invoice: SavedInvoice, paper: 'a4' | '58' | '80' = 'a4'): string {
+function invoiceHtml(invoice: SavedInvoice, paper: 'a4' | '58' | '80' = 'a4', branding?: Branding): string {
   const rows = invoice.items.map((item, index) => `
     <tr>
       <td>${index + 1}</td>
@@ -125,7 +129,8 @@ function invoiceHtml(invoice: SavedInvoice, paper: 'a4' | '58' | '80' = 'a4'): s
   .totals{font-weight:bold}
   @media print{body{margin:8mm}}
 </style></head><body>
-<h1>VIT</h1><h2>فاتورة بيع ${escapeHtml(invoice.invoiceNumber)}</h2>
+${branding?.logoUrl?.startsWith('https://') ? `<div style="text-align:center"><img src="${escapeHtml(branding.logoUrl)}" style="max-height:72px;max-width:180px"></div>` : ''}
+<h1>${escapeHtml(branding?.name?.trim() || 'VIT')}</h1><h2>فاتورة بيع ${escapeHtml(invoice.invoiceNumber)}</h2>
 <div class="meta">
   العميل: ${escapeHtml(invoice.customerName)}<br>
   ${invoice.warehouseName ? `المخزن: ${escapeHtml(invoice.warehouseName)}<br>` : ''}
@@ -144,11 +149,10 @@ function invoiceHtml(invoice: SavedInvoice, paper: 'a4' | '58' | '80' = 'a4'): s
 </body></html>`;
 }
 
-async function printInvoice(invoice: SavedInvoice, paper: 'a4' | '58' | '80' = 'a4'): Promise<void> {
-  const html = invoiceHtml(invoice, paper);
+async function printInvoice(invoice: SavedInvoice, paper: 'a4' | '58' | '80' = 'a4', branding?: Branding): Promise<void> {
   if (Platform.OS !== 'web') {
     // Android print service / iOS AirPrint, using the printer connected to the device.
-    await Print.printAsync({ html });
+    await Print.printAsync({ html: invoiceHtml(invoice, paper, branding) });
     return;
   }
   const printWindow = globalThis.open('', '_blank');
@@ -157,15 +161,15 @@ async function printInvoice(invoice: SavedInvoice, paper: 'a4' | '58' | '80' = '
     return;
   }
   printWindow.document.open();
-  printWindow.document.write(html.replace(
+  printWindow.document.write(invoiceHtml(invoice, paper, branding).replace(
     '</body>',
     '<script>window.onload=function(){window.focus();window.print();};</script></body>',
   ));
   printWindow.document.close();
 }
 
-async function shareInvoicePdf(invoice: SavedInvoice): Promise<void> {
-  const { uri } = await Print.printToFileAsync({ html: invoiceHtml(invoice) });
+async function shareInvoicePdf(invoice: SavedInvoice, branding?: Branding): Promise<void> {
+  const { uri } = await Print.printToFileAsync({ html: invoiceHtml(invoice, 'a4', branding) });
   if (!(await Sharing.isAvailableAsync())) {
     Alert.alert('مشاركة PDF', 'المشاركة غير متاحة على هذا الجهاز.');
     return;
@@ -177,7 +181,7 @@ async function shareInvoicePdf(invoice: SavedInvoice): Promise<void> {
   });
 }
 
-function InvoiceActions({ invoice }: { invoice: SavedInvoice }) {
+function InvoiceActions({ invoice, branding }: { invoice: SavedInvoice; branding?: Branding }) {
   const run = (action: () => Promise<void>, failure: string) => {
     action().catch(() => Alert.alert('الفاتورة', failure));
   };
@@ -185,21 +189,21 @@ function InvoiceActions({ invoice }: { invoice: SavedInvoice }) {
     <View style={styles.invoiceActions}>
       <Pressable
         accessibilityRole="button"
-        onPress={() => run(() => printInvoice(invoice, 'a4'), 'تعذر تجهيز الفاتورة للطباعة.')}
+        onPress={() => run(() => printInvoice(invoice, 'a4', branding), 'تعذر تجهيز الفاتورة للطباعة.')}
         style={styles.invoiceAction}
       >
         <Text style={styles.invoiceActionText}>🖨️ طباعة A4</Text>
       </Pressable>
       <Pressable
         accessibilityRole="button"
-        onPress={() => run(() => printInvoice(invoice, '80'), 'تعذر تجهيز وصل الطباعة.')}
+        onPress={() => run(() => printInvoice(invoice, '80', branding), 'تعذر تجهيز وصل الطباعة.')}
         style={[styles.invoiceAction, styles.thermalAction]}
       >
         <Text style={styles.invoiceActionText}>🧾 وصل 80مم</Text>
       </Pressable>
       <Pressable
         accessibilityRole="button"
-        onPress={() => run(() => printInvoice(invoice, '58'), 'تعذر تجهيز وصل الطباعة.')}
+        onPress={() => run(() => printInvoice(invoice, '58', branding), 'تعذر تجهيز وصل الطباعة.')}
         style={[styles.invoiceAction, styles.thermalAction]}
       >
         <Text style={styles.invoiceActionText}>🧾 وصل 58مم</Text>
@@ -207,7 +211,7 @@ function InvoiceActions({ invoice }: { invoice: SavedInvoice }) {
       {Platform.OS !== 'web' && (
         <Pressable
           accessibilityRole="button"
-          onPress={() => run(() => shareInvoicePdf(invoice), 'تعذر تجهيز ملف PDF للفاتورة.')}
+          onPress={() => run(() => shareInvoicePdf(invoice, branding), 'تعذر تجهيز ملف PDF للفاتورة.')}
           style={[styles.invoiceAction, styles.pdfAction]}
         >
           <Text style={styles.invoiceActionText}>📄 مشاركة PDF</Text>
@@ -216,7 +220,7 @@ function InvoiceActions({ invoice }: { invoice: SavedInvoice }) {
       <Pressable
         accessibilityRole="button"
         onPress={() => run(
-          () => sendInvoiceWhatsApp(invoice),
+          () => sendInvoiceWhatsApp(invoice, branding),
           invoice.customerPhone
             ? 'تعذر فتح واتساب لإرسال الفاتورة.'
             : 'لا يوجد رقم هاتف للعميل، وتعذر فتح واتساب.',
@@ -233,6 +237,8 @@ export function SalesScreen() {
   const { companyId, user } = useCompanySession();
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [role, setRole] = useState<SalesRole>(null);
+  const [permissions, setPermissions] = useState<Permissions | undefined>(undefined);
+  const [branding, setBranding] = useState<Branding | undefined>(undefined);
   const [customers, setCustomers] = useState<MasterRecord[]>([]);
   const [warehouses, setWarehouses] = useState<MasterRecord[]>([]);
   const [products, setProducts] = useState<ProductRecord[]>([]);
@@ -262,6 +268,7 @@ export function SalesScreen() {
       .then((data) => {
         if (!active) return;
         setRole(data.role);
+        setPermissions(data.permissions);
         setCustomers(data.customers);
         setWarehouses(data.warehouses);
         setProducts(data.products);
@@ -274,6 +281,9 @@ export function SalesScreen() {
       .catch(() => {
         if (active) setState('error');
       });
+    companyRepository().branding(companyId)
+      .then((loaded) => { if (active) setBranding(loaded); })
+      .catch(() => undefined);
     return () => {
       active = false;
       mounted.current = false;
@@ -502,7 +512,7 @@ export function SalesScreen() {
         </Text>
 
         {success && <Text accessibilityRole="alert" style={styles.success}>{success}</Text>}
-        {lastInvoice && <InvoiceActions invoice={lastInvoice} />}
+        {lastInvoice && <InvoiceActions invoice={lastInvoice} branding={branding} />}
         {message && <Text accessibilityRole="alert" style={styles.error}>{message}</Text>}
         {state === 'loading' && <ActivityIndicator style={styles.loading} color="#246BFD" size="large" />}
         {state === 'error' && (
@@ -519,7 +529,7 @@ export function SalesScreen() {
                 قبل إنشاء فاتورة، أضف مخزناً ومنتجاً واحداً على الأقل من إدارة النشاط في الرئيسية.
               </Text>
             )}
-            {!canSell(role) && (
+            {!canSell(role, permissions) && (
               <Text style={styles.notice}>صلاحيتك الحالية لا تتيح إنشاء فواتير البيع.</Text>
             )}
 
@@ -661,7 +671,7 @@ export function SalesScreen() {
 
               <ActionButton
                 label={busy === 'sale' ? 'جارٍ حفظ الفاتورة وخصم المخزون...' : 'حفظ الفاتورة وخصم المخزون'}
-                disabled={busy !== null || !canSell(role) || !warehouseId || totals.itemCount === 0}
+                disabled={busy !== null || !canSell(role, permissions) || !warehouseId || totals.itemCount === 0}
                 onPress={() => void saveSale()}
               />
             </View>
@@ -671,7 +681,7 @@ export function SalesScreen() {
               <Text style={styles.detail}>
                 استخدمها للكمية الافتتاحية أو عند استلام بضاعة، وستُسجل كحركة مخزون في المخزن المختار أعلاه.
               </Text>
-              {!canManageStock(role) && (
+              {!canManageStock(role, permissions) && (
                 <Text style={styles.notice}>صلاحيتك الحالية لا تتيح إدخال المخزون.</Text>
               )}
               <Text style={styles.label}>المنتج</Text>
@@ -697,7 +707,7 @@ export function SalesScreen() {
               />
               <ActionButton
                 label={busy === 'stock' ? 'جارٍ إدخال المخزون...' : 'إضافة الكمية إلى المخزون'}
-                disabled={busy !== null || !canManageStock(role) || !warehouseId || !stockProductId}
+                disabled={busy !== null || !canManageStock(role, permissions) || !warehouseId || !stockProductId}
                 onPress={() => void saveStock()}
               />
             </View>
@@ -740,7 +750,7 @@ export function SalesScreen() {
                     {sale.status === 'returned' && (
                       <Text style={styles.returnedText}>هذه الفاتورة مرتجعة ورجعت كمياتها للمخزون.</Text>
                     )}
-                    <InvoiceActions invoice={sale} />
+                    <InvoiceActions invoice={sale} branding={branding} />
                     {sale.status === 'posted' && sale.remainingAmount > 0 && (
                       <View style={styles.paymentRow}>
                         <TextInput
@@ -779,7 +789,7 @@ export function SalesScreen() {
               {numberFormat.format(totals.itemCount)} صنف · متبقي {numberFormat.format(totals.remaining)} د.ع
             </Text>
           </View>
-          <Pressable accessibilityRole="button" disabled={busy !== null || !canSell(role)}
+          <Pressable accessibilityRole="button" disabled={busy !== null || !canSell(role, permissions)}
             onPress={() => void saveSale()} style={styles.stickySave}>
             <Text style={styles.stickySaveText}>{busy === 'sale' ? 'جارٍ الحفظ...' : 'حفظ الفاتورة'}</Text>
           </Pressable>

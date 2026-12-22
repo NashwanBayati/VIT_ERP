@@ -14,6 +14,7 @@ export type InventoryMovementType =
 
 export interface Company {
   name: string;
+  logoUrl?: string;
   country: 'IQ';
   currency: 'IQD';
   ownerId: string;
@@ -31,22 +32,41 @@ export interface CompanyLicense {
   expiresAt?: Timestamp;
 }
 
+export type PermissionKey =
+  | 'dashboard' | 'sales' | 'products' | 'inventory'
+  | 'customers' | 'suppliers' | 'expenses';
+export type Permissions = Record<PermissionKey, boolean>;
+
 export interface CompanyInvitation {
-  email: string;
   displayName: string;
+  workerId: string;
   role: Exclude<UserRole, 'owner'>;
-  companyId: string;
+  permissions: Permissions;
   status: 'pending' | 'accepted' | 'expired' | 'cancelled';
   createdBy: string;
   createdAt: Timestamp;
+  updatedAt: Timestamp;
   expiresAt: Timestamp;
+  acceptedBy?: string;
+  acceptedAt?: Timestamp;
+}
+
+/** Private company data; only owner/admin may read it (companies/{id}/private/profile). */
+export interface CompanyPrivateProfile {
+  phone: string;
+  email: string;
+  address: string;
+  updatedAt: Timestamp;
 }
 
 export interface CompanyMember {
-  email: string;
+  email?: string;
+  workerId?: string;
   phoneNumber?: string;
   displayName: string;
   role: UserRole;
+  permissions?: Permissions;
+  invitationId?: string;
   status: RecordStatus;
   mustChangePassword?: boolean;
   createdAt: Timestamp;

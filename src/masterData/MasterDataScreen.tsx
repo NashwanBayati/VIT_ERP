@@ -36,7 +36,7 @@ export function MasterDataScreen({ kind }: { kind: MasterKind }) {
         const repository = masterDataRepository();
         const [page, allowed] = await Promise.all([
           repository.list(companyId, kind),
-          repository.canEdit(companyId, user.uid),
+          repository.canEdit(companyId, user.uid, kind),
         ]);
         if (!active) return;
         setRecords(page.records);

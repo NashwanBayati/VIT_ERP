@@ -2,6 +2,7 @@ import type { Firestore } from 'firebase/firestore';
 import { getFirebaseDb } from '../firebase';
 import { masterDataRepository } from '../masterData/repository';
 import { productRepository } from '../products/repository';
+import { normalizePermissions, type Permissions } from '../company/permissions';
 import {
   collection, doc, getDocFromServer, getDocsFromServer, limit, orderBy, query,
   runTransaction, serverTimestamp,
@@ -79,12 +80,19 @@ function roleOf(data: Record<string, unknown> | undefined): SalesRole {
     role === 'warehouse' || role === 'accounting' ? role : null;
 }
 
-export function canSell(role: SalesRole): boolean {
-  return role === 'owner' || role === 'admin' || role === 'sales';
+export function canSell(role: SalesRole, permissions?: Permissions): boolean {
+  return role === 'owner' || role === 'admin'
+    || (permissions ? permissions.sales : role === 'sales');
 }
 
-export function canManageStock(role: SalesRole): boolean {
-  return role === 'owner' || role === 'admin' || role === 'warehouse';
+export function canManageStock(role: SalesRole, permissions?: Permissions): boolean {
+  return role === 'owner' || role === 'admin'
+    || (permissions ? permissions.inventory : role === 'warehouse');
+}
+
+function memberAccess(data: Record<string, unknown> | undefined) {
+  const role = roleOf(data);
+  return { role, permissions: normalizePermissions(role ?? undefined, data?.permissions) };
 }
 
 export function createSalesRepository(db: Firestore) {
@@ -96,10 +104,15 @@ export function createSalesRepository(db: Firestore) {
       return roleOf(member.data());
     },
 
+    async access(companyId: string, userId: string) {
+      const member = await getDocFromServer(doc(db, ...company(companyId), 'members', userId));
+      return memberAccess(member.data());
+    },
+
     async load(companyId: string, userId?: string) {
-      const [role, customersPage, warehousesPage, productsPage, stockSnapshot, salesSnapshot] =
+      const [access, customersPage, warehousesPage, productsPage, stockSnapshot, salesSnapshot] =
         await Promise.all([
-          userId ? this.role(companyId, userId) : Promise.resolve(null),
+          userId ? this.access(companyId, userId) : Promise.resolve(null),
           masterDataRepository().list(companyId, 'customers'),
           masterDataRepository().list(companyId, 'warehouses'),
           productRepository().list(companyId),
@@ -178,7 +191,8 @@ export function createSalesRepository(db: Firestore) {
       }
 
       return {
-        role,
+        role: access?.role ?? null,
+        permissions: access?.permissions,
         customers: customersPage.records.filter((record) => !record.incomplete && record.values.status === 'active'),
         warehouses: warehousesPage.records.filter((record) => !record.incomplete && record.values.status === 'active'),
         products: productsPage.records.filter((record) => record.input.status === 'active'),
@@ -213,7 +227,7 @@ export function createSalesRepository(db: Firestore) {
           transaction.get(productRef),
           transaction.get(stockRef),
         ]);
-        if (!canManageStock(roleOf(member.data()))) {
+        if (!canManageStock(...Object.values(memberAccess(member.data())) as [SalesRole, Permissions])) {
           throw new SalesValidationError('صلاحيتك لا تتيح إدخال المخزون.');
         }
         if (!warehouse.exists() || warehouse.data().status !== 'active') {
@@ -291,7 +305,7 @@ export function createSalesRepository(db: Firestore) {
         const products = rest.slice(0, items.length);
         const stocks = rest.slice(items.length);
 
-        if (!canSell(roleOf(member.data()))) {
+        if (!canSell(...Object.values(memberAccess(member.data())) as [SalesRole, Permissions])) {
           throw new SalesValidationError('صلاحيتك لا تتيح إنشاء فواتير البيع.');
         }
         if (!warehouse.exists() || warehouse.data().status !== 'active') {
@@ -450,8 +464,8 @@ export function createSalesRepository(db: Firestore) {
       const expenseRef = doc(collection(db, ...company(companyId), 'expenses'));
       await runTransaction(db, async (transaction) => {
         const member = await transaction.get(memberRef);
-        const role = roleOf(member.data());
-        if (role !== 'owner' && role !== 'admin' && role !== 'accounting') {
+        const { role, permissions } = memberAccess(member.data());
+        if (role !== 'owner' && role !== 'admin' && !permissions.expenses) {
           throw new SalesValidationError('صلاحيتك لا تتيح تسجيل المصروفات.');
         }
         transaction.set(expenseRef, {
@@ -479,7 +493,7 @@ export function createSalesRepository(db: Firestore) {
         const [member, sale] = await Promise.all([
           transaction.get(memberRef), transaction.get(saleRef),
         ]);
-        if (!canSell(roleOf(member.data()))) {
+        if (!canSell(...Object.values(memberAccess(member.data())) as [SalesRole, Permissions])) {
           throw new SalesValidationError('صلاحيتك لا تتيح تسجيل الدفعات.');
         }
         if (!sale.exists() || sale.data().status !== 'posted') {
@@ -517,7 +531,7 @@ export function createSalesRepository(db: Firestore) {
         const [member, sale] = await Promise.all([
           transaction.get(memberRef), transaction.get(saleRef),
         ]);
-        if (!canSell(roleOf(member.data()))) {
+        if (!canSell(...Object.values(memberAccess(member.data())) as [SalesRole, Permissions])) {
           throw new SalesValidationError('صلاحيتك لا تتيح إرجاع الفواتير.');
         }
         if (!sale.exists() || sale.data().status !== 'posted') {

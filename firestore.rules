@@ -56,10 +56,46 @@ service cloud.firestore {
         );
     }
 
+    function memberData(companyId) {
+      return get(memberPath(companyId, request.auth.uid)).data;
+    }
+
+    function validPermissions(data) {
+      return data is map
+        && data.keys().hasOnly(['dashboard', 'sales', 'products', 'inventory',
+                                'customers', 'suppliers', 'expenses'])
+        && data.keys().hasAll(['dashboard', 'sales', 'products', 'inventory',
+                               'customers', 'suppliers', 'expenses'])
+        && data.dashboard is bool && data.sales is bool && data.products is bool
+        && data.inventory is bool && data.customers is bool
+        && data.suppliers is bool && data.expenses is bool;
+    }
+
+    // Checkbox permissions, with legacy role fallback for older members.
+    function hasPerm(companyId, perm) {
+      return isMember(companyId) && (
+        memberData(companyId).role in ['owner', 'admin']
+        || memberData(companyId).get('permissions', {}).get(perm, false) == true
+        || (memberData(companyId).role == 'sales'
+            && perm in ['dashboard', 'sales', 'products', 'inventory', 'customers'])
+        || (memberData(companyId).role == 'warehouse'
+            && perm in ['inventory', 'products'])
+        || (memberData(companyId).role == 'accounting'
+            && perm in ['dashboard', 'sales', 'expenses'])
+      );
+    }
+
+    function invitationPath(companyId, invitationId) {
+      return /databases/$(database)/documents/companies/$(companyId)/invitations/$(invitationId);
+    }
+
+    function validWorkerId(data) {
+      return data.workerId is string
+        && data.workerId.matches('^VIT-[A-Z0-9]{8}$');
+    }
+
     function canReadSales(companyId) {
-      return isMember(companyId)
-        && get(memberPath(companyId, request.auth.uid)).data.role
-          in ['owner', 'admin', 'sales', 'accounting', 'warehouse'];
+      return hasPerm(companyId, 'sales') || hasPerm(companyId, 'dashboard');
     }
 
     function isSuperAdmin() {
@@ -152,11 +188,11 @@ service cloud.firestore {
     }
 
     function canSell(companyId) {
-      return memberRole(companyId) in ['owner', 'admin', 'sales'];
+      return hasPerm(companyId, 'sales');
     }
 
     function canManageStock(companyId) {
-      return memberRole(companyId) in ['owner', 'admin', 'warehouse'];
+      return hasPerm(companyId, 'inventory');
     }
 
     function validSale(companyId, saleId, data) {
@@ -260,28 +296,135 @@ service cloud.firestore {
           && request.resource.data.country == 'IQ'
           && !('dashboardSalesV1Ready' in request.resource.data)
         ) || validTrialCompany(companyId, request.resource.data);
+      // Members may read the company doc (name/logo for invoices). Private
+      // contact data lives in private/profile, admin-only below.
       allow read: if isMember(companyId);
-      allow update: if isOwner(companyId)
+      allow update: if isCompanyAdmin(companyId)
         && request.resource.data.ownerId == resource.data.ownerId
         && request.resource.data.diff(resource.data).affectedKeys()
-          .hasOnly(['name', 'updatedAt']);
+          .hasOnly(['name', 'logoUrl', 'updatedAt'])
+        && requiredText(request.resource.data, 'name', 120)
+        && optionalText(request.resource.data, 'logoUrl', 500)
+        && (!('logoUrl' in request.resource.data)
+            || request.resource.data.logoUrl == ''
+            || request.resource.data.logoUrl.matches('^https://.*'))
+        && request.resource.data.updatedAt == request.time;
       allow delete: if isOwner(companyId);
 
+      match /private/{docId} {
+        allow read: if docId == 'profile' && isCompanyAdmin(companyId);
+        allow create, update: if docId == 'profile' && isCompanyAdmin(companyId)
+          && request.resource.data.keys().hasOnly(['phone', 'email', 'address', 'updatedAt'])
+          && optionalText(request.resource.data, 'phone', 40)
+          && optionalText(request.resource.data, 'email', 254)
+          && optionalText(request.resource.data, 'address', 300)
+          && request.resource.data.updatedAt == request.time;
+        allow delete: if false;
+      }
+
       match /members/{userId} {
-        allow read: if isMember(companyId);
-        allow create: if isTrialOwner(companyId) && userId == request.auth.uid
+        allow read: if isCompanyAdmin(companyId)
+          || (signedIn() && userId == request.auth.uid && isMember(companyId));
+        allow create: if (
+          isTrialOwner(companyId) && userId == request.auth.uid
           && !exists(/databases/$(database)/documents/companies/$(companyId))
           && getAfter(/databases/$(database)/documents/companies/$(companyId)).data.ownerId == request.auth.uid
           && request.resource.data.keys().hasOnly(['displayName', 'role', 'status', 'createdAt', 'updatedAt'])
           && request.resource.data.displayName == 'صاحب الشركة'
           && request.resource.data.role == 'owner' && request.resource.data.status == 'active'
-          && request.resource.data.createdAt == request.time && request.resource.data.updatedAt == request.time;
-        allow update, delete: if false;
+          && request.resource.data.createdAt == request.time && request.resource.data.updatedAt == request.time
+        ) || (
+          // Worker joining through a valid, unexpired, unconsumed invitation.
+          signedIn() && userId == request.auth.uid
+          && request.resource.data.keys().hasOnly([
+            'displayName', 'workerId', 'email', 'role', 'permissions', 'status',
+            'invitationId', 'createdAt', 'updatedAt'
+          ])
+          && request.resource.data.invitationId is string
+          && exists(invitationPath(companyId, request.resource.data.invitationId))
+          && get(invitationPath(companyId, request.resource.data.invitationId)).data.status == 'pending'
+          && get(invitationPath(companyId, request.resource.data.invitationId)).data.expiresAt > request.time
+          && request.resource.data.displayName
+            == get(invitationPath(companyId, request.resource.data.invitationId)).data.displayName
+          && request.resource.data.workerId
+            == get(invitationPath(companyId, request.resource.data.invitationId)).data.workerId
+          && validWorkerId(request.resource.data)
+          && request.resource.data.role
+            == get(invitationPath(companyId, request.resource.data.invitationId)).data.role
+          && request.resource.data.role != 'owner'
+          && request.resource.data.permissions
+            == get(invitationPath(companyId, request.resource.data.invitationId)).data.permissions
+          && validPermissions(request.resource.data.permissions)
+          && optionalText(request.resource.data, 'email', 254)
+          && request.resource.data.status == 'active'
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time
+          && getAfter(invitationPath(companyId, request.resource.data.invitationId)).data.status == 'accepted'
+          && getAfter(invitationPath(companyId, request.resource.data.invitationId)).data.acceptedBy == request.auth.uid
+          && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.companyId == companyId
+        );
+        // Admin may deactivate/reactivate a worker or change their checkbox
+        // permissions. The owner member can never be edited this way.
+        allow update: if isCompanyAdmin(companyId)
+          && resource.data.role != 'owner'
+          && userId != request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['status', 'permissions', 'role', 'updatedAt'])
+          && request.resource.data.status in ['active', 'inactive']
+          && request.resource.data.role in ['admin', 'sales', 'warehouse', 'accounting']
+          && (!('permissions' in request.resource.data)
+              || validPermissions(request.resource.data.permissions))
+          && request.resource.data.updatedAt == request.time;
+        allow delete: if false;
       }
 
       match /invitations/{invitationId} {
-        allow read: if isCompanyAdmin(companyId);
-        allow create, update, delete: if false;
+        // Knowing the unguessable invitation ID is the capability to read
+        // that one invitation; listing invitations is admin-only.
+        allow get: if signedIn();
+        allow list: if isCompanyAdmin(companyId);
+        allow create: if isCompanyAdmin(companyId)
+          && request.resource.data.keys().hasOnly([
+            'displayName', 'workerId', 'role', 'permissions', 'status',
+            'createdBy', 'createdAt', 'updatedAt', 'expiresAt'
+          ])
+          && requiredText(request.resource.data, 'displayName', 120)
+          && validWorkerId(request.resource.data)
+          && request.resource.data.role in ['sales', 'warehouse', 'accounting']
+          && validPermissions(request.resource.data.permissions)
+          && request.resource.data.status == 'pending'
+          && request.resource.data.createdBy == request.auth.uid
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time
+          && request.resource.data.expiresAt is timestamp
+          && request.resource.data.expiresAt > request.time
+          && request.resource.data.expiresAt <= request.time + duration.value(14, 'd');
+        allow update: if (
+          // Admin cancels a pending invitation.
+          isCompanyAdmin(companyId)
+          && resource.data.status == 'pending'
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['status', 'updatedAt'])
+          && request.resource.data.status == 'cancelled'
+          && request.resource.data.updatedAt == request.time
+        ) || (
+          // Invited worker consumes it exactly once, in the same transaction
+          // that creates their member doc with the invited permissions.
+          signedIn()
+          && resource.data.status == 'pending'
+          && resource.data.expiresAt > request.time
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['status', 'acceptedBy', 'acceptedAt', 'updatedAt'])
+          && request.resource.data.status == 'accepted'
+          && request.resource.data.acceptedBy == request.auth.uid
+          && request.resource.data.acceptedAt == request.time
+          && request.resource.data.updatedAt == request.time
+          && getAfter(memberPath(companyId, request.auth.uid)).data.invitationId == invitationId
+          && getAfter(memberPath(companyId, request.auth.uid)).data.permissions == resource.data.permissions
+          && getAfter(memberPath(companyId, request.auth.uid)).data.workerId == resource.data.workerId
+          && getAfter(memberPath(companyId, request.auth.uid)).data.status == 'active'
+        );
+        allow delete: if false;
       }
 
       match /sales/{saleId} {
@@ -336,8 +479,8 @@ service cloud.firestore {
       }
 
       match /expenses/{expenseId} {
-        allow read: if isMember(companyId);
-        allow create: if memberRole(companyId) in ['owner', 'admin', 'accounting']
+        allow read: if hasPerm(companyId, 'expenses') || hasPerm(companyId, 'dashboard');
+        allow create: if hasPerm(companyId, 'expenses')
           && request.resource.data.keys().hasOnly([
             'title', 'amount', 'category', 'note', 'createdBy',
             'createdAt', 'updatedAt'
@@ -380,7 +523,7 @@ service cloud.firestore {
 
       match /sequences/{sequenceId} {
         allow read: if sequenceId in ['products', 'sales'] && isMember(companyId);
-        allow create: if (sequenceId == 'products' && isCompanyAdmin(companyId)
+        allow create: if (sequenceId == 'products' && hasPerm(companyId, 'products')
             && request.resource.data.keys().hasOnly(['lastNumber', 'productId'])
             && request.resource.data.lastNumber == 100 && validSequenceWrite(companyId))
           || (sequenceId == 'sales' && canSell(companyId)
@@ -388,7 +531,7 @@ service cloud.firestore {
             && request.resource.data.lastNumber == 1000
             && request.resource.data.saleId is string
             && existsAfter(/databases/$(database)/documents/companies/$(companyId)/sales/$(request.resource.data.saleId)));
-        allow update: if (sequenceId == 'products' && isCompanyAdmin(companyId)
+        allow update: if (sequenceId == 'products' && hasPerm(companyId, 'products')
             && request.resource.data.keys().hasOnly(['lastNumber', 'productId'])
             && request.resource.data.lastNumber == resource.data.lastNumber + 1 && validSequenceWrite(companyId))
           || (sequenceId == 'sales' && canSell(companyId)
@@ -401,7 +544,7 @@ service cloud.firestore {
 
       match /products/{productId} {
         allow read: if isMember(companyId);
-        allow create: if isCompanyAdmin(companyId)
+        allow create: if hasPerm(companyId, 'products')
           && request.resource.data.keys().hasOnly([
             'name', 'unit', 'barcode', 'description', 'notes', 'categoryId',
             'purchasePrice', 'salePrice', 'minimumStock', 'status', 'sku',
@@ -414,7 +557,7 @@ service cloud.firestore {
           && request.resource.data.updatedAt == request.time
           && getAfter(sequencePath(companyId)).data.productId == productId
           && request.resource.data.sku == string(getAfter(sequencePath(companyId)).data.lastNumber);
-        allow update: if isCompanyAdmin(companyId)
+        allow update: if hasPerm(companyId, 'products')
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'name', 'unit', 'barcode', 'description', 'notes', 'categoryId',
             'purchasePrice', 'salePrice', 'minimumStock', 'status', 'updatedBy', 'updatedAt', 'imageId'
@@ -429,7 +572,7 @@ service cloud.firestore {
         allow read: if kind in ['customers', 'suppliers', 'warehouses']
           && isMember(companyId);
         allow create: if kind in ['customers', 'suppliers', 'warehouses']
-          && isCompanyAdmin(companyId)
+          && hasPerm(companyId, kind == 'warehouses' ? 'inventory' : kind)
           && request.resource.data.keys().hasOnly(masterKeys(kind).concat(
             kind == 'customers' ? ['createdAt', 'updatedAt', 'createdBy'] : ['createdAt', 'updatedAt']
           ))
@@ -441,7 +584,7 @@ service cloud.firestore {
           && request.resource.data.createdAt == request.time
           && request.resource.data.updatedAt == request.time;
         allow update: if kind in ['customers', 'suppliers', 'warehouses']
-          && isCompanyAdmin(companyId)
+          && hasPerm(companyId, kind == 'warehouses' ? 'inventory' : kind)
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(masterKeys(kind).concat(['updatedAt']))
           && validMaster(kind, request.resource.data)
           && (kind != 'customers' || request.resource.data.updatedBy == request.auth.uid)
@@ -452,8 +595,15 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
-      allow read, update: if signedIn() && request.auth.uid == userId;
-      allow create: if signedIn() && request.auth.uid == userId;
+      // Links a worker account to the shop they accepted an invitation to.
+      // The app verifies active membership before trusting this pointer.
+      allow read: if signedIn() && request.auth.uid == userId;
+      allow create, update: if signedIn() && request.auth.uid == userId
+        && request.resource.data.keys().hasOnly(['companyId', 'updatedAt'])
+        && request.resource.data.companyId is string
+        && request.resource.data.companyId.size() > 0
+        && request.resource.data.companyId.size() <= 150
+        && request.resource.data.updatedAt == request.time;
       allow delete: if false;
     }
   }

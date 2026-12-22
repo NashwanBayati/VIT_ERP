@@ -2,6 +2,7 @@ import type { Firestore } from 'firebase/firestore';
 import { getFirebaseDb } from '../firebase';
 import type { FormValues, MasterKind, MasterValues } from './definitions';
 import { definitions, validateMasterForm } from './definitions';
+import { normalizePermissions, type PermissionKey } from '../company/permissions';
 import {
   collection, deleteField, doc, documentId, getDocFromServer, getDocsFromServer, limit,
   orderBy, query, serverTimestamp, setDoc, startAfter, updateDoc,
@@ -35,10 +36,13 @@ function decode(kind: MasterKind, id: string, data: Record<string, unknown>): Ma
 
 export function createMasterDataRepository(db: Firestore, writeEnabled: boolean) {
   return {
-    async canEdit(companyId: string, userId: string): Promise<boolean> {
+    async canEdit(companyId: string, userId: string, kind: MasterKind = 'products'): Promise<boolean> {
       const member = await getDocFromServer(doc(db, 'companies', companyId, 'members', userId));
       const data = member.data();
-      return member.exists() && data?.status === 'active' && (data.role === 'owner' || data.role === 'admin');
+      if (!member.exists() || data?.status !== 'active') return false;
+      if (data.role === 'owner' || data.role === 'admin') return true;
+      const permission: PermissionKey = kind === 'warehouses' ? 'inventory' : kind;
+      return normalizePermissions(String(data.role ?? ''), data.permissions)[permission];
     },
     async list(companyId: string, kind: MasterKind, afterId?: string): Promise<MasterPage> {
       const base = collection(db, 'companies', companyId, kind);
@@ -50,9 +54,13 @@ export function createMasterDataRepository(db: Firestore, writeEnabled: boolean)
       if (kind === 'customers') {
         const editorIds = [...new Set(records.map((record) => record.updatedBy).filter((id): id is string => !!id))];
         const editors = await Promise.all(editorIds.map(async (id) => {
-          const member = await getDocFromServer(doc(db, 'companies', companyId, 'members', id));
-          const name = member.data()?.displayName;
-          return [id, typeof name === 'string' && name.trim() ? name.trim() : 'غير متاح'] as const;
+          try {
+            const member = await getDocFromServer(doc(db, 'companies', companyId, 'members', id));
+            const name = member.data()?.displayName;
+            return [id, typeof name === 'string' && name.trim() ? name.trim() : 'غير متاح'] as const;
+          } catch {
+            return [id, 'غير متاح'] as const;
+          }
         }));
         const names = new Map(editors);
         for (const record of records) {

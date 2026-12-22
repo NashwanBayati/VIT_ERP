@@ -43,23 +43,29 @@ service cloud.firestore {
       return /databases/$(database)/documents/companies/$(companyId)/members/$(userId);
     }
 
+    // One exists()+get() for the caller's own member doc; {} when absent.
+    // Repeated get() calls in every write of a transaction can exhaust
+    // Firestore's document-access limit (20 per multi-document transaction)
+    // and reject the whole transaction with permission-denied.
+    function ownMemberData(companyId) {
+      let path = memberPath(companyId, request.auth.uid);
+      return (signedIn() && exists(path)) ? get(path).data : {};
+    }
+
     function isMember(companyId) {
-      return signedIn()
-        && exists(memberPath(companyId, request.auth.uid))
-        && get(memberPath(companyId, request.auth.uid)).data.status == 'active';
+      return ownMemberData(companyId).get('status', '') == 'active';
     }
 
     function isOwner(companyId) {
-      return isMember(companyId)
-        && get(memberPath(companyId, request.auth.uid)).data.role == 'owner';
+      let member = ownMemberData(companyId);
+      return member.get('status', '') == 'active'
+        && member.get('role', '') == 'owner';
     }
 
     function isCompanyAdmin(companyId) {
-      return isOwner(companyId)
-        || (
-          isMember(companyId)
-          && get(memberPath(companyId, request.auth.uid)).data.role == 'admin'
-        );
+      let member = ownMemberData(companyId);
+      return member.get('status', '') == 'active'
+        && member.get('role', '') in ['owner', 'admin'];
     }
 
     function memberData(companyId) {
@@ -105,6 +111,58 @@ service cloud.firestore {
     function validWorkerId(data) {
       return data.workerId is string
         && data.workerId.matches('^VIT-[A-Z0-9]{8}$');
+    }
+
+    // Worker joining through a valid, unexpired, unconsumed invitation.
+    // The invitation is read once into `inv` (and once after the write into
+    // `invAfter`) instead of a get() per compared field, which together with
+    // the invitation update and the users link exceeded the transaction
+    // document-access limit and denied every invitation acceptance.
+    function validInvitationJoin(companyId, data) {
+      let invPath = invitationPath(companyId, data.invitationId);
+      let inv = get(invPath).data;
+      let invAfter = getAfter(invPath).data;
+      return data.keys().hasOnly([
+          'displayName', 'workerId', 'recoveryWhatsApp', 'email', 'role', 'permissions', 'status',
+          'invitationId', 'createdAt', 'updatedAt'
+        ])
+        && optionalText(data, 'recoveryWhatsApp', 20)
+        && data.invitationId is string
+        && inv.status == 'pending'
+        && inv.expiresAt > request.time
+        && data.displayName == inv.displayName
+        && data.workerId == inv.workerId
+        && validWorkerId(data)
+        && data.role == inv.role
+        && data.role != 'owner'
+        && data.permissions == inv.permissions
+        && validPermissions(data.permissions)
+        && optionalText(data, 'email', 254)
+        && data.status == 'active'
+        && data.createdAt == request.time
+        && data.updatedAt == request.time
+        && invAfter.status == 'accepted'
+        && invAfter.acceptedBy == request.auth.uid
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.companyId == companyId;
+    }
+
+    // Invited worker consumes the invitation exactly once, in the same
+    // transaction that creates their member doc with the invited data.
+    function validInvitationAccept(companyId, invitationId) {
+      let memberAfter = getAfter(memberPath(companyId, request.auth.uid)).data;
+      return signedIn()
+        && resource.data.status == 'pending'
+        && resource.data.expiresAt > request.time
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['status', 'acceptedBy', 'acceptedAt', 'updatedAt'])
+        && request.resource.data.status == 'accepted'
+        && request.resource.data.acceptedBy == request.auth.uid
+        && request.resource.data.acceptedAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && memberAfter.invitationId == invitationId
+        && memberAfter.permissions == resource.data.permissions
+        && memberAfter.workerId == resource.data.workerId
+        && memberAfter.status == 'active';
     }
 
     function canReadSales(companyId) {
@@ -425,8 +483,13 @@ service cloud.firestore {
       }
 
       match /members/{userId} {
-        allow read: if isSuperAdmin() || isCompanyAdmin(companyId)
-          || (signedIn() && userId == request.auth.uid && isMember(companyId));
+        // A signed-in user may always read their own member doc (it may not
+        // exist yet): accepting an invitation reads it first to check for an
+        // existing membership, and requiring isMember() here denied that
+        // read for every new worker, aborting the acceptance transaction
+        // with permission-denied before anything was written.
+        allow read: if (signedIn() && userId == request.auth.uid)
+          || isCompanyAdmin(companyId) || isSuperAdmin();
         allow create: if (
           isTrialOwner(companyId) && userId == request.auth.uid
           && !exists(/databases/$(database)/documents/companies/$(companyId))
@@ -436,35 +499,8 @@ service cloud.firestore {
           && request.resource.data.role == 'owner' && request.resource.data.status == 'active'
           && request.resource.data.createdAt == request.time && request.resource.data.updatedAt == request.time
         ) || (
-          // Worker joining through a valid, unexpired, unconsumed invitation.
           signedIn() && userId == request.auth.uid
-          && request.resource.data.keys().hasOnly([
-            'displayName', 'workerId', 'recoveryWhatsApp', 'email', 'role', 'permissions', 'status',
-            'invitationId', 'createdAt', 'updatedAt'
-          ])
-          && optionalText(request.resource.data, 'recoveryWhatsApp', 20)
-          && request.resource.data.invitationId is string
-          && exists(invitationPath(companyId, request.resource.data.invitationId))
-          && get(invitationPath(companyId, request.resource.data.invitationId)).data.status == 'pending'
-          && get(invitationPath(companyId, request.resource.data.invitationId)).data.expiresAt > request.time
-          && request.resource.data.displayName
-            == get(invitationPath(companyId, request.resource.data.invitationId)).data.displayName
-          && request.resource.data.workerId
-            == get(invitationPath(companyId, request.resource.data.invitationId)).data.workerId
-          && validWorkerId(request.resource.data)
-          && request.resource.data.role
-            == get(invitationPath(companyId, request.resource.data.invitationId)).data.role
-          && request.resource.data.role != 'owner'
-          && request.resource.data.permissions
-            == get(invitationPath(companyId, request.resource.data.invitationId)).data.permissions
-          && validPermissions(request.resource.data.permissions)
-          && optionalText(request.resource.data, 'email', 254)
-          && request.resource.data.status == 'active'
-          && request.resource.data.createdAt == request.time
-          && request.resource.data.updatedAt == request.time
-          && getAfter(invitationPath(companyId, request.resource.data.invitationId)).data.status == 'accepted'
-          && getAfter(invitationPath(companyId, request.resource.data.invitationId)).data.acceptedBy == request.auth.uid
-          && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.companyId == companyId
+          && validInvitationJoin(companyId, request.resource.data)
         );
         // Admin may deactivate/reactivate a worker or change their checkbox
         // permissions. The owner member can never be edited this way.
@@ -518,23 +554,7 @@ service cloud.firestore {
             .hasOnly(['status', 'updatedAt'])
           && request.resource.data.status == 'cancelled'
           && request.resource.data.updatedAt == request.time
-        ) || (
-          // Invited worker consumes it exactly once, in the same transaction
-          // that creates their member doc with the invited permissions.
-          signedIn()
-          && resource.data.status == 'pending'
-          && resource.data.expiresAt > request.time
-          && request.resource.data.diff(resource.data).affectedKeys()
-            .hasOnly(['status', 'acceptedBy', 'acceptedAt', 'updatedAt'])
-          && request.resource.data.status == 'accepted'
-          && request.resource.data.acceptedBy == request.auth.uid
-          && request.resource.data.acceptedAt == request.time
-          && request.resource.data.updatedAt == request.time
-          && getAfter(memberPath(companyId, request.auth.uid)).data.invitationId == invitationId
-          && getAfter(memberPath(companyId, request.auth.uid)).data.permissions == resource.data.permissions
-          && getAfter(memberPath(companyId, request.auth.uid)).data.workerId == resource.data.workerId
-          && getAfter(memberPath(companyId, request.auth.uid)).data.status == 'active'
-        );
+        ) || validInvitationAccept(companyId, invitationId);
         allow delete: if false;
       }
 

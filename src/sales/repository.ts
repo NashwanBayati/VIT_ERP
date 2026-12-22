@@ -234,6 +234,8 @@ export function createSalesRepository(db: Firestore) {
           total: data.total,
           paidAmount: data.paidAmount,
           remainingAmount: data.remainingAmount,
+          tipAmount: isNonNegativeInteger(data.tipAmount) ? data.tipAmount : 0,
+          servedByName: typeof data.servedByName === 'string' ? data.servedByName : undefined,
           itemCount: items.length,
           status: data.status === 'returned' || data.status === 'cancelled' || data.status === 'draft' ? data.status : 'posted',
           createdAt: typeof createdAt?.toDate === 'function' ? createdAt.toDate() : undefined,

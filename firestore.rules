@@ -17,10 +17,15 @@ service cloud.firestore {
     function validTrialCompany(companyId, data) {
       return isTrialOwner(companyId)
         && data.keys().hasOnly([
-          'name', 'country', 'currency', 'ownerId', 'licenseLimit', 'licensesUsed',
+          'name', 'ownerUsername', 'onboardingStatus', 'onboardingStep',
+          'country', 'currency', 'ownerId', 'licenseLimit', 'licensesUsed',
           'status', 'createdAt', 'updatedAt', 'trialStartedAt', 'trialEndsAt'
         ])
-        && data.name == 'شركة تجريبية'
+        && requiredText(data, 'name', 120)
+        && (!('ownerUsername' in data)
+            || data.ownerUsername.matches('^[a-z0-9][a-z0-9._-]{2,23}$'))
+        && data.onboardingStatus == 'pending'
+        && data.onboardingStep == 0
         && data.country == 'IQ' && data.currency == 'IQD'
         && data.ownerId == request.auth.uid
         && data.licenseLimit == 1 && data.licensesUsed == 1 && data.status == 'active'
@@ -372,9 +377,15 @@ service cloud.firestore {
         || isCompanyAdmin(companyId)
         && request.resource.data.ownerId == resource.data.ownerId
         && request.resource.data.diff(resource.data).affectedKeys()
-          .hasOnly(['name', 'logoUrl', 'updatedAt'])
+          .hasOnly(['name', 'logoUrl', 'onboardingStatus', 'onboardingStep', 'updatedAt'])
         && requiredText(request.resource.data, 'name', 120)
         && optionalText(request.resource.data, 'logoUrl', 500)
+        && (!('onboardingStatus' in request.resource.data)
+            || request.resource.data.onboardingStatus in ['pending', 'completed', 'skipped'])
+        && (!('onboardingStep' in request.resource.data)
+            || (request.resource.data.onboardingStep is int
+                && request.resource.data.onboardingStep >= 0
+                && request.resource.data.onboardingStep <= 3))
         && (!('logoUrl' in request.resource.data)
             || request.resource.data.logoUrl == ''
             || request.resource.data.logoUrl.matches('^https://.*'))
@@ -400,7 +411,7 @@ service cloud.firestore {
           && !exists(/databases/$(database)/documents/companies/$(companyId))
           && getAfter(/databases/$(database)/documents/companies/$(companyId)).data.ownerId == request.auth.uid
           && request.resource.data.keys().hasOnly(['displayName', 'role', 'status', 'createdAt', 'updatedAt'])
-          && request.resource.data.displayName == 'صاحب الشركة'
+          && requiredText(request.resource.data, 'displayName', 120)
           && request.resource.data.role == 'owner' && request.resource.data.status == 'active'
           && request.resource.data.createdAt == request.time && request.resource.data.updatedAt == request.time
         ) || (

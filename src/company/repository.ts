@@ -184,6 +184,31 @@ export function createCompanyRepository(db: Firestore) {
       });
     },
 
+    /** Save first-run guide progress together with the profile fields the
+     * owner entered in that step, so closing the app resumes where they left. */
+    async saveOnboarding(
+      companyId: string,
+      progress: { step: number; status: 'pending' | 'completed' | 'skipped' },
+      profile: CompanyProfile,
+    ): Promise<void> {
+      const name = profile.name.trim();
+      if (!name) throw new CompanyValidationError('أدخل اسم الشركة.');
+      await runTransaction(db, async (transaction) => {
+        transaction.update(companyDoc(companyId), {
+          name,
+          onboardingStep: Math.min(3, Math.max(0, Math.floor(progress.step))),
+          onboardingStatus: progress.status,
+          updatedAt: serverTimestamp(),
+        });
+        transaction.set(privateProfileDoc(companyId), {
+          phone: profile.phone.trim(),
+          email: profile.email.trim(),
+          address: profile.address.trim(),
+          updatedAt: serverTimestamp(),
+        });
+      });
+    },
+
     async listMembers(companyId: string): Promise<Member[]> {
       const snapshot = await getDocsFromServer(query(
         collection(db, 'companies', companyId, 'members'), limit(100),

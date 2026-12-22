@@ -18,7 +18,8 @@ import {
   type AuthUser,
 } from './src/auth';
 import { hasDemoCompanyAccess } from './src/data/companyAccess';
-import { getTrialCompany } from './src/data/trialCompany';
+import { getTrialCompany, type OwnerSetup } from './src/data/trialCompany';
+import { FirstRunOnboarding } from './src/onboarding/FirstRunOnboarding';
 import { getFirebaseApp } from './src/firebase';
 import { CompanySessionContext } from './src/session/CompanySession';
 import { companyRepository, parseInvite, workerLoginEmail, type InviteRef } from './src/company/repository';
@@ -50,11 +51,16 @@ export default function App({ children }: { children: ReactNode }) {
     role?: MemberRole;
     permissions?: Permissions;
     displayName?: string;
+    companyName?: string;
+    ownerUsername?: string;
+    onboardingStatus?: 'pending' | 'completed' | 'skipped';
+    onboardingStep?: number;
     message?: string;
   } | null>(null);
   const [checkAttempt, setCheckAttempt] = useState(0);
   const [authError, setAuthError] = useState<string | null>(null);
   const pendingInvite = useRef<InviteRef | null>(null);
+  const pendingOwnerSetup = useRef<OwnerSetup | null>(null);
   const [inviteFromLink, setInviteFromLink] = useState<InviteRef | null>(null);
 
   useEffect(() => {
@@ -118,7 +124,13 @@ export default function App({ children }: { children: ReactNode }) {
           ? { companyId: 'nashwan90-demo', trialEndsAt: undefined, role: 'owner' as MemberRole, permissions: ALL_PERMISSIONS }
           : null;
       }
-      const trial = await getTrialCompany(uid);
+      const usernameFromEmail = authUser!.email?.endsWith('@owners.vit-erp.app')
+        ? authUser!.email.slice(0, -'@owners.vit-erp.app'.length) : undefined;
+      const trial = await getTrialCompany(uid, {
+        ...pendingOwnerSetup.current,
+        username: pendingOwnerSetup.current?.username ?? usernameFromEmail,
+      });
+      pendingOwnerSetup.current = null;
       const member = await repo.myMember(trial.companyId, uid).catch(() => null);
       return {
         ...trial,
@@ -162,6 +174,7 @@ export default function App({ children }: { children: ReactNode }) {
         onError={setAuthError}
         inviteFromLink={inviteFromLink}
         onInvite={(invite) => { pendingInvite.current = invite; }}
+        onOwnerSetup={(setup) => { pendingOwnerSetup.current = setup; }}
       />
     );
   }
@@ -175,6 +188,20 @@ export default function App({ children }: { children: ReactNode }) {
         message={companyState.message}
         hasError={companyState.status === 'error'}
         onRetry={() => setCheckAttempt((attempt) => attempt + 1)}
+      />
+    );
+  }
+
+  if (companyState.role === 'owner' && companyState.onboardingStatus === 'pending') {
+    return (
+      <FirstRunOnboarding
+        companyId={companyState.companyId}
+        companyName={companyState.companyName ?? 'شركتي'}
+        username={companyState.ownerUsername}
+        initialStep={companyState.onboardingStep ?? 0}
+        onDone={(status) => setCompanyState((current) => current && ({
+          ...current, onboardingStatus: status, onboardingStep: 3,
+        }))}
       />
     );
   }
@@ -275,17 +302,20 @@ function LoginScreen({
   onError,
   inviteFromLink,
   onInvite,
+  onOwnerSetup,
 }: {
   error: string | null;
   onError: (message: string | null) => void;
   inviteFromLink: InviteRef | null;
   onInvite: (invite: InviteRef) => void;
+  onOwnerSetup: (setup: OwnerSetup) => void;
 }) {
   const [who, setWho] = useState<'owner' | 'worker'>(inviteFromLink ? 'worker' : 'owner');
   const [mode, setMode] = useState<'login' | 'register'>(inviteFromLink ? 'register' : 'login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
+  const [username, setUsername] = useState('');
   const [inviteText, setInviteText] = useState('');
   const [isBusy, setIsBusy] = useState(false);
 
@@ -310,14 +340,31 @@ function LoginScreen({
       // Worker logging in again needs no invite: the account is already
       // linked to the shop and the system recognises the permissions.
     }
+    if (who === 'owner') {
+      const cleanUsername = username.trim().toLowerCase().replace(/\s+/g, '-');
+      if (mode === 'register') {
+        if (!displayName.trim()) {
+          onError('أدخل اسم الشركة / المحل.');
+          return;
+        }
+        if (!/^[a-z0-9][a-z0-9._-]{2,23}$/.test(cleanUsername)) {
+          onError('اختر ID سهل الحفظ: 3 إلى 24 حرفاً إنجليزياً صغيراً أو رقماً، ويمكن استعمال - أو _ أو نقطة. مثال: ahmed-shop');
+          return;
+        }
+        loginEmail = `${cleanUsername}@owners.vit-erp.app`;
+        onOwnerSetup({ companyName: displayName.trim(), username: cleanUsername });
+      } else if (loginEmail && !loginEmail.includes('@')) {
+        loginEmail = `${loginEmail.toLowerCase()}@owners.vit-erp.app`;
+      }
+    }
     const needsName = mode === 'register' && who === 'owner';
     if ((who === 'owner' && !loginEmail) || password.length < 6 || (needsName && !displayName.trim())) {
       onError(
         mode === 'register'
-          ? 'أدخل الاسم وكلمة المرور (6 أحرف على الأقل).'
+          ? 'أدخل اسم الشركة وID الدخول وكلمة المرور (6 أحرف على الأقل).'
           : who === 'worker'
             ? 'أدخل ID العامل وكلمة المرور (6 أحرف على الأقل).'
-            : 'أدخل البريد الإلكتروني وكلمة المرور (6 أحرف على الأقل).',
+            : 'أدخل ID الدخول أو البريد الإلكتروني وكلمة المرور (6 أحرف على الأقل).',
       );
       return;
     }
@@ -343,7 +390,10 @@ function LoginScreen({
         await signInWithEmail(loginEmail, password);
       }
     } catch (requestError: unknown) {
-      onError(authErrorMessage(requestError));
+      const code = (requestError as { code?: string })?.code ?? '';
+      onError(who === 'owner' && mode === 'register' && code.includes('email-already-in-use')
+        ? 'هذا الـID مستخدم من شركة أخرى. اختر ID آخر سهل الحفظ.'
+        : authErrorMessage(requestError));
     } finally {
       setIsBusy(false);
     }
@@ -379,7 +429,7 @@ function LoginScreen({
         </View>
         <Text style={styles.loginCaption}>
           {who === 'owner'
-            ? 'صاحب المحل يدخل بإيميله، وإنشاء حساب جديد ينشئ شركته.'
+            ? 'حساب جديد: اسم الشركة وID سهل الحفظ وكلمة مرور. بعدها تدخل بالـID وكلمة المرور فقط.'
             : inviteFromLink
               ? `وصلتك دعوة من صاحب المحل${inviteFromLink.workerId ? `، وID العامل الخاص بك هو ${inviteFromLink.workerId}` : ''}. ضع كلمة مرورك لتفعيل حسابك.`
               : 'أول مرة تحتاج رابط دعوة صاحب المحل. بعدها تدخل بـID العامل وكلمة مرورك فقط.'}
@@ -420,22 +470,37 @@ function LoginScreen({
           </Pressable>
         </View>
         {mode === 'register' && who === 'owner' && (
-          <TextInput
-            onChangeText={setDisplayName}
-            placeholder="الاسم"
-            placeholderTextColor={colors.muted}
-            style={styles.loginInput}
-            textAlign="right"
-            value={displayName}
-          />
+          <>
+            <TextInput
+              onChangeText={setDisplayName}
+              placeholder="اسم الشركة / المحل"
+              placeholderTextColor={colors.muted}
+              style={styles.loginInput}
+              textAlign="right"
+              value={displayName}
+            />
+            <TextInput
+              autoCapitalize="none"
+              autoCorrect={false}
+              onChangeText={setUsername}
+              placeholder="ID سهل الحفظ (مثال: ahmed-shop)"
+              placeholderTextColor={colors.muted}
+              style={styles.loginInput}
+              textAlign="right"
+              value={username}
+            />
+            <Text style={styles.loginCaption}>
+              احفظ هذا الـID: ستدخل به مع كلمة المرور، ولا تحتاج إيميلاً.
+            </Text>
+          </>
         )}
-        {!(who === 'worker' && mode === 'register') && (
+        {!(who === 'worker' && mode === 'register') && !(who === 'owner' && mode === 'register') && (
           <TextInput
             autoCapitalize="none"
             autoComplete="email"
-            keyboardType={who === 'worker' ? 'default' : 'email-address'}
+            keyboardType="default"
             onChangeText={setEmail}
-            placeholder={who === 'worker' ? 'ID العامل (مثال: VIT-XXXXXX)' : 'البريد الإلكتروني'}
+            placeholder={who === 'worker' ? 'ID العامل (مثال: VIT-XXXXXX)' : 'ID الدخول أو البريد الإلكتروني'}
             placeholderTextColor={colors.muted}
             style={styles.loginInput}
             textAlign="right"

@@ -200,7 +200,7 @@ service cloud.firestore {
           'companyId', 'invoiceNumber', 'customerId', 'customerName', 'customerPhone', 'warehouseId',
           'warehouseName', 'status', 'items', 'subtotal', 'discount', 'total',
           'paidAmount', 'remainingAmount', 'cashAmount', 'creditAmount', 'createdBy',
-          'soldAt', 'createdAt', 'updatedAt'
+          'soldAt', 'createdAt', 'updatedAt', 'dueDate'
         ])
         && data.keys().hasAll([
           'companyId', 'invoiceNumber', 'customerName', 'warehouseId', 'warehouseName',
@@ -233,6 +233,7 @@ service cloud.firestore {
         && data.creditAmount == data.remainingAmount
         && (data.remainingAmount == 0 || 'customerId' in data)
         && data.createdBy == request.auth.uid
+        && (!('dueDate' in data) || (data.dueDate is timestamp && data.remainingAmount > 0))
         && data.soldAt == request.time
         && data.createdAt == request.time
         && data.updatedAt == request.time
@@ -452,6 +453,13 @@ service cloud.firestore {
               && request.resource.data.cashAmount == request.resource.data.paidAmount
               && request.resource.data.creditAmount == request.resource.data.remainingAmount
               && request.resource.data.paidAmount >= resource.data.paidAmount
+              && request.resource.data.updatedAt == request.time)
+            || (resource.data.status == 'posted'
+              && resource.data.remainingAmount > 0
+              && request.resource.data.diff(resource.data).affectedKeys()
+                .hasOnly(['dueDate', 'updatedAt'])
+              && (!('dueDate' in request.resource.data)
+                  || request.resource.data.dueDate is timestamp)
               && request.resource.data.updatedAt == request.time)
           );
         allow delete: if false;

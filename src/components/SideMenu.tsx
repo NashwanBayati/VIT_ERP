@@ -20,7 +20,7 @@ type MenuSection = {
   icon: string;
   href?: string;
   children?: MenuChild[];
-  permission?: PermissionKey;
+  permission?: PermissionKey | PermissionKey[];
   adminOnly?: boolean;
 };
 
@@ -55,6 +55,13 @@ const SECTIONS: MenuSection[] = [
     children: [
       { label: 'كل العملاء / البحث', href: '/master-data/customers' },
       { label: 'إنشاء عميل جديد', href: '/master-data/customers', actionNew: true },
+    ],
+  },
+  {
+    id: 'debts', permission: ['sales', 'customers'], label: 'ديون الزبائن', icon: '◉',
+    children: [
+      { label: 'كل الديون والتنبيهات', href: '/debts' },
+      { label: 'الديون المتأخرة', href: '/debts' },
     ],
   },
   {
@@ -94,6 +101,7 @@ function sectionForPath(pathname: string): string {
   if (pathname.includes('/warehouses')) return 'inventory';
   if (pathname.includes('/customers')) return 'customers';
   if (pathname.includes('/suppliers')) return 'suppliers';
+  if (pathname.startsWith('/debts')) return 'debts';
   if (pathname.startsWith('/workers')) return 'workers';
   if (pathname.startsWith('/profile')) return 'profile';
   return 'home';
@@ -104,7 +112,10 @@ export function AppShell({ children }: { children: ReactNode }) {
   const admin = isCompanyAdmin(session);
   const allowedSections = SECTIONS.filter((section) =>
     (admin || !section.adminOnly)
-    && (!section.permission || session.permissions[section.permission]));
+    && (!section.permission
+      || (Array.isArray(section.permission)
+        ? section.permission.some((key) => session.permissions[key])
+        : session.permissions[section.permission])));
   const { width } = useWindowDimensions();
   const wide = width >= 900;
   const pathname = usePathname() ?? '/';

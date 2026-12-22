@@ -4,8 +4,8 @@ import { masterDataRepository } from '../masterData/repository';
 import { productRepository } from '../products/repository';
 import { normalizePermissions, type Permissions } from '../company/permissions';
 import {
-  collection, doc, getDocFromServer, getDocsFromServer, limit, orderBy, query,
-  runTransaction, serverTimestamp,
+  collection, deleteField, doc, getDocFromServer, getDocsFromServer, limit, orderBy, query,
+  runTransaction, serverTimestamp, Timestamp, updateDoc,
 } from './firestoreApi';
 
 export type SalesRole = 'owner' | 'admin' | 'sales' | 'warehouse' | 'accounting' | null;
@@ -30,8 +30,10 @@ export type InvoiceItem = {
 export type RecentSale = {
   id: string;
   invoiceNumber: string;
+  customerId?: string;
   customerName: string;
   customerPhone?: string;
+  dueDate?: Date;
   warehouseName: string;
   items: InvoiceItem[];
   subtotal: number;
@@ -54,6 +56,7 @@ export type CreateSaleInput = {
   items: SaleItemInput[];
   discount: number;
   paidAmount: number;
+  dueDate?: Date;
 };
 
 export class SalesValidationError extends Error {}
@@ -151,6 +154,7 @@ export function createSalesRepository(db: Firestore) {
           !isNonNegativeInteger(data.remainingAmount)
         ) continue;
         const createdAt = data.createdAt as { toDate?: () => Date } | undefined;
+        const dueDate = data.dueDate as { toDate?: () => Date } | undefined;
         const items: InvoiceItem[] = Array.isArray(data.items)
           ? data.items.flatMap((entry) => {
             if (!entry || typeof entry !== 'object') return [];
@@ -175,7 +179,9 @@ export function createSalesRepository(db: Firestore) {
         sales.push({
           id: item.id,
           invoiceNumber: data.invoiceNumber,
+          customerId: typeof data.customerId === 'string' ? data.customerId : undefined,
           customerName: typeof data.customerName === 'string' ? data.customerName : 'بدون عميل',
+          dueDate: typeof dueDate?.toDate === 'function' ? dueDate.toDate() : undefined,
           customerPhone: typeof data.customerPhone === 'string' ? data.customerPhone : undefined,
           warehouseName: typeof data.warehouseName === 'string' ? data.warehouseName : '',
           items,
@@ -377,6 +383,8 @@ export function createSalesRepository(db: Firestore) {
           ...(input.customerId ? { customerId: input.customerId } : {}),
           customerName,
           ...(customerPhone ? { customerPhone } : {}),
+          ...(remainingAmount > 0 && input.dueDate
+            ? { dueDate: Timestamp.fromDate(input.dueDate) } : {}),
           warehouseId: input.warehouseId,
           warehouseName,
           status: 'posted',
@@ -416,8 +424,10 @@ export function createSalesRepository(db: Firestore) {
         return {
           id: saleRef.id,
           invoiceNumber,
+          customerId: input.customerId,
           customerName,
           customerPhone,
+          dueDate: remainingAmount > 0 ? input.dueDate : undefined,
           warehouseName,
           items: saleItems.map(({ available: _available, ...item }) => item),
           subtotal,
@@ -431,6 +441,31 @@ export function createSalesRepository(db: Firestore) {
         };
       });
     },
+    async setDueDate(
+      companyId: string, userId: string, saleId: string, dueDate: Date | null,
+    ): Promise<void> {
+      const memberRef = doc(db, ...company(companyId), 'members', userId);
+      const saleRef = doc(db, ...company(companyId), 'sales', saleId);
+      await runTransaction(db, async (transaction) => {
+        const [member, sale] = await Promise.all([
+          transaction.get(memberRef), transaction.get(saleRef),
+        ]);
+        const access = memberAccess(member.data());
+        if (!canSell(access.role, access.permissions)) {
+          throw new SalesValidationError('صلاحيتك لا تتيح تعيين تاريخ الاستحقاق.');
+        }
+        if (!sale.exists() || sale.data().status !== 'posted'
+          || !isNonNegativeInteger(sale.data().remainingAmount)
+          || sale.data().remainingAmount === 0) {
+          throw new SalesValidationError('هذه الفاتورة ليس عليها مبلغ متبقٍ.');
+        }
+        transaction.update(saleRef, {
+          dueDate: dueDate ? Timestamp.fromDate(dueDate) : deleteField(),
+          updatedAt: serverTimestamp(),
+        });
+      });
+    },
+
     async loadExpenses(companyId: string) {
       const snapshot = await getDocsFromServer(query(
         collection(db, ...company(companyId), 'expenses'),
@@ -440,6 +475,7 @@ export function createSalesRepository(db: Firestore) {
         const data = item.data();
         if (typeof data.title !== 'string' || !isNonNegativeInteger(data.amount)) return [];
         const createdAt = data.createdAt as { toDate?: () => Date } | undefined;
+        const dueDate = data.dueDate as { toDate?: () => Date } | undefined;
         return [{
           id: item.id,
           title: data.title,

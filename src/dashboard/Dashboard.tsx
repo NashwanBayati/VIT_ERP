@@ -173,7 +173,19 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
         .reduce((sum, expense) => sum + expense.amount, 0);
       return { income, expenses, net: income - expenses };
     };
+    const debtNow = Date.now();
+    const openDebts = sales.filter((sale) => sale.remainingAmount > 0);
+    const overdue = openDebts.filter((sale) => sale.dueDate && sale.dueDate.getTime() < debtNow);
+    const dueSoon = openDebts.filter((sale) => sale.dueDate
+      && sale.dueDate.getTime() >= debtNow
+      && sale.dueDate.getTime() <= debtNow + 3 * 24 * 60 * 60 * 1000);
     return {
+      debtAlert: {
+        overdueTotal: overdue.reduce((sum, sale) => sum + sale.remainingAmount, 0),
+        overdueCount: overdue.length,
+        dueSoonTotal: dueSoon.reduce((sum, sale) => sum + sale.remainingAmount, 0),
+        dueSoonCount: dueSoon.length,
+      },
       month: periodSummary('month'),
       year: periodSummary('year'),
       todayTotal: today.reduce((sum, s) => sum + s.total, 0),
@@ -280,6 +292,26 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
             </View>
           </View>
         </View>
+
+        {data && (stats.debtAlert.overdueCount > 0 || stats.debtAlert.dueSoonCount > 0) && (
+          <Pressable accessibilityRole="button" style={styles.debtAlert}
+            onPress={() => router.push('/debts' as never)}>
+            <Text style={styles.debtAlertTitle}>تنبيه ديون الزبائن</Text>
+            {stats.debtAlert.overdueCount > 0 && (
+              <Text style={styles.debtAlertOverdue}>
+                متأخر: {nf.format(stats.debtAlert.overdueTotal)} د.ع
+                ({nf.format(stats.debtAlert.overdueCount)} فاتورة)
+              </Text>
+            )}
+            {stats.debtAlert.dueSoonCount > 0 && (
+              <Text style={styles.debtAlertSoon}>
+                يستحق خلال 3 أيام: {nf.format(stats.debtAlert.dueSoonTotal)} د.ع
+                ({nf.format(stats.debtAlert.dueSoonCount)} فاتورة)
+              </Text>
+            )}
+            <Text style={styles.debtAlertLink}>افتح قائمة الديون ‹</Text>
+          </Pressable>
+        )}
 
         <Text style={styles.section}>ملخص الشهر والسنة</Text>
         <View style={styles.grid}>
@@ -459,6 +491,11 @@ const styles = StyleSheet.create({
   heroStat: { flex: 1, backgroundColor: 'rgba(255,255,255,0.14)', borderRadius: 14, padding: 12, alignItems: 'center' },
   heroStatValue: { color: '#fff', fontSize: 15, fontWeight: '800', textAlign: 'center' },
   heroStatLabel: { color: '#D9E5FF', fontSize: 11, marginTop: 3 },
+  debtAlert: { backgroundColor: '#FFF4E0', borderColor: '#E8A33D', borderWidth: 1, borderRadius: 18, padding: 16, marginTop: 16 },
+  debtAlertTitle: { color: '#14213D', fontSize: 16, fontWeight: '900', textAlign: 'right', writingDirection: 'rtl' },
+  debtAlertOverdue: { color: '#B3261E', fontWeight: '900', textAlign: 'right', writingDirection: 'rtl', marginTop: 7 },
+  debtAlertSoon: { color: '#A85B16', fontWeight: '900', textAlign: 'right', writingDirection: 'rtl', marginTop: 5 },
+  debtAlertLink: { color: '#246BFD', fontWeight: '800', textAlign: 'right', writingDirection: 'rtl', marginTop: 9 },
   periodCard: { flexGrow: 1, flexBasis: '46%', minWidth: 160, backgroundColor: '#fff', borderRadius: 20, padding: 16, borderColor: '#E8ECF3', borderWidth: 1 },
   periodTitle: { color: '#14213D', fontSize: 16, fontWeight: '900', textAlign: 'right', writingDirection: 'rtl', marginBottom: 8 },
   periodRow: { flexDirection: 'row-reverse', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 6 },

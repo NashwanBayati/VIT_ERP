@@ -249,6 +249,7 @@ export function SalesScreen() {
   const [quantities, setQuantities] = useState<Record<string, string>>({});
   const [discount, setDiscount] = useState('');
   const [paid, setPaid] = useState('');
+  const [dueDays, setDueDays] = useState(0);
   const [stockProductId, setStockProductId] = useState('');
   const [productSearch, setProductSearch] = useState('');
   const [paymentAmounts, setPaymentAmounts] = useState<Record<string, string>>({});
@@ -386,11 +387,13 @@ export function SalesScreen() {
           .filter((item) => item.quantity > 0),
         discount: parseAmount(discount),
         paidAmount: parseAmount(paid),
+        dueDate: dueDays > 0 ? new Date(Date.now() + dueDays * 24 * 60 * 60 * 1000) : undefined,
       });
       if (!mounted.current) return;
       setQuantities({});
       setDiscount('');
       setPaid('');
+      setDueDays(0);
       setLastInvoice(result);
       setSuccess(
         `تم حفظ الفاتورة ${result.invoiceNumber} في قاعدة البيانات بمبلغ ${numberFormat.format(result.total)} د.ع` +
@@ -662,6 +665,27 @@ export function SalesScreen() {
                 disabled={totals.total <= 0}
                 onPress={() => setPaid(String(totals.total))}
               />
+
+              {totals.remaining > 0 && (
+                <>
+                  <Text style={styles.label}>تاريخ استحقاق المتبقي (اختياري)</Text>
+                  <View style={styles.chips}>
+                    {[
+                      { label: 'بدون تاريخ', days: 0 },
+                      { label: 'بعد 7 أيام', days: 7 },
+                      { label: 'بعد 14 يوماً', days: 14 },
+                      { label: 'بعد 30 يوماً', days: 30 },
+                    ].map((option) => (
+                      <Chip
+                        key={option.days}
+                        label={option.label}
+                        active={dueDays === option.days}
+                        onPress={() => setDueDays(option.days)}
+                      />
+                    ))}
+                  </View>
+                </>
+              )}
 
               <View style={styles.totals}>
                 <Text style={styles.totalLine}>المجموع قبل الخصم: {numberFormat.format(totals.subtotal)} د.ع</Text>

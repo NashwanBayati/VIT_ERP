@@ -9,7 +9,7 @@
             "googleServicesFile": "./google-services.json",
             "package": "com.vit.erp",
             "predictiveBackGestureEnabled": false,
-            "versionCode": 110
+            "versionCode": 111
         },
         "experiments": {
             "baseUrl": "/VIT_ERP"
@@ -38,7 +38,7 @@
         "scheme": "vit",
         "slug": "VIT",
         "userInterfaceStyle": "light",
-        "version": "1.1.0",
+        "version": "1.1.1",
         "web": {
             "bundler": "metro",
             "favicon": "./assets/favicon.png",

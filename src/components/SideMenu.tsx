@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Animated,
   Image,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -130,7 +131,12 @@ function ConnectionBanner() {
   const [online, setOnline] = useState(true);
   const [pendingCount, setPendingCount] = useState(0);
   useEffect(() => {
-    if (typeof window !== 'undefined' && typeof navigator !== 'undefined') {
+    // Web only: on Android/iPhone `window` exists as the global object but
+    // has no addEventListener, so calling it crashes the shell after login
+    // ("undefined is not a function"). Native relies on pending-sync count.
+    if (Platform.OS === 'web' && typeof window !== 'undefined'
+      && typeof window.addEventListener === 'function'
+      && typeof navigator !== 'undefined') {
       const update = () => setOnline(navigator.onLine);
       update();
       window.addEventListener('online', update);

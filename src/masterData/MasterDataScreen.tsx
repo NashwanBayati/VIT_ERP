@@ -7,6 +7,22 @@ import { MASTER_DATA_WRITES_ENABLED, masterDataRepository, type MasterRecord } f
 
 type LoadState = 'loading' | 'ready' | 'error';
 
+const fieldIcons: Record<string, string> = {
+  phoneNumber: '📞', address: '📍', email: '✉️', businessName: '🏢',
+  customerCategory: '🏷️', creditLimit: '💳', notes: '📝', code: '🔢',
+  sku: '🔢', barcode: '🧾', unit: '📐', purchasePrice: '💰',
+  salePrice: '🏷️', minimumStock: '⚠️', itemType: '🗂️',
+};
+
+function formatValue(name: string, value: string | number | undefined): string {
+  if (value === undefined || value === '') return '—';
+  if (name === 'creditLimit' || name === 'purchasePrice' || name === 'salePrice') {
+    const number = Number(value);
+    if (Number.isFinite(number)) return `${number.toLocaleString('en-US')} د.ع`;
+  }
+  return String(value);
+}
+
 export function MasterDataScreen({ kind }: { kind: MasterKind }) {
   const { companyId, user } = useCompanySession();
   const definition = definitions[kind];
@@ -231,8 +247,23 @@ export function MasterDataScreen({ kind }: { kind: MasterKind }) {
         keyExtractor={(item) => item.id}
         keyboardShouldPersistTaps="handled"
         ListHeaderComponent={header}
-        renderItem={({ item }) => (
-          <View style={styles.card}>
+        renderItem={({ item }) => {
+          const primaryField = kind === 'customers'
+            ? (item.values.creditLimit ? 'creditLimit' : 'phoneNumber')
+            : kind === 'warehouses' ? 'code' : 'phoneNumber';
+          const primaryDefinition = definition.fields.find((field) => field.name === primaryField);
+          const tiles = definition.fields
+            .filter((field) => field.name !== 'name' && field.name !== primaryField && item.values[field.name])
+            .map((field) => ({
+              icon: fieldIcons[field.name] ?? '📌',
+              label: field.label,
+              value: formatValue(field.name, item.values[field.name]),
+            }));
+          if (kind === 'customers') {
+            tiles.push({ icon: '👤', label: 'آخر تعديل بواسطة', value: item.editorName ?? 'غير مسجل' });
+          }
+          return (
+          <View style={styles.bigCard}>
             <View style={styles.navRow}>
               <Pressable accessibilityRole="button" accessibilityLabel="السجل التالي"
                 disabled={safeIndex >= visibleRecords.length - 1 && !nextId}
@@ -254,28 +285,50 @@ export function MasterDataScreen({ kind }: { kind: MasterKind }) {
                 <Text style={styles.secondaryText}>‹ السابق</Text>
               </Pressable>
             </View>
-            <Text style={styles.cardTitle}>{definition.icon} {item.values.name || 'اسم غير متاح'}</Text>
-            <Text style={styles.detail}>
-              ID: {item.id}{item.values.code ? ` · الكود: ${item.values.code}` : ''}
-            </Text>
+            <View style={styles.idRow}>
+              <Text style={[styles.statusPill, item.values.status === 'active' ? styles.statusActive : styles.statusInactive]}>
+                {item.values.status === 'active' ? '● نشط' : '● غير نشط'}
+              </Text>
+              <Text style={styles.idPill}>ID: {item.id}{item.values.code ? ` · الكود: ${item.values.code}` : ''}</Text>
+            </View>
             {item.incomplete && <Text style={styles.error}>بيانات هذا السجل غير مكتملة؛ يلزم التحقق منها قبل التعديل.</Text>}
-            {!item.incomplete && <Text style={styles.muted}>{item.values.status === 'active' ? 'نشط' : 'غير نشط'}</Text>}
-            {kind === 'customers' && <Text style={styles.detail}>آخر تعديل بواسطة: {item.editorName ?? 'غير مسجل'}</Text>}
-            {definition.fields.filter((field) => field.name !== 'name' && item.values[field.name]).map((field) => (
-              <Text key={field.name} style={styles.detail}>{field.label}: {item.values[field.name]}</Text>
-            ))}
+            <View style={styles.hero}>
+              <View style={styles.heroIconBox}>
+                <Text style={styles.heroEmoji}>{definition.icon}</Text>
+              </View>
+              <View style={styles.primaryBox}>
+                <Text style={styles.primaryLabel}>
+                  {fieldIcons[primaryField] ?? '📌'} {primaryDefinition?.label ?? 'الأهم'}
+                </Text>
+                <Text style={styles.primaryValue}>{formatValue(primaryField, item.values[primaryField])}</Text>
+              </View>
+            </View>
+            <Text style={styles.bigName}>{item.values.name || 'اسم غير متاح'}</Text>
+            <Text style={styles.bigSubtitle}>{definition.singular}</Text>
+            {tiles.length > 0 && (
+              <View style={styles.tileGrid}>
+                {tiles.map((tile) => (
+                  <View key={tile.label} style={styles.tile}>
+                    <Text style={styles.tileIcon}>{tile.icon}</Text>
+                    <Text style={styles.tileLabel}>{tile.label}</Text>
+                    <Text style={styles.tileValue}>{tile.value}</Text>
+                  </View>
+                ))}
+              </View>
+            )}
             {canEdit && !item.incomplete && (
               <Pressable accessibilityRole="button" onPress={() => {
                 setEditingId(item.id);
                 setForm({ ...item.values });
                 setMessage(null);
                 listRef.current?.scrollToOffset({ offset: 0, animated: true });
-              }} style={styles.secondaryButton}>
-                <Text style={styles.secondaryText}>تعديل {definition.singular}</Text>
+              }} style={styles.primaryButton}>
+                <Text style={styles.primaryButtonText}>✏️ تعديل {definition.singular}</Text>
               </Pressable>
             )}
           </View>
-        )}
+          );
+        }}
         ListFooterComponent={loadState === 'ready' && nextId ? (
           <Pressable accessibilityRole="button" disabled={moreBusy} onPress={() => void loadMore()} style={styles.secondaryButton}>
             <Text style={styles.secondaryText}>{moreBusy ? 'جارٍ التحميل...' : 'عرض المزيد'}</Text>
@@ -329,4 +382,24 @@ const styles = StyleSheet.create({
     color: '#14213D', textAlign: 'right', fontSize: 16,
     backgroundColor: '#FFFFFF', marginTop: 14,
   },
+
+  bigCard: { backgroundColor: '#FFFFFF', borderRadius: 22, padding: 16, marginTop: 14, borderWidth: 1, borderColor: '#E3EBF7', shadowColor: '#246BFD', shadowOpacity: 0.08, shadowRadius: 14, shadowOffset: { width: 0, height: 6 }, elevation: 3 },
+  idRow: { flexDirection: 'row-reverse', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 12 },
+  statusPill: { fontWeight: '800', fontSize: 14, overflow: 'hidden', borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6 },
+  statusActive: { color: '#0B7A43', backgroundColor: '#E4F7EC' },
+  statusInactive: { color: '#B3261E', backgroundColor: '#FDECEA' },
+  idPill: { color: '#43516A', backgroundColor: '#EEF4FF', fontWeight: '700', fontSize: 12, overflow: 'hidden', borderRadius: 999, paddingHorizontal: 10, paddingVertical: 6 },
+  hero: { flexDirection: 'row-reverse', gap: 12 },
+  heroIconBox: { flex: 1.1, minHeight: 150, backgroundColor: '#EEF5FF', borderRadius: 18, alignItems: 'center', justifyContent: 'center', padding: 10 },
+  heroEmoji: { fontSize: 78 },
+  primaryBox: { flex: 1, backgroundColor: '#246BFD', borderRadius: 18, padding: 14, justifyContent: 'center' },
+  primaryLabel: { color: '#DCE9FF', fontWeight: '800', fontSize: 15, textAlign: 'right' },
+  primaryValue: { color: '#FFFFFF', fontWeight: '900', fontSize: 24, textAlign: 'right', marginTop: 5 },
+  bigName: { color: '#14213D', fontSize: 25, fontWeight: '900', textAlign: 'right', marginTop: 16 },
+  bigSubtitle: { color: '#718096', fontSize: 16, fontWeight: '700', textAlign: 'right', marginTop: 4 },
+  tileGrid: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 10, marginTop: 14 },
+  tile: { width: '48%', flexGrow: 1, backgroundColor: '#F8FAFF', borderWidth: 1, borderColor: '#E8EEF7', borderRadius: 16, padding: 14, alignItems: 'flex-end' },
+  tileIcon: { fontSize: 26, marginBottom: 6 },
+  tileLabel: { color: '#718096', fontSize: 13, fontWeight: '800', textAlign: 'right' },
+  tileValue: { color: '#14213D', fontSize: 17, fontWeight: '900', textAlign: 'right', marginTop: 3 },
 });

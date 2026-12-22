@@ -22,7 +22,7 @@ const fields: { key: keyof ProductInput; label: string; required?: boolean; nume
   { key: 'notes', label: 'ملاحظات', multiline: true },
 ];
 
-function ProductImage({ companyId, productId, imageId }: { companyId: string; productId: string; imageId: string }) {
+function ProductImage({ companyId, productId, imageId, large = false }: { companyId: string; productId: string; imageId: string; large?: boolean }) {
   const [image, setImage] = useState<{ uri: string; dispose: () => void } | null>(null);
   const [error, setError] = useState(false);
   useEffect(() => {
@@ -35,7 +35,7 @@ function ProductImage({ companyId, productId, imageId }: { companyId: string; pr
   }, [companyId, productId, imageId]);
   if (error) return <Text style={styles.error}>تعذر تحميل الصورة. تحقق من الاتصال والصلاحيات.</Text>;
   if (!image) return <ActivityIndicator color="#246BFD" />;
-  return <Image source={{ uri: image.uri }} style={styles.image} accessibilityLabel="صورة المنتج" />;
+  return <Image source={{ uri: image.uri }} style={large ? styles.imageLarge : styles.image} accessibilityLabel="صورة المنتج" resizeMode="contain" />;
 }
 
 function Button({ label, onPress, disabled = false, secondary = false }: {
@@ -45,6 +45,11 @@ function Button({ label, onPress, disabled = false, secondary = false }: {
     style={[secondary ? styles.secondaryButton : styles.button, disabled && styles.disabled]} onPress={onPress}>
     <Text style={secondary ? styles.secondaryText : styles.buttonText}>{label}</Text>
   </Pressable>;
+}
+
+function formatNumber(value: string | number | undefined): string {
+  const number = Number(value ?? 0);
+  return Number.isFinite(number) ? number.toLocaleString('en-US') : String(value ?? '—');
 }
 
 export function ProductScreen() {
@@ -271,8 +276,25 @@ export function ProductScreen() {
       <FlatList ref={listRef} contentContainerStyle={styles.content}
         data={state === 'ready' && currentRecord ? [currentRecord] : []}
         keyExtractor={(item) => item.id} keyboardShouldPersistTaps="handled" ListHeaderComponent={header}
-        renderItem={({ item }) => (
-          <View style={styles.card}>
+        renderItem={({ item }) => {
+          const stockEntries = stockSummaryFor(item.id);
+          const totalStock = stockEntries.reduce((sum, entry) => sum + entry.quantity, 0);
+          const isService = item.input.itemType === 'service';
+          const categoryName = categories.find((category) => category.id === item.input.categoryId)?.name
+            ?? (item.input.categoryId ? 'غير متاح' : 'بدون تصنيف');
+          const tiles: { icon: string; label: string; value: string }[] = [
+            { icon: '🧾', label: 'الباركود', value: item.input.barcode || '—' },
+            { icon: '🗂️', label: 'التصنيف', value: categoryName },
+            { icon: '📐', label: 'الوحدة', value: item.input.unit || '—' },
+            { icon: '💰', label: 'سعر الشراء', value: item.input.purchasePrice ? `${formatNumber(item.input.purchasePrice)} د.ع` : '—' },
+            { icon: '⚠️', label: 'الحد الأدنى للمخزون', value: item.input.minimumStock ? `${formatNumber(item.input.minimumStock)} ${item.input.unit}` : '—' },
+            { icon: '🏷️', label: 'النوع', value: isService ? 'خدمة بدون مخزون' : 'منتج يخصم مخزون' },
+            ...(item.input.description ? [{ icon: '📝', label: 'الوصف', value: item.input.description }] : []),
+            ...(item.input.notes ? [{ icon: '🗒️', label: 'ملاحظات', value: item.input.notes }] : []),
+            { icon: '👤', label: 'آخر تعديل بواسطة', value: item.editorName ?? 'غير مسجل' },
+          ];
+          return (
+          <View style={styles.bigCard}>
             <View style={styles.navRow}>
               <Pressable accessibilityRole="button" accessibilityLabel="المنتج التالي"
                 disabled={safeIndex >= visibleRecords.length - 1 && !nextId}
@@ -294,28 +316,63 @@ export function ProductScreen() {
                 <Text style={styles.secondaryText}>‹ السابق</Text>
               </Pressable>
             </View>
-            <Text style={styles.cardTitle}>
-              {item.input.itemType === 'service' ? '🛎️' : '📦'} {item.input.name}
-            </Text>
-            <Text style={styles.detail}>SKU: {item.sku} · ID: {item.id}</Text>
-            <Text style={styles.detail}>النوع: {item.input.itemType === 'service' ? 'خدمة بدون مخزون' : 'منتج يخصم مخزون'}</Text>
-            {item.input.itemType !== 'service' && (
-              <Text style={styles.detail}>
-                🏬 المخزون: {stockSummaryFor(item.id)
-                  .map((entry) => `${entry.name}: ${entry.quantity}`).join(' · ') || 'لا مخزون'}
-                {' '}{item.input.unit}
+            <View style={styles.idRow}>
+              <Text style={[styles.statusPill, item.input.status === 'active' ? styles.statusActive : styles.statusInactive]}>
+                {item.input.status === 'active' ? '● متاح' : '● غير نشط'}
               </Text>
+              <Text style={styles.idPill}>ID: {item.id} · SKU: {item.sku}</Text>
+            </View>
+            <View style={styles.hero}>
+              <View style={styles.heroImage}>
+                {item.imageId
+                  ? <ProductImage key={item.imageId} companyId={companyId} productId={item.id} imageId={item.imageId} large />
+                  : <Text style={styles.heroEmoji}>{isService ? '🛎️' : '📦'}</Text>}
+              </View>
+              <View style={styles.heroSide}>
+                <View style={styles.priceBox}>
+                  <Text style={styles.priceLabel}>🏷️ سعر البيع</Text>
+                  <Text style={styles.priceValue}>{formatNumber(item.input.salePrice)} د.ع</Text>
+                </View>
+                <View style={styles.stockBox}>
+                  <Text style={styles.stockLabel}>📦 المخزون</Text>
+                  {isService
+                    ? <Text style={styles.stockValue}>خدمة{'
+'}بدون مخزون</Text>
+                    : <>
+                        <Text style={styles.stockValue}>{formatNumber(totalStock)} {item.input.unit}</Text>
+                        <Text style={[styles.stockState, totalStock > 0 ? styles.stockOk : styles.stockLow]}>
+                          {totalStock > 0 ? '● متوفر' : '● غير متوفر / نقص'}
+                        </Text>
+                      </>}
+                </View>
+              </View>
+            </View>
+            <Text style={styles.bigName}>{item.input.name}</Text>
+            <Text style={styles.bigSubtitle}>{categoryName} · {isService ? 'خدمة' : 'منتج'}</Text>
+            {!isService && stockEntries.length > 0 && (
+              <View style={styles.warehouseBox}>
+                <Text style={styles.warehouseTitle}>🏬 المخزون حسب المخزن</Text>
+                {stockEntries.map((entry) => (
+                  <View key={entry.name} style={styles.warehouseRow}>
+                    <Text style={styles.warehouseQty}>{formatNumber(entry.quantity)} {item.input.unit}</Text>
+                    <Text style={styles.warehouseName}>{entry.name}</Text>
+                  </View>
+                ))}
+              </View>
             )}
-            <Text style={styles.detail}>الوحدة: {item.input.unit}</Text>
-            <Text style={styles.detail}>التصنيف: {categories.find((category) => category.id === item.input.categoryId)?.name ?? (item.input.categoryId ? 'غير متاح' : 'بدون تصنيف')}</Text>
-            <Text style={styles.detail}>الحالة: {item.input.status === 'active' ? 'نشط' : 'غير نشط'}</Text>
-            <Text style={styles.detail}>آخر تعديل بواسطة: {item.editorName ?? 'غير مسجل'}</Text>
-            {fields.filter((field) => !['name', 'unit'].includes(field.key) && item.input[field.key]).map((field) =>
-              <Text key={field.key} style={styles.detail}>{field.label}: {item.input[field.key]}</Text>)}
-            {item.imageId && <ProductImage key={item.imageId} companyId={companyId} productId={item.id} imageId={item.imageId} />}
-            {canEdit && <Button label="تعديل المنتج" onPress={() => startEditing(item)} disabled={!PRODUCT_WRITES_ENABLED} secondary />}
+            <View style={styles.tileGrid}>
+              {tiles.map((tile) => (
+                <View key={tile.label} style={styles.tile}>
+                  <Text style={styles.tileIcon}>{tile.icon}</Text>
+                  <Text style={styles.tileLabel}>{tile.label}</Text>
+                  <Text style={styles.tileValue}>{tile.value}</Text>
+                </View>
+              ))}
+            </View>
+            {canEdit && <Button label="✏️ تعديل المنتج" onPress={() => startEditing(item)} disabled={!PRODUCT_WRITES_ENABLED} />}
           </View>
-        )}
+          );
+        }}
         ListFooterComponent={state === 'ready' && nextId ? <Button label={moreBusy ? 'جارٍ التحميل...' : 'عرض المزيد'} onPress={() => void loadMore()} disabled={moreBusy} secondary /> : undefined}
       />
     </SafeAreaView>
@@ -362,4 +419,37 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16, paddingVertical: 13,
   },
   counter: { color: '#43516A', fontWeight: '800', fontSize: 15 },
+
+  bigCard: { backgroundColor: '#fff', borderRadius: 22, padding: 16, marginTop: 14, borderWidth: 1, borderColor: '#E3EBF7', shadowColor: '#246BFD', shadowOpacity: 0.08, shadowRadius: 14, shadowOffset: { width: 0, height: 6 }, elevation: 3 },
+  idRow: { flexDirection: 'row-reverse', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 12 },
+  statusPill: { fontWeight: '800', fontSize: 14, overflow: 'hidden', borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6 },
+  statusActive: { color: '#0B7A43', backgroundColor: '#E4F7EC' },
+  statusInactive: { color: '#B3261E', backgroundColor: '#FDECEA' },
+  idPill: { color: '#43516A', backgroundColor: '#EEF4FF', fontWeight: '700', fontSize: 12, overflow: 'hidden', borderRadius: 999, paddingHorizontal: 10, paddingVertical: 6 },
+  hero: { flexDirection: 'row-reverse', gap: 12 },
+  heroImage: { flex: 1.25, minHeight: 190, backgroundColor: '#EEF5FF', borderRadius: 18, alignItems: 'center', justifyContent: 'center', padding: 10 },
+  heroEmoji: { fontSize: 92 },
+  imageLarge: { width: '100%', height: 190, borderRadius: 14 },
+  heroSide: { flex: 1, gap: 12 },
+  priceBox: { backgroundColor: '#246BFD', borderRadius: 18, padding: 14, flex: 1, justifyContent: 'center' },
+  priceLabel: { color: '#DCE9FF', fontWeight: '800', fontSize: 15, textAlign: 'right' },
+  priceValue: { color: '#FFFFFF', fontWeight: '900', fontSize: 27, textAlign: 'right', marginTop: 4 },
+  stockBox: { backgroundColor: '#F4F8FF', borderWidth: 1, borderColor: '#DCE9FF', borderRadius: 18, padding: 14, flex: 1, justifyContent: 'center' },
+  stockLabel: { color: '#43516A', fontWeight: '800', fontSize: 15, textAlign: 'right' },
+  stockValue: { color: '#14213D', fontWeight: '900', fontSize: 24, textAlign: 'right', marginTop: 4 },
+  stockState: { fontWeight: '800', fontSize: 14, textAlign: 'right', marginTop: 4 },
+  stockOk: { color: '#0B7A43' },
+  stockLow: { color: '#B3261E' },
+  bigName: { color: '#14213D', fontSize: 25, fontWeight: '900', textAlign: 'right', marginTop: 16 },
+  bigSubtitle: { color: '#718096', fontSize: 16, fontWeight: '700', textAlign: 'right', marginTop: 4 },
+  warehouseBox: { backgroundColor: '#F8FAFF', borderRadius: 16, padding: 14, marginTop: 14 },
+  warehouseTitle: { color: '#14213D', fontWeight: '900', fontSize: 16, textAlign: 'right', marginBottom: 8 },
+  warehouseRow: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 5, borderTopWidth: 1, borderTopColor: '#E8EEF7' },
+  warehouseName: { color: '#43516A', fontSize: 15, fontWeight: '700', textAlign: 'right', flex: 1 },
+  warehouseQty: { color: '#14213D', fontSize: 15, fontWeight: '900' },
+  tileGrid: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 10, marginTop: 14 },
+  tile: { width: '48%', flexGrow: 1, backgroundColor: '#F8FAFF', borderWidth: 1, borderColor: '#E8EEF7', borderRadius: 16, padding: 14, alignItems: 'flex-end' },
+  tileIcon: { fontSize: 26, marginBottom: 6 },
+  tileLabel: { color: '#718096', fontSize: 13, fontWeight: '800', textAlign: 'right' },
+  tileValue: { color: '#14213D', fontSize: 17, fontWeight: '900', textAlign: 'right', marginTop: 3 },
 });

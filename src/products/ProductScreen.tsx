@@ -297,7 +297,7 @@ export function ProductScreen() {
             { icon: '👤', label: 'آخر تعديل بواسطة', value: item.editorName ?? 'غير مسجل' },
           ];
           return (
-          <View style={styles.bigCard}>
+          <View style={styles.bigCard} accessibilityLabel="بطاقة منتج موحدة">
             <View style={styles.navRow}>
               <Pressable accessibilityRole="button" accessibilityLabel="المنتج التالي"
                 disabled={safeIndex >= visibleRecords.length - 1 && !nextId}

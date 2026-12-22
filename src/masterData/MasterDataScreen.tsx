@@ -267,7 +267,7 @@ export function MasterDataScreen({ kind }: { kind: MasterKind }) {
             tiles.push({ icon: '👤', label: 'آخر تعديل بواسطة', value: item.editorName ?? 'غير مسجل' });
           }
           return (
-          <View style={styles.bigCard}>
+          <View style={styles.bigCard} accessibilityLabel="بطاقة سجل موحدة">
             <View style={styles.navRow}>
               <Pressable accessibilityRole="button" accessibilityLabel="السجل التالي"
                 disabled={safeIndex >= visibleRecords.length - 1 && !nextId}

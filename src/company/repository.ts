@@ -36,7 +36,21 @@ export type CompanyProfile = {
   phone: string;
   email: string;
   address: string;
+  /** WhatsApp number registered for password-recovery verification.
+   * Stored normalised (9647xxxxxxxxx) in the private profile and in
+   * recoveryContacts/{uid} for the server-side recovery function. */
+  recoveryWhatsApp: string;
 };
+
+/** Normalise an Iraqi WhatsApp number to 9647xxxxxxxxx digits.
+ * Accepts 0770..., +964770..., 964770..., 00964770... Returns '' if
+ * the number does not look like an Iraqi mobile. */
+export function normalizeWhatsApp(raw: string): string {
+  let digits = raw.replace(/[^0-9]/g, '');
+  if (digits.startsWith('00964')) digits = digits.slice(2);
+  if (digits.startsWith('0')) digits = `964${digits.slice(1)}`;
+  return /^9647[0-9]{9}$/.test(digits) ? digits : '';
+}
 
 export type InviteRef = { companyId: string; token: string; workerId?: string };
 
@@ -161,15 +175,22 @@ export function createCompanyRepository(db: Firestore) {
         phone: text(privateData.phone),
         email: text(privateData.email),
         address: text(privateData.address),
+        recoveryWhatsApp: text(privateData.recoveryWhatsApp),
       };
     },
 
-    async saveProfile(companyId: string, profile: CompanyProfile): Promise<void> {
+    async saveProfile(companyId: string, profile: CompanyProfile, uid?: string): Promise<void> {
       const name = profile.name.trim();
       if (!name) throw new CompanyValidationError('أدخل اسم الشركة.');
       const logoUrl = profile.logoUrl.trim();
       if (logoUrl && !/^https:\/\//.test(logoUrl)) {
         throw new CompanyValidationError('رابط اللوغو يجب أن يبدأ بـ https://');
+      }
+      const recoveryWhatsApp = profile.recoveryWhatsApp.trim()
+        ? normalizeWhatsApp(profile.recoveryWhatsApp)
+        : '';
+      if (profile.recoveryWhatsApp.trim() && !recoveryWhatsApp) {
+        throw new CompanyValidationError('رقم واتساب التحقق غير صحيح. اكتبه مثل 07701234567.');
       }
       await runTransaction(db, async (transaction) => {
         transaction.update(companyDoc(companyId), {
@@ -179,8 +200,20 @@ export function createCompanyRepository(db: Firestore) {
           phone: profile.phone.trim(),
           email: profile.email.trim(),
           address: profile.address.trim(),
+          recoveryWhatsApp,
           updatedAt: serverTimestamp(),
         });
+        if (uid) {
+          // Server-only lookup for WhatsApp password recovery: the
+          // recovery Cloud Function finds the account by this number.
+          // Rules let only the account owner write their own contact.
+          transaction.set(doc(db, 'recoveryContacts', uid), {
+            phone: recoveryWhatsApp,
+            companyId,
+            role: 'owner',
+            updatedAt: serverTimestamp(),
+          });
+        }
       });
     },
 
@@ -204,6 +237,7 @@ export function createCompanyRepository(db: Firestore) {
           phone: profile.phone.trim(),
           email: profile.email.trim(),
           address: profile.address.trim(),
+          recoveryWhatsApp: normalizeWhatsApp(profile.recoveryWhatsApp ?? ''),
           updatedAt: serverTimestamp(),
         });
       });
@@ -246,6 +280,7 @@ export function createCompanyRepository(db: Firestore) {
       displayName: string,
       permissions: Permissions,
       makeAdmin = false,
+      recoveryWhatsAppRaw = '',
     ): Promise<InviteRef> {
       const name = displayName.trim();
       if (!name) throw new CompanyValidationError('أدخل اسم العامل.');
@@ -256,9 +291,16 @@ export function createCompanyRepository(db: Firestore) {
       const ref = doc(collection(db, 'companies', companyId, 'invitations'));
       const expiresAt = Timestamp.fromMillis(Date.now() + INVITE_DAYS * 24 * 60 * 60 * 1000);
       const workerId = generateWorkerId();
+      const recoveryWhatsApp = recoveryWhatsAppRaw.trim()
+        ? normalizeWhatsApp(recoveryWhatsAppRaw)
+        : '';
+      if (recoveryWhatsAppRaw.trim() && !recoveryWhatsApp) {
+        throw new CompanyValidationError('رقم واتساب العامل غير صحيح. اكتبه مثل 07701234567.');
+      }
       await setDoc(ref, {
         displayName: name,
         workerId,
+        recoveryWhatsApp,
         role: makeAdmin ? 'admin' : roleForPermissions(permissions),
         permissions: makeAdmin ? { ...ALL_PERMISSIONS } : permissions,
         status: 'pending',
@@ -328,6 +370,7 @@ export function createCompanyRepository(db: Firestore) {
         const memberData = {
           displayName: text(data.displayName) || 'عامل',
           workerId: text(data.workerId),
+          recoveryWhatsApp: text(data.recoveryWhatsApp),
           email: user.email ?? '',
           role: invitedRole,
           permissions,

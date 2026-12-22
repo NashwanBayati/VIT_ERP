@@ -2,6 +2,7 @@ import {
   createUserWithEmailAndPassword,
   onAuthStateChanged,
   signInWithEmailAndPassword,
+  sendPasswordResetEmail,
   signOut as firebaseSignOut,
   updateProfile,
 } from 'firebase/auth';
@@ -40,6 +41,14 @@ export async function registerWithEmail(
     email: result.user.email,
     phoneNumber: result.user.phoneNumber,
   };
+}
+
+/** Owner password reset: Firebase emails a reset link to the shop
+ * owner's real email address. Workers have no real email (synthetic
+ * worker-ID address), so they recover via manager/new invitation or
+ * the WhatsApp recovery flow instead. */
+export async function sendPasswordReset(email: string): Promise<void> {
+  await sendPasswordResetEmail(getFirebaseAuth(), email.trim());
 }
 
 export async function signOut(): Promise<void> {

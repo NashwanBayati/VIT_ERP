@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import {
   registerWithEmail,
+  sendPasswordReset,
   signInWithEmail,
   signOut,
   subscribeAuth,
@@ -22,7 +23,7 @@ import { getTrialCompany, type OwnerSetup } from './src/data/trialCompany';
 import { FirstRunOnboarding } from './src/onboarding/FirstRunOnboarding';
 import { getFirebaseApp } from './src/firebase';
 import { CompanySessionContext } from './src/session/CompanySession';
-import { companyRepository, parseInvite, workerLoginEmail, type InviteRef } from './src/company/repository';
+import { companyRepository, normalizeWhatsApp, parseInvite, workerLoginEmail, type InviteRef } from './src/company/repository';
 import { ALL_PERMISSIONS, type MemberRole, type Permissions } from './src/company/permissions';
 
 const colors = {
@@ -318,6 +319,114 @@ function LoginScreen({
   const [username, setUsername] = useState('');
   const [inviteText, setInviteText] = useState('');
   const [isBusy, setIsBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [showRecovery, setShowRecovery] = useState(false);
+  const [recoveryPhone, setRecoveryPhone] = useState('');
+  const [recoveryCode, setRecoveryCode] = useState('');
+  const [codeRequested, setCodeRequested] = useState(false);
+
+  const forgotPassword = async () => {
+    setNotice(null);
+    if (who === 'worker') {
+      setShowRecovery(true);
+      onError(null);
+      setNotice(
+        'العامل ما عنده إيميل حقيقي بالنظام. عندك طريقتين: كود تحقق على رقم الواتساب ' +
+        'المسجل عند صاحب المحل (بالأسفل)، أو تطلب من صاحب المحل/المدير دعوة جديدة ' +
+        'ويوقف حسابك القديم.',
+      );
+      return;
+    }
+    const target = email.trim();
+    if (!target || !target.includes('@')) {
+      onError('اكتب إيميلك أولاً في خانة البريد، وبعدها اضغط «نسيت كلمة المرور؟».');
+      return;
+    }
+    setIsBusy(true); onError(null);
+    try {
+      await sendPasswordReset(target);
+      setNotice(
+        `أرسلنا رابط إعادة تعيين كلمة المرور إلى ${target}. افتح الإيميل واضغط الرابط ` +
+        'وضع كلمة مرور جديدة، وبعدها سجّل الدخول بها. إذا ما وصلك، شيّك مجلد الرسائل غير المرغوبة.',
+      );
+    } catch (resetError: unknown) {
+      onError(authErrorMessage(resetError));
+    } finally { setIsBusy(false); }
+  };
+
+  // WhatsApp recovery: the registered number receives a verification
+  // code from the server function, which checks it against the number
+  // saved in the company profile / worker invitation. Sending needs a
+  // WhatsApp Business API provider configured on the server; until
+  // then the function answers not_configured and we say so honestly
+  // instead of pretending a code was sent.
+  const callRecovery = async (name: string, data: Record<string, string>) => {
+    const projectId = process.env.EXPO_PUBLIC_FIREBASE_PROJECT_ID ?? '';
+    const response = await fetch(
+      `https://us-central1-${projectId}.cloudfunctions.net/${name}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ data }),
+      },
+    );
+    const payload = await response.json().catch(() => null) as
+      { result?: Record<string, unknown>; error?: { message?: string } } | null;
+    if (!response.ok || !payload?.result) {
+      throw new Error(payload?.error?.message ?? `recovery-${response.status}`);
+    }
+    return payload.result;
+  };
+
+  const requestWhatsAppCode = async () => {
+    setNotice(null); onError(null);
+    const phone = normalizeWhatsApp(recoveryPhone);
+    if (!phone) {
+      onError('اكتب رقم الواتساب المسجل الصحيح، مثل 07701234567.');
+      return;
+    }
+    setIsBusy(true);
+    try {
+      const result = await callRecovery('requestWhatsAppPasswordRecovery', { phone });
+      if (result.status === 'sent') {
+        setCodeRequested(true);
+        setNotice('أرسلنا كود تحقق إلى رقم الواتساب المسجل. اكتبه هنا خلال 10 دقائق.');
+      } else {
+        setNotice(
+          'خدمة كود الواتساب بعدها غير مفعّلة (تحتاج ربط WhatsApp Business API). ' +
+          'حالياً: صاحب المحل يستعيد بالإيميل، والعامل يطلب دعوة جديدة من المدير.',
+        );
+      }
+    } catch {
+      setNotice(
+        'خدمة كود الواتساب بعدها غير مفعّلة (تحتاج ربط WhatsApp Business API ونشر دالة الاستعادة). ' +
+        'حالياً: صاحب المحل يستعيد بالإيميل، والعامل يطلب دعوة جديدة من المدير.',
+      );
+    } finally { setIsBusy(false); }
+  };
+
+  const verifyWhatsAppCode = async () => {
+    setNotice(null); onError(null);
+    const phone = normalizeWhatsApp(recoveryPhone);
+    if (!phone || recoveryCode.trim().length < 4) {
+      onError('اكتب رقم الواتساب المسجل وكود التحقق الذي وصلك.');
+      return;
+    }
+    setIsBusy(true);
+    try {
+      const result = await callRecovery('verifyWhatsAppPasswordRecovery', {
+        phone, code: recoveryCode.trim(),
+      });
+      if (result.status === 'verified' && typeof result.resetLink === 'string') {
+        setNotice('تم التحقق من رقمك ✓ نفتح لك رابط وضع كلمة مرور جديدة.');
+        await Linking.openURL(result.resetLink);
+      } else {
+        onError('الكود غير صحيح أو منتهي. اطلب كوداً جديداً وحاول مجدداً.');
+      }
+    } catch {
+      onError('تعذر التحقق من الكود. تأكد من الرقم والكود وحاول مجدداً.');
+    } finally { setIsBusy(false); }
+  };
 
   const submitLogin = async () => {
     let loginEmail = email.trim();
@@ -531,6 +640,70 @@ function LoginScreen({
             </Text>
           )}
         </Pressable>
+        {notice && <Text style={styles.loginNotice}>{notice}</Text>}
+        <Pressable
+          accessibilityRole="button"
+          disabled={isBusy}
+          onPress={() => void forgotPassword()}
+          style={styles.changePhoneButton}
+        >
+          <Text style={styles.forgotText}>نسيت كلمة المرور؟</Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => setShowRecovery(!showRecovery)}
+          style={styles.changePhoneButton}
+        >
+          <Text style={styles.changePhoneText}>الاستعادة برقم الواتساب المسجل</Text>
+        </Pressable>
+        {showRecovery && (
+          <View style={styles.recoveryBox}>
+            <Text style={styles.loginCaption}>
+              اكتب رقم الواتساب المسجل في حسابك (رقم صاحب المحل بملف الشركة، أو رقم
+              العامل عند الدعوة). إذا كان الرقم صحيحاً يصلك كود تحقق عبر واتساب.
+            </Text>
+            <TextInput
+              autoCapitalize="none"
+              keyboardType="phone-pad"
+              onChangeText={setRecoveryPhone}
+              placeholder="رقم الواتساب المسجل 07701234567"
+              placeholderTextColor={colors.muted}
+              style={styles.loginInput}
+              textAlign="right"
+              value={recoveryPhone}
+            />
+            <Pressable
+              accessibilityRole="button"
+              disabled={isBusy}
+              onPress={() => void requestWhatsAppCode()}
+              style={[styles.loginButton, isBusy && styles.loginButtonDisabled]}
+            >
+              <Text style={styles.loginButtonText}>أرسل كود التحقق عبر واتساب</Text>
+            </Pressable>
+            {codeRequested && (
+              <>
+                <TextInput
+                  autoCapitalize="none"
+                  keyboardType="number-pad"
+                  onChangeText={setRecoveryCode}
+                  placeholder="كود التحقق"
+                  placeholderTextColor={colors.muted}
+                  style={styles.loginInput}
+                  textAlign="center"
+                  value={recoveryCode}
+                />
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={isBusy}
+                  onPress={() => void verifyWhatsAppCode()}
+                  style={[styles.loginButton, isBusy && styles.loginButtonDisabled]}
+                >
+                  <Text style={styles.loginButtonText}>تحقق وضع كلمة مرور جديدة</Text>
+                </Pressable>
+              </>
+            )}
+          </View>
+        )}
       </View>
     </SafeAreaView>
   );
@@ -641,6 +814,17 @@ const styles = StyleSheet.create({
   changePhoneText: {
     color: colors.primary,
     fontSize: 13,
+  },
+  forgotText: {
+    color: colors.primary,
+    fontSize: 15,
+    fontWeight: '800',
+  },
+  recoveryBox: {
+    backgroundColor: colors.greenSoft,
+    borderRadius: 14,
+    marginTop: 14,
+    padding: 14,
   },
   loadingText: {
     color: colors.muted,

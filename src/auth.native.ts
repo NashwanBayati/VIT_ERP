@@ -3,6 +3,7 @@ import {
   createUserWithEmailAndPassword,
   onAuthStateChanged,
   signInWithEmailAndPassword,
+  sendPasswordResetEmail,
   signOut as firebaseSignOut,
   updateProfile,
   type User,
@@ -44,6 +45,10 @@ export async function registerWithEmail(
     await updateProfile(result.user, { displayName: displayName.trim() });
   }
   return mapUser(result.user);
+}
+
+export async function sendPasswordReset(email: string): Promise<void> {
+  await sendPasswordResetEmail(getAuth(getApp()), email.trim());
 }
 
 export async function signOut(): Promise<void> {

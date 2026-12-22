@@ -60,6 +60,7 @@ export function WorkersScreen() {
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [attempt, setAttempt] = useState(0);
   const [name, setName] = useState('');
+  const [workerWhatsApp, setWorkerWhatsApp] = useState('');
   const [permissions, setPermissions] = useState<Permissions>({
     ...NO_PERMISSIONS, sales: true, products: true, customers: true,
   });
@@ -104,11 +105,12 @@ export function WorkersScreen() {
 
   const createInvite = () => run(async () => {
     const invite = await companyRepository().createInvitation(
-      session.companyId, session.user.uid, name, permissions, makeAdmin,
+      session.companyId, session.user.uid, name, permissions, makeAdmin, workerWhatsApp,
     );
     setLastLink(inviteLink(invite));
     setLastWorkerId(invite.workerId ?? '');
     setName('');
+    setWorkerWhatsApp('');
   }, 'تم إنشاء الدعوة. انسخ الرابط أو شاركه مع العامل؛ الرابط صالح 7 أيام ويُستخدم مرة واحدة.');
 
   const shareLink = async (link: string) => {
@@ -179,6 +181,20 @@ export function WorkersScreen() {
                 placeholderTextColor="#8A94A6"
                 style={styles.input}
               />
+              <Text style={styles.label}>رقم واتساب العامل لاستعادة كلمة المرور (اختياري)</Text>
+              <TextInput
+                accessibilityLabel="رقم واتساب العامل"
+                value={workerWhatsApp}
+                onChangeText={setWorkerWhatsApp}
+                placeholder="07701234567"
+                placeholderTextColor="#8A94A6"
+                keyboardType="phone-pad"
+                style={styles.input}
+              />
+              <Text style={styles.hint}>
+                إذا نسي العامل كلمة مروره، يقدر يطلب كود تحقق على هذا الرقم عبر واتساب
+                (بعد تفعيل خدمة الإرسال)، أو تطلب له دعوة جديدة من هنا.
+              </Text>
               <Text style={styles.label}>صلاحيات العامل</Text>
               <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: makeAdmin }}
                 accessibilityLabel="مدير admin بكل الصلاحيات"

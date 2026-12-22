@@ -329,6 +329,26 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // WhatsApp password-recovery contact: the account owner registers
+    // their own verification number; only they can read/write it. The
+    // recovery Cloud Function (Admin SDK) looks accounts up by number
+    // and is the only reader besides the owner.
+    match /recoveryContacts/{userId} {
+      allow read: if signedIn() && userId == request.auth.uid;
+      allow create, update: if signedIn() && userId == request.auth.uid
+        && request.resource.data.keys().hasOnly(['phone', 'companyId', 'role', 'updatedAt'])
+        && optionalText(request.resource.data, 'phone', 20)
+        && optionalText(request.resource.data, 'companyId', 150)
+        && request.resource.data.role in ['owner', 'admin', 'worker']
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Recovery verification codes: server-only (Admin SDK).
+    match /passwordRecoveryCodes/{codeId} {
+      allow read, write: if false;
+    }
+
     match /systemConfig/trialWindow {
       allow read: if signedIn();
       allow write: if false;
@@ -395,8 +415,9 @@ service cloud.firestore {
       match /private/{docId} {
         allow read: if docId == 'profile' && isCompanyAdmin(companyId);
         allow create, update: if docId == 'profile' && isCompanyAdmin(companyId)
-          && request.resource.data.keys().hasOnly(['phone', 'email', 'address', 'updatedAt'])
+          && request.resource.data.keys().hasOnly(['phone', 'email', 'address', 'recoveryWhatsApp', 'updatedAt'])
           && optionalText(request.resource.data, 'phone', 40)
+          && optionalText(request.resource.data, 'recoveryWhatsApp', 20)
           && optionalText(request.resource.data, 'email', 254)
           && optionalText(request.resource.data, 'address', 300)
           && request.resource.data.updatedAt == request.time;
@@ -418,9 +439,10 @@ service cloud.firestore {
           // Worker joining through a valid, unexpired, unconsumed invitation.
           signedIn() && userId == request.auth.uid
           && request.resource.data.keys().hasOnly([
-            'displayName', 'workerId', 'email', 'role', 'permissions', 'status',
+            'displayName', 'workerId', 'recoveryWhatsApp', 'email', 'role', 'permissions', 'status',
             'invitationId', 'createdAt', 'updatedAt'
           ])
+          && optionalText(request.resource.data, 'recoveryWhatsApp', 20)
           && request.resource.data.invitationId is string
           && exists(invitationPath(companyId, request.resource.data.invitationId))
           && get(invitationPath(companyId, request.resource.data.invitationId)).data.status == 'pending'
@@ -473,9 +495,10 @@ service cloud.firestore {
         allow list: if isCompanyAdmin(companyId);
         allow create: if isCompanyAdmin(companyId)
           && request.resource.data.keys().hasOnly([
-            'displayName', 'workerId', 'role', 'permissions', 'status',
+            'displayName', 'workerId', 'recoveryWhatsApp', 'role', 'permissions', 'status',
             'createdBy', 'createdAt', 'updatedAt', 'expiresAt'
           ])
+          && optionalText(request.resource.data, 'recoveryWhatsApp', 20)
           && requiredText(request.resource.data, 'displayName', 120)
           && validWorkerId(request.resource.data)
           && request.resource.data.role in ['admin', 'sales', 'warehouse', 'accounting']

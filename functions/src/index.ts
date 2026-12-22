@@ -257,3 +257,120 @@ export const notifySupportMessage = onDocumentCreated(
     });
   },
 );
+
+// ---------------------------------------------------------------------
+// WhatsApp password recovery.
+//
+// Iraq-first: most shop owners/workers have WhatsApp, not email. The
+// owner registers a verification number in the company profile
+// (recoveryContacts/{uid}); a worker's number is set on their
+// invitation and copied to their member doc. From the login screen
+// they type that registered number; if it matches an account, a
+// 6-digit code is sent to it via WhatsApp and, once verified, a
+// Firebase password-reset link is returned so they set a new password.
+//
+// Activation requirements (NOT active until all are done):
+//   1. Deploy these functions (firebase deploy --only functions).
+//   2. A WhatsApp Business API provider account + approved template
+//      message for authentication codes (Meta WhatsApp Business
+//      Platform or a provider such as Twilio/360dialog).
+//   3. Server env: WHATSAPP_PROVIDER_URL (HTTPS endpoint accepting
+//      POST {to, code} with Bearer WHATSAPP_PROVIDER_TOKEN), or adapt
+//      sendWhatsAppCode() to the chosen provider's API.
+// Until then requestWhatsAppPasswordRecovery answers
+// {status:'not_configured'} and the app tells the user honestly that
+// the service is not active yet. No code is generated or sent.
+import { createHash, randomInt } from 'node:crypto';
+
+function normalizeWhatsAppNumber(raw: unknown): string {
+  let digits = typeof raw === 'string' ? raw.replace(/[^0-9]/g, '') : '';
+  if (digits.startsWith('00964')) digits = digits.slice(2);
+  if (digits.startsWith('0')) digits = `964${digits.slice(1)}`;
+  return /^9647[0-9]{9}$/.test(digits) ? digits : '';
+}
+
+async function findRecoveryAccount(phone: string) {
+  const contacts = await db.collection('recoveryContacts')
+    .where('phone', '==', phone).limit(1).get();
+  if (!contacts.empty) {
+    return { uid: contacts.docs[0].id };
+  }
+  const members = await db.collectionGroup('members')
+    .where('recoveryWhatsApp', '==', phone)
+    .where('status', '==', 'active').limit(1).get();
+  if (!members.empty) {
+    return { uid: members.docs[0].id };
+  }
+  return null;
+}
+
+function codeHash(phone: string, code: string): string {
+  return createHash('sha256').update(`${phone}:${code}`).digest('hex');
+}
+
+async function sendWhatsAppCode(phone: string, code: string): Promise<boolean> {
+  const url = process.env.WHATSAPP_PROVIDER_URL;
+  const token = process.env.WHATSAPP_PROVIDER_TOKEN;
+  if (!url || !token) return false;
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      to: phone,
+      code,
+      text: `كود التحقق لاستعادة كلمة مرور VIT هو: ${code}. صالح 10 دقائق. لا تشاركه مع أحد.`,
+    }),
+  });
+  return response.ok;
+}
+
+export const requestWhatsAppPasswordRecovery = onCall(async (request) => {
+  const phone = normalizeWhatsAppNumber(request.data?.phone);
+  if (!phone) {
+    throw new HttpsError('invalid-argument', 'رقم الواتساب غير صحيح.');
+  }
+  if (!process.env.WHATSAPP_PROVIDER_URL || !process.env.WHATSAPP_PROVIDER_TOKEN) {
+    return { status: 'not_configured' };
+  }
+  const account = await findRecoveryAccount(phone);
+  // Generic answer either way: never reveal whether the number exists.
+  if (!account) return { status: 'sent' };
+  const code = String(randomInt(100000, 1000000));
+  await db.doc(`passwordRecoveryCodes/${phone}`).set({
+    uid: account.uid,
+    codeHash: codeHash(phone, code),
+    attempts: 0,
+    expiresAt: Timestamp.fromMillis(Date.now() + 10 * 60 * 1000),
+    createdAt: FieldValue.serverTimestamp(),
+  });
+  const sent = await sendWhatsAppCode(phone, code);
+  return { status: sent ? 'sent' : 'not_configured' };
+});
+
+export const verifyWhatsAppPasswordRecovery = onCall(async (request) => {
+  const phone = normalizeWhatsAppNumber(request.data?.phone);
+  const code = typeof request.data?.code === 'string' ? request.data.code.trim() : '';
+  if (!phone || !code) {
+    throw new HttpsError('invalid-argument', 'أدخل الرقم وكود التحقق.');
+  }
+  const ref = db.doc(`passwordRecoveryCodes/${phone}`);
+  const snapshot = await ref.get();
+  const data = snapshot.data();
+  const expiresAt = data?.expiresAt as Timestamp | undefined;
+  if (!snapshot.exists || !data || !expiresAt || expiresAt.toMillis() < Date.now()
+    || (data.attempts as number) >= 5) {
+    return { status: 'invalid' };
+  }
+  if (data.codeHash !== codeHash(phone, code)) {
+    await ref.update({ attempts: FieldValue.increment(1) });
+    return { status: 'invalid' };
+  }
+  await ref.delete();
+  const user = await auth.getUser(data.uid as string);
+  if (!user.email) return { status: 'invalid' };
+  const resetLink = await auth.generatePasswordResetLink(user.email);
+  return { status: 'verified', resetLink };
+});

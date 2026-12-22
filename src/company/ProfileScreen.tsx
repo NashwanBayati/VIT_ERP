@@ -9,7 +9,7 @@ import { uploadCompanyLogo } from './logoImage';
 import { isCompanyAdmin, useCompanySession } from '../session/CompanySession';
 import { companyRepository, CompanyValidationError, type CompanyProfile } from './repository';
 
-const empty: CompanyProfile = { name: '', logoUrl: '', phone: '', email: '', address: '' };
+const empty: CompanyProfile = { name: '', logoUrl: '', phone: '', email: '', address: '', recoveryWhatsApp: '' };
 
 export function ProfileScreen() {
   const session = useCompanySession();
@@ -41,7 +41,7 @@ export function ProfileScreen() {
       const logoUrl = await uploadCompanyLogo(session.companyId, result.assets[0]);
       const next = { ...profile, logoUrl };
       setProfile(next);
-      await companyRepository().saveProfile(session.companyId, next);
+      await companyRepository().saveProfile(session.companyId, next, session.user.uid);
       setSuccess('تم رفع اللوجو وحفظه في Firebase، وسيظهر بالفاتورة والطباعة والواجهة.');
     } catch (error) {
       setMessage(error instanceof Error && /[\u0600-\u06FF]/.test(error.message)
@@ -54,7 +54,7 @@ export function ProfileScreen() {
     if (busy) return;
     setBusy(true); setMessage(null); setSuccess(null);
     try {
-      await companyRepository().saveProfile(session.companyId, profile);
+      await companyRepository().saveProfile(session.companyId, profile, session.user.uid);
       setSuccess('تم حفظ بيانات الشركة في قاعدة البيانات.');
     } catch (error) {
       setMessage(error instanceof CompanyValidationError
@@ -119,6 +119,12 @@ export function ProfileScreen() {
             )}
             {field('اسم الشركة / المحل *', 'name', 'مثال: حلاقة النور')}
             {field('رقم الهاتف', 'phone', '0770...', 'phone-pad')}
+            {field('رقم واتساب التحقق لاستعادة كلمة المرور', 'recoveryWhatsApp', '07701234567', 'phone-pad')}
+            <Text style={styles.hint}>
+              هذا الرقم المسجل يُستخدم للتحقق منك إذا نسيت كلمة المرور: تكتب الرقم بشاشة
+              الدخول ويصلك كود تحقق عبر واتساب (بعد تفعيل خدمة الإرسال). احفظه برقمك
+              الشخصي الصحيح.
+            </Text>
             {field('البريد الإلكتروني', 'email', 'shop@example.com', 'email-address')}
             {field('موقع الشركة / العنوان', 'address', 'المدينة، الحي، الشارع')}
             <View style={styles.field}>

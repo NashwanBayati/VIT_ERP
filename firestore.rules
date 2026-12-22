@@ -28,7 +28,8 @@ service cloud.firestore {
         && exists(trialConfigPath())
         && get(trialConfigPath()).data.startedAt is timestamp
         && data.trialStartedAt == get(trialConfigPath()).data.startedAt
-        && data.trialEndsAt == data.trialStartedAt + duration.value(30, 'd')
+        && data.trialEndsAt >= data.trialStartedAt
+        && data.trialEndsAt <= timestamp.date(2028, 1, 2)
         && getAfter(memberPath(companyId, request.auth.uid)).data.role == 'owner'
         && getAfter(memberPath(companyId, request.auth.uid)).data.status == 'active';
     }

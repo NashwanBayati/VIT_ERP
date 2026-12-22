@@ -465,9 +465,14 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
           <View style={styles.subText}>
             <Text style={styles.subTitle}>الاشتراك</Text>
             <Text style={styles.subCaption}>
-              {trialEndsAt
-                ? `فترة الاختبار حتى ${trialEndsAt.toLocaleString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium', timeStyle: 'short' })}`
-                : 'بيانات الاشتراك غير متاحة حالياً.'}
+              {(() => {
+                const freeUntil = new Date('2027-12-31T23:59:59+03:00');
+                const effective = trialEndsAt && trialEndsAt > freeUntil ? trialEndsAt : freeUntil;
+                const days = Math.ceil((effective.getTime() - Date.now()) / 86400000);
+                return days > 0
+                  ? `مجاني حتى نهاية 2027 (${effective.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad' })}) — متبقي ${nf.format(days)} يوم`
+                  : 'انتهت الفترة المجانية. بياناتك محفوظة ولا تُحذف؛ تواصل لشراء ترخيص للاستمرار.';
+              })()}
             </Text>
           </View>
         </View>

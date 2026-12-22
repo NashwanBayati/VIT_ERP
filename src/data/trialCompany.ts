@@ -3,6 +3,9 @@ import { getFirebaseDb } from '../firebase';
 import { doc, getDocFromServer, runTransaction, serverTimestamp, Timestamp } from './trialFirestore';
 
 const trialDurationSeconds = 30 * 24 * 60 * 60;
+// Nashwan's launch offer: free use through the whole of 2027.
+// Single place to change the exact free-until date.
+export const FREE_UNTIL = new Date('2027-12-31T23:59:59+03:00');
 export type TrialCompany = { companyId: string; trialEndsAt: Date };
 
 function isPermissionDenied(error: unknown): boolean {
@@ -36,7 +39,9 @@ export async function ensureTrialCompany(db: Firestore, userId: string): Promise
       const settings = await transaction.get(config);
       const startedAt = settings.data()?.startedAt;
       if (!(startedAt instanceof Timestamp)) throw new Error('Trial period has not been configured');
-      const endsAt = new Timestamp(startedAt.seconds + trialDurationSeconds, startedAt.nanoseconds);
+      const configEnd = new Timestamp(startedAt.seconds + trialDurationSeconds, startedAt.nanoseconds);
+      const freeEnd = Timestamp.fromDate(FREE_UNTIL);
+      const endsAt = freeEnd.toMillis() > configEnd.toMillis() ? freeEnd : configEnd;
       transaction.set(company, {
         name: 'شركة تجريبية', country: 'IQ', currency: 'IQD', ownerId: userId,
         licenseLimit: 1, licensesUsed: 1, status: 'active',

@@ -73,15 +73,22 @@ service cloud.firestore {
     }
 
     // Checkbox permissions, with legacy role fallback for older members.
+    // One member-document get only: a sale transaction writes sequence, sale,
+    // stock and movement documents, and repeated exists()/get() calls in
+    // every write's rule can exhaust Firestore's document-access limit for
+    // the whole transaction, rejecting every invoice with permission-denied
+    // even though each write passes on its own (stock entry, payment).
+    // A missing member document makes get().data error, which denies access.
     function hasPerm(companyId, perm) {
-      return isMember(companyId) && (
-        memberData(companyId).role in ['owner', 'admin']
-        || memberData(companyId).get('permissions', {}).get(perm, false) == true
-        || (memberData(companyId).role == 'sales'
+      let member = get(memberPath(companyId, request.auth.uid)).data;
+      return signedIn() && member.status == 'active' && (
+        member.role in ['owner', 'admin']
+        || member.get('permissions', {}).get(perm, false) == true
+        || (member.role == 'sales'
             && perm in ['dashboard', 'sales', 'products', 'inventory', 'customers'])
-        || (memberData(companyId).role == 'warehouse'
+        || (member.role == 'warehouse'
             && perm in ['inventory', 'products'])
-        || (memberData(companyId).role == 'accounting'
+        || (member.role == 'accounting'
             && perm in ['dashboard', 'sales', 'expenses'])
       );
     }
@@ -203,6 +210,11 @@ service cloud.firestore {
     }
 
     function validSale(companyId, saleId, data) {
+      // Single get/getAfter per document (see hasPerm note on access limits).
+      let sequence = getAfter(
+        /databases/$(database)/documents/companies/$(companyId)/sequences/sales).data;
+      let warehouse = get(
+        /databases/$(database)/documents/companies/$(companyId)/warehouses/$(data.warehouseId)).data;
       return data.keys().hasOnly([
           'companyId', 'invoiceNumber', 'customerId', 'customerName', 'customerPhone', 'warehouseId',
           'warehouseName', 'status', 'items', 'subtotal', 'discount', 'total',
@@ -246,26 +258,26 @@ service cloud.firestore {
         && data.soldAt == request.time
         && data.createdAt == request.time
         && data.updatedAt == request.time
-        && exists(/databases/$(database)/documents/companies/$(companyId)/warehouses/$(data.warehouseId))
-        && get(/databases/$(database)/documents/companies/$(companyId)/warehouses/$(data.warehouseId)).data.status == 'active'
+        && warehouse.status == 'active'
         && (!('customerId' in data) || (
           data.customerId is string
-          && exists(/databases/$(database)/documents/companies/$(companyId)/customers/$(data.customerId))
           && get(/databases/$(database)/documents/companies/$(companyId)/customers/$(data.customerId)).data.status == 'active'
         ))
-        && getAfter(/databases/$(database)/documents/companies/$(companyId)/sequences/sales).data.saleId == saleId
-        && data.invoiceNumber == 'INV-' + string(getAfter(/databases/$(database)/documents/companies/$(companyId)/sequences/sales).data.lastNumber);
+        && sequence.saleId == saleId
+        && data.invoiceNumber == 'INV-' + string(sequence.lastNumber);
     }
 
+    // Warehouse/product existence is checked by the client transaction (and
+    // the warehouse again in validSale); repeating exists() here for every
+    // stock/movement write pushed multi-document sale transactions over
+    // Firestore's document-access limit.
     function validStock(companyId, stockId, data) {
       return data.keys().hasOnly(['warehouseId', 'productId', 'quantity', 'updatedAt'])
         && requiredText(data, 'warehouseId', 150)
         && requiredText(data, 'productId', 150)
         && stockId == data.warehouseId + '_' + data.productId
         && amount(data, 'quantity')
-        && data.updatedAt == request.time
-        && exists(/databases/$(database)/documents/companies/$(companyId)/warehouses/$(data.warehouseId))
-        && exists(/databases/$(database)/documents/companies/$(companyId)/products/$(data.productId));
+        && data.updatedAt == request.time;
     }
 
     function validMovement(companyId, data) {
@@ -288,9 +300,7 @@ service cloud.firestore {
         && optionalText(data, 'referenceId', 150)
         && optionalText(data, 'note', 300)
         && data.createdBy == request.auth.uid
-        && data.createdAt == request.time
-        && exists(/databases/$(database)/documents/companies/$(companyId)/warehouses/$(data.warehouseId))
-        && exists(/databases/$(database)/documents/companies/$(companyId)/products/$(data.productId));
+        && data.createdAt == request.time;
     }
 
     match /systemConfig/trialWindow {
@@ -648,7 +658,7 @@ service cloud.firestore {
         allow read: if isMember(companyId) || isSuperAdmin();
         allow create: if hasPerm(companyId, 'products')
           && request.resource.data.keys().hasOnly([
-            'name', 'unit', 'barcode', 'description', 'notes', 'categoryId',
+            'name', 'itemType', 'unit', 'barcode', 'description', 'notes', 'categoryId',
             'purchasePrice', 'salePrice', 'minimumStock', 'status', 'sku',
             'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
           ])

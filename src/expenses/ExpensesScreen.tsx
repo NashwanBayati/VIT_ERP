@@ -40,7 +40,14 @@ export function ExpensesScreen() {
     salesRepository().loadExpenses(companyId)
       .then((rows) => {
         if (!active) return;
-        setExpenses(rows);
+        // Keep just-saved expenses that the server query has not caught up
+        // with yet, so totals never lag one step behind a save.
+        setExpenses((current) => {
+          const known = new Set(rows.map((row) => row.id));
+          const pending = current.filter((row) => !known.has(row.id));
+          return [...pending, ...rows].sort((a, b) =>
+            (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0));
+        });
         setState('ready');
       })
       .catch(() => { if (active) setState('error'); });
@@ -64,9 +71,10 @@ export function ExpensesScreen() {
     setMessage(null);
     setSuccess(null);
     try {
-      await salesRepository().addExpense(companyId, user.uid, {
+      const saved = await salesRepository().addExpense(companyId, user.uid, {
         title, amount: parseAmount(amount), category, note,
       });
+      setExpenses((current) => [saved, ...current.filter((row) => row.id !== saved.id)]);
       setTitle('');
       setAmount('');
       setNote('');

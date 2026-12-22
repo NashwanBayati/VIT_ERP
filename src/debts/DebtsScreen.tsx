@@ -130,11 +130,12 @@ export function DebtsScreen() {
     dueSoonCount: debts.reduce((sum, debt) => sum + debt.dueSoonCount, 0),
   }), [debts]);
 
-  const run = async (action: () => Promise<void>, ok: string) => {
+  const run = async (action: () => Promise<void>, ok: string, onSuccess?: () => void) => {
     if (busy) return;
     setBusy(true); setMessage(null); setSuccess(null);
     try {
       await action();
+      onSuccess?.();
       setSuccess(ok);
       setAttempt((value) => value + 1);
     } catch (error) {
@@ -323,6 +324,7 @@ export function DebtsScreen() {
                               parseAmount(payments[sale.id] ?? ''),
                             ),
                             `تم تسجيل دفعة على ${sale.invoiceNumber} وحفظها في Firebase.`,
+                            () => setPayments((current) => ({ ...current, [sale.id]: '' })),
                           )}>
                           <Text style={styles.primaryText}>تسجيل دفعة</Text>
                         </Pressable>

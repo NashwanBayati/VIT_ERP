@@ -429,9 +429,10 @@ export function SalesScreen() {
       refresh();
     } catch (error) {
       if (mounted.current) {
+        const code = (error as { code?: unknown })?.code;
         setMessage(error instanceof SalesValidationError
           ? error.message
-          : 'تعذر حفظ الفاتورة. تحقق من الاتصال والصلاحيات والمخزون وحاول مجدداً.');
+          : `تعذر حفظ الفاتورة. تحقق من الاتصال والصلاحيات والمخزون وحاول مجدداً.${typeof code === 'string' ? ` (${code})` : ''}`);
       }
     } finally {
       if (mounted.current) setBusy(null);
@@ -448,6 +449,7 @@ export function SalesScreen() {
       await salesRepository().receivePayment(
         companyId, user.uid, sale.id, parseAmount(paymentAmounts[sale.id] ?? ''),
       );
+      setPaymentAmounts((current) => ({ ...current, [sale.id]: '' }));
       setSuccess(`تم تسجيل دفعة على الفاتورة ${sale.invoiceNumber} وحفظها في قاعدة البيانات.`);
       refresh();
     } catch (error) {

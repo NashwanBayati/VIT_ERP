@@ -37,6 +37,7 @@ export function validateProduct(input: ProductInput): ProductValues {
     name: input.name.trim(), unit: input.unit.trim(), barcode: input.barcode.trim(),
     description: input.description.trim(), notes: input.notes.trim(), categoryId: input.categoryId.trim(),
     status: input.status,
+    itemType: input.itemType === 'service' ? 'service' : 'product',
   };
   if (!result.name || !result.unit) throw new ProductValidationError('اسم المنتج والوحدة مطلوبان.');
   for (const field of Object.keys(limits) as (keyof typeof limits)[]) {

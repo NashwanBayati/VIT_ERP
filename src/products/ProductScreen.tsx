@@ -178,10 +178,20 @@ export function ProductScreen() {
       <Text style={styles.muted}>بيانات الشركة الحالية فقط. رقم الصنف يُنشأ تلقائياً، والمخزون سيُربط لاحقاً.</Text>
       {!PRODUCT_WRITES_ENABLED && <Text style={styles.notice}>الحفظ والصور غير مفعّلين حتى مراجعة ونشر قواعد الحماية.</Text>}
       {state === 'ready' && !canEdit && <Text style={styles.notice}>صلاحيتك تتيح عرض البيانات فقط.</Text>}
-      {state === 'ready' && canEdit && !form && <Button label="+ إضافة منتج" onPress={() => startEditing()} disabled={!PRODUCT_WRITES_ENABLED} />}
+      {state === 'ready' && canEdit && !form && <Button label="+ إضافة منتج / خدمة" onPress={() => startEditing()} disabled={!PRODUCT_WRITES_ENABLED} />}
       {form && (
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>{editing ? 'تعديل المنتج' : 'إضافة منتج'}</Text>
+          <Text style={styles.cardTitle}>{editing ? 'تعديل المنتج / الخدمة' : 'إضافة منتج / خدمة'}</Text>
+          <Text style={styles.label}>النوع *</Text>
+          <View style={styles.options}>
+            <Button label="منتج يخصم مخزون" onPress={() => setForm({ ...form, itemType: 'product' })}
+              disabled={saving} secondary={form.itemType !== 'product'} />
+            <Button label="خدمة بدون مخزون" onPress={() => setForm({ ...form, itemType: 'service' })}
+              disabled={saving} secondary={form.itemType !== 'service'} />
+          </View>
+          <Text style={styles.muted}>{form.itemType === 'service'
+            ? 'الخدمة تُباع بسعرها ولا تحتاج رصيد مخزون (مثل حلاقة أو صيانة).'
+            : 'المنتج يُخصم من المخزون عند البيع ويحتاج رصيداً كافياً.'}</Text>
           {fields.map((field) => (
             <View key={field.key}>
               <Text style={styles.label}>{field.label}{field.required ? ' *' : ''}</Text>
@@ -224,6 +234,7 @@ export function ProductScreen() {
         renderItem={({ item }) => (
           <View style={styles.card}>
             <Text style={styles.cardTitle}>{item.input.name}</Text>
+            <Text style={styles.detail}>النوع: {item.input.itemType === 'service' ? 'خدمة بدون مخزون' : 'منتج يخصم مخزون'}</Text>
             <Text style={styles.detail}>رقم الصنف: {item.sku}</Text>
             <Text style={styles.detail}>الوحدة: {item.input.unit}</Text>
             <Text style={styles.detail}>التصنيف: {categories.find((category) => category.id === item.input.categoryId)?.name ?? (item.input.categoryId ? 'غير متاح' : 'بدون تصنيف')}</Text>

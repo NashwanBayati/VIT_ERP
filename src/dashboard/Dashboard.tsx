@@ -21,7 +21,7 @@ type ExpenseRow = { id: string; title: string; amount: number; category: string;
 type Data = {
   customers: MasterRecord[]; warehouses: MasterRecord[]; suppliers: MasterRecord[];
   products: ProductRecord[]; stock: StockBalance[]; sales: RecentSale[];
-  expenses: ExpenseRow[];
+  expenses: ExpenseRow[]; expensesLoaded: boolean; suppliersLoaded: boolean;
 };
 
 function baghdadParts(date: Date): { year: number; month: number } {
@@ -75,13 +75,13 @@ function Quick({ icon, label, caption, href, color }: {
 }
 
 function Module({ icon, label, count, href }: {
-  icon: string; label: string; count: number; href: string;
+  icon: string; label: string; count: number | null; href: string;
 }) {
   return (
     <Pressable accessibilityRole="button" onPress={() => router.push(href as never)} style={styles.module}>
         <Text style={styles.moduleIcon}>{icon}</Text>
         <Text style={styles.moduleLabel}>{label}</Text>
-        <Text style={styles.moduleCount}>{nf.format(count)} سجل</Text>
+        <Text style={styles.moduleCount}>{count === null ? 'جارٍ التحميل…' : `${nf.format(count)} سجل`}</Text>
     </Pressable>
   );
 }
@@ -109,18 +109,20 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
         stock: salesData.stock,
         sales: salesData.sales,
         expenses: previous?.expenses ?? [],
+        expensesLoaded: previous?.expensesLoaded ?? false,
+        suppliersLoaded: previous?.suppliersLoaded ?? false,
       }));
       salesRepository().loadExpenses(companyId)
         .then((expenses) => {
           if (!active) return;
-          setData((previous) => previous ? { ...previous, expenses } : previous);
+          setData((previous) => previous ? { ...previous, expenses, expensesLoaded: true } : previous);
         })
         .catch(() => undefined);
       masterDataRepository().list(companyId, 'suppliers')
         .then((suppliers) => {
           if (!active) return;
           setData((previous) => previous
-            ? { ...previous, suppliers: suppliers.records.filter((r) => !r.incomplete) }
+            ? { ...previous, suppliers: suppliers.records.filter((r) => !r.incomplete), suppliersLoaded: true }
             : previous);
         })
         .catch(() => undefined);
@@ -289,15 +291,15 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
           </View>
           <View style={styles.heroStats}>
             <View style={styles.heroStat}>
-              <Text style={styles.heroStatValue}>{nf.format(stats.todayCount)}</Text>
+              <Text style={styles.heroStatValue}>{data ? nf.format(stats.todayCount) : '—'}</Text>
               <Text style={styles.heroStatLabel}>فاتورة اليوم</Text>
             </View>
             <View style={styles.heroStat}>
-              <Text style={styles.heroStatValue}>{nf.format(stats.todayCash)} د.ع</Text>
+              <Text style={styles.heroStatValue}>{data ? `${nf.format(stats.todayCash)} د.ع` : '—'}</Text>
               <Text style={styles.heroStatLabel}>نقدي</Text>
             </View>
             <View style={styles.heroStat}>
-              <Text style={styles.heroStatValue}>{nf.format(stats.todayCredit)} د.ع</Text>
+              <Text style={styles.heroStatValue}>{data ? `${nf.format(stats.todayCredit)} د.ع` : '—'}</Text>
               <Text style={styles.heroStatLabel}>آجل</Text>
             </View>
           </View>
@@ -337,12 +339,12 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
               </View>
               <View style={styles.periodRow}>
                 <Text style={styles.periodLabel}>المصروفات</Text>
-                <Text style={styles.periodExpense}>{data ? `${nf.format(summary.expenses)} د.ع` : '—'}</Text>
+                <Text style={styles.periodExpense}>{data?.expensesLoaded ? `${nf.format(summary.expenses)} د.ع` : '—'}</Text>
               </View>
               <View style={[styles.periodRow, styles.periodNetRow]}>
                 <Text style={styles.periodLabel}>الصافي</Text>
                 <Text style={summary.net >= 0 ? styles.periodIncome : styles.periodExpense}>
-                  {data ? `${nf.format(summary.net)} د.ع` : '—'}
+                  {data?.expensesLoaded ? `${nf.format(summary.net)} د.ع` : '—'}
                 </Text>
               </View>
             </View>
@@ -367,13 +369,15 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
           <Kpi href="/master-data/customers" icon="◉" label="ديون العملاء" color="#C0394B" soft="#FDECEA"
             value={data ? `${nf.format(stats.receivables)} د.ع` : '—'} caption="متبقي من الفواتير" />
           <Kpi href="/master-data/products" icon="!" label="تنبيه مخزون" color="#A85B16" soft="#FFF1E3"
-            value={nf.format(stats.lowStock.length)}
-            caption={stats.lowStock.length
-              ? stats.lowStock.slice(0, 2).map((p) => p.input.name).join('، ')
-              : 'لا توجد منتجات منخفضة'} />
+            value={data ? nf.format(stats.lowStock.length) : '—'}
+            caption={!data ? 'جارٍ التحميل…'
+              : stats.lowStock.length
+                ? stats.lowStock.slice(0, 2).map((p) => p.input.name).join('، ')
+                : 'لا توجد منتجات منخفضة'} />
           <Kpi href="/master-data/customers" icon="◎" label="العملاء" color="#16A878" soft="#E4F8F1"
-            value={nf.format(data?.customers.length ?? 0)}
-            caption={`${nf.format(data?.suppliers.length ?? 0)} مورد مسجل`} />
+            value={data ? nf.format(data.customers.length) : '—'}
+            caption={data?.suppliersLoaded
+              ? `${nf.format(data.suppliers.length)} مورد مسجل` : 'جارٍ تحميل الموردين…'} />
         </View>
 
         <View style={styles.card}>
@@ -391,21 +395,23 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
               </View>
             ))}
           </View>
-          {stats.days.every((d) => d.total === 0) && (
-            <Text style={styles.empty}>
-              لا توجد مبيعات بعد. أنشئ أول فاتورة من زر «فاتورة بيع» وستظهر هنا مباشرة.
-            </Text>
-          )}
+          {!data
+            ? <Text style={styles.empty}>جارٍ تحميل المبيعات…</Text>
+            : stats.days.every((d) => d.total === 0) && (
+              <Text style={styles.empty}>
+                لا توجد مبيعات بعد. أنشئ أول فاتورة من زر «فاتورة بيع» وستظهر هنا مباشرة.
+              </Text>
+            )}
         </View>
 
         <Text style={styles.section}>أقسام النظام</Text>
         <View style={styles.grid}>
-          <Module icon="▤" label="المبيعات والمخزون" count={data?.sales.length ?? 0} href="/sales" />
-          <Module icon="▦" label="المنتجات" count={data?.products.length ?? 0} href="/master-data/products" />
-          <Module icon="◎" label="العملاء" count={data?.customers.length ?? 0} href="/master-data/customers" />
-          <Module icon="⇄" label="الموردون" count={data?.suppliers.length ?? 0} href="/master-data/suppliers" />
-          <Module icon="▥" label="المخازن" count={data?.warehouses.length ?? 0} href="/master-data/warehouses" />
-          <Module icon="◈" label="المصروفات" count={0} href="/expenses" />
+          <Module icon="▤" label="المبيعات والمخزون" count={data ? data.sales.length : null} href="/sales" />
+          <Module icon="▦" label="المنتجات" count={data ? data.products.length : null} href="/master-data/products" />
+          <Module icon="◎" label="العملاء" count={data ? data.customers.length : null} href="/master-data/customers" />
+          <Module icon="⇄" label="الموردون" count={data?.suppliersLoaded ? data.suppliers.length : null} href="/master-data/suppliers" />
+          <Module icon="▥" label="المخازن" count={data ? data.warehouses.length : null} href="/master-data/warehouses" />
+          <Module icon="◈" label="المصروفات" count={data?.expensesLoaded ? data.expenses.length : null} href="/expenses" />
           <Pressable accessibilityRole="button" onPress={() => void openWhatsApp()} style={styles.module}>
             <Text style={styles.moduleIcon}>💬</Text>
             <Text style={styles.moduleLabel}>شراء ترخيص</Text>
@@ -415,7 +421,9 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
 
         <View style={styles.card}>
           <Text style={styles.cardTitle}>أفضل المنتجات وأكبر الديون</Text>
-          {stats.topProducts.length === 0 && stats.topDebtors.length === 0
+          {!data
+            ? <Text style={styles.empty}>جارٍ التحميل…</Text>
+            : stats.topProducts.length === 0 && stats.topDebtors.length === 0
             ? <Text style={styles.empty}>ستظهر هنا بعد أول فواتير وديون.</Text>
             : (
               <>
@@ -437,7 +445,9 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
 
         <View style={styles.card}>
           <Text style={styles.cardTitle}>آخر الفواتير</Text>
-          {!data || data.sales.length === 0
+          {!data
+            ? <Text style={styles.empty}>جارٍ تحميل الفواتير…</Text>
+            : data.sales.length === 0
             ? <Text style={styles.empty}>لا توجد فواتير بعد.</Text>
             : data.sales.slice(0, 5).map((sale) => (
               <View key={sale.id} style={styles.invoiceRow}>

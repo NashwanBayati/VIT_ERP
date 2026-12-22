@@ -701,7 +701,7 @@ export function createSalesRepository(db: Firestore) {
     async addExpense(
       companyId: string, userId: string,
       input: { title: string; amount: number; category: string; note?: string },
-    ): Promise<void> {
+    ): Promise<{ id: string; title: string; amount: number; category: string; note: string; createdAt: Date }> {
       const title = input.title.trim();
       if (!title) throw new SalesValidationError('أدخل عنوان المصروف.');
       if (!isNonNegativeInteger(input.amount) || input.amount <= 0) {
@@ -715,15 +715,27 @@ export function createSalesRepository(db: Firestore) {
         throw new SalesValidationError('صلاحيتك لا تتيح تسجيل المصروفات.');
       }
       // Plain setDoc queues in the offline cache and syncs on reconnect.
-      void setDoc(doc(collection(db, ...company(companyId), 'expenses')), {
+      const expenseRef = doc(collection(db, ...company(companyId), 'expenses'));
+      const record = {
+        id: expenseRef.id,
         title,
         amount: input.amount,
         category: input.category.trim() || 'عام',
         note: (input.note ?? '').trim(),
+        createdAt: new Date(),
+      };
+      void setDoc(expenseRef, {
+        title: record.title,
+        amount: record.amount,
+        category: record.category,
+        note: record.note,
         createdBy: userId,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       }).catch(() => undefined);
+      // Return the saved record so the screen updates totals immediately,
+      // instead of lagging one reload behind the server query.
+      return record;
     },
 
     async receivePayment(

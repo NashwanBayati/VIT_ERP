@@ -19,6 +19,9 @@ export type StockBalance = {
 
 export type InvoiceItem = {
   productId: string;
+  warehouseId?: string;
+  warehouseName?: string;
+  itemType?: 'product' | 'service';
   productName: string;
   unit: string;
   quantity: number;
@@ -75,7 +78,7 @@ export function browserOffline(): boolean {
   return typeof navigator !== 'undefined' && navigator.onLine === false;
 }
 
-export type SaleItemInput = { productId: string; quantity: number };
+export type SaleItemInput = { productId: string; quantity: number; warehouseId?: string };
 
 export type CreateSaleInput = {
   warehouseId: string;
@@ -149,7 +152,7 @@ export function createSalesRepository(db: Firestore) {
     },
 
     async load(companyId: string, userId?: string) {
-      const [access, customersPage, warehousesPage, productsPage, stockSnapshot, salesSnapshot] =
+      const [access, customersPage, warehousesPage, productsPage, stockSnapshot, salesSnapshot, sequence] =
         await Promise.all([
           userId ? this.access(companyId, userId) : Promise.resolve(null),
           masterDataRepository().list(companyId, 'customers'),
@@ -162,6 +165,9 @@ export function createSalesRepository(db: Firestore) {
             collection(db, ...company(companyId), 'sales'),
             orderBy('createdAt', 'desc'), limit(50),
           )),
+          // Expected next invoice number for display only; not reserved.
+          getDocFromServer(doc(db, ...company(companyId), 'sequences', 'sales'))
+            .catch(() => null),
         ]);
 
       const stock: StockBalance[] = [];
@@ -240,6 +246,10 @@ export function createSalesRepository(db: Firestore) {
         products: productsPage.records.filter((record) => record.input.status === 'active'),
         stock,
         sales,
+        nextInvoiceNumber: (() => {
+          const last = sequence?.exists() ? sequence.data().lastNumber : 999;
+          return Number.isSafeInteger(last) && last >= 999 ? `INV-${last + 1}` : null;
+        })(),
       };
     },
 
@@ -396,7 +406,8 @@ export function createSalesRepository(db: Firestore) {
         : doc(collection(db, ...company(companyId), 'sales'));
       const productRefs = items.map((item) => doc(db, ...company(companyId), 'products', item.productId));
       const stockRefs = items.map((item) => doc(
-        db, ...company(companyId), 'warehouseStock', stockId(input.warehouseId, item.productId),
+        db, ...company(companyId), 'warehouseStock',
+        stockId(item.warehouseId || input.warehouseId, item.productId),
       ));
       const movementRefs = items.map(() => doc(collection(db, ...company(companyId), 'inventoryMovements')));
 
@@ -445,6 +456,8 @@ export function createSalesRepository(db: Firestore) {
           if (!Number.isSafeInteger(total)) throw new SalesValidationError('إجمالي الفاتورة كبير جداً.');
           return {
             productId: item.productId,
+            warehouseId: item.warehouseId || input.warehouseId,
+            itemType: isService ? 'service' as const : 'product' as const,
             productName: data.name,
             unit: typeof data.unit === 'string' ? data.unit : '',
             quantity: item.quantity,
@@ -512,14 +525,14 @@ export function createSalesRepository(db: Firestore) {
         saleItems.forEach((item, index) => {
           if (item.isService) return; // services never deduct stock
           transaction.set(stockRefs[index], {
-            warehouseId: input.warehouseId,
+            warehouseId: item.warehouseId,
             productId: item.productId,
             quantity: item.available - item.quantity,
             updatedAt: serverTimestamp(),
           });
           transaction.set(movementRefs[index], {
             productId: item.productId,
-            warehouseId: input.warehouseId,
+            warehouseId: item.warehouseId,
             type: 'sale',
             quantity: -item.quantity,
             referenceId: saleRef.id,
@@ -836,9 +849,13 @@ export function createSalesRepository(db: Firestore) {
         if (!warehouseId || items.length === 0) {
           throw new SalesValidationError('بيانات الفاتورة غير مكتملة للإرجاع.');
         }
+        const itemWarehouse = (item: unknown) => {
+          const w = (item as Record<string, unknown>).warehouseId;
+          return typeof w === 'string' && w ? w : warehouseId;
+        };
         const stockRefs = items.map((item) => doc(
           db, ...company(companyId), 'warehouseStock',
-          stockId(warehouseId, String((item as Record<string, unknown>).productId ?? '')),
+          stockId(itemWarehouse(item), String((item as Record<string, unknown>).productId ?? '')),
         ));
         const stocks = await Promise.all(stockRefs.map((ref) => transaction.get(ref)));
         items.forEach((entry, index) => {
@@ -848,14 +865,15 @@ export function createSalesRepository(db: Firestore) {
           if (!productId || !isNonNegativeInteger(quantity)) {
             throw new SalesValidationError('بيانات أصناف الفاتورة غير صحيحة.');
           }
+          if (item.itemType === 'service') return; // services had no stock deduction
           const current = stocks[index].exists() ? stocks[index].data().quantity : 0;
           if (!isNonNegativeInteger(current)) throw new Error('Invalid stock balance');
           transaction.set(stockRefs[index], {
-            warehouseId, productId, quantity: current + quantity,
+            warehouseId: itemWarehouse(entry), productId, quantity: current + quantity,
             updatedAt: serverTimestamp(),
           });
           transaction.set(doc(collection(db, ...company(companyId), 'inventoryMovements')), {
-            productId, warehouseId, type: 'return', quantity,
+            productId, warehouseId: itemWarehouse(entry), type: 'return', quantity,
             referenceId: saleId, referenceType: 'sale',
             note: `إرجاع فاتورة ${String(data.invoiceNumber ?? '')}`,
             createdBy: userId, createdAt: serverTimestamp(),

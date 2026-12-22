@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator, Alert, Linking, Platform, Pressable, SafeAreaView, ScrollView,
+  ActivityIndicator, Alert, Linking, Modal, Platform, Pressable, SafeAreaView, ScrollView,
   StyleSheet, Text, TextInput, View,
 } from 'react-native';
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import { useCompanySession } from '../session/CompanySession';
@@ -236,6 +236,9 @@ function InvoiceActions({ invoice, branding }: { invoice: SavedInvoice; branding
 
 export function SalesScreen() {
   const { companyId, user, displayName } = useCompanySession();
+  const { view: viewParam } = useLocalSearchParams<{ view?: string }>();
+  const view = viewParam === 'new' || viewParam === 'invoices' || viewParam === 'stock'
+    ? viewParam : 'hub';
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [role, setRole] = useState<SalesRole>(null);
   const [permissions, setPermissions] = useState<Permissions | undefined>(undefined);
@@ -254,6 +257,12 @@ export function SalesScreen() {
   const [dueDays, setDueDays] = useState(0);
   const [stockProductId, setStockProductId] = useState('');
   const [productSearch, setProductSearch] = useState('');
+  const [customerSearch, setCustomerSearch] = useState('');
+  const [picker, setPicker] = useState<'customers' | 'products' | null>(null);
+  const [pickerSearch, setPickerSearch] = useState('');
+  const [lineWarehouseOverride, setLineWarehouseOverride] = useState<Record<string, string>>({});
+  const [changingLineWarehouse, setChangingLineWarehouse] = useState('');
+  const [nextInvoiceNumber, setNextInvoiceNumber] = useState<string | null>(null);
   const [paymentAmounts, setPaymentAmounts] = useState<Record<string, string>>({});
   const [stockQuantity, setStockQuantity] = useState('');
   const [busy, setBusy] = useState<'sale' | 'stock' | null>(null);
@@ -277,6 +286,7 @@ export function SalesScreen() {
         setProducts(data.products);
         setStock(data.stock);
         setSales(data.sales);
+        setNextInvoiceNumber(data.nextInvoiceNumber);
         setWarehouseId((current) => current || data.warehouses[0]?.id || '');
         setStockProductId((current) => current || data.products[0]?.id || '');
         setState('ready');
@@ -301,6 +311,31 @@ export function SalesScreen() {
 
   const stockQuantityFor = (productId: string) =>
     stock.find((item) => item.warehouseId === warehouseId && item.productId === productId)?.quantity ?? 0;
+  // Stock of one product in every warehouse, largest first.
+  const stockByWarehouse = (productId: string) => warehouses
+    .map((warehouse) => ({
+      warehouseId: warehouse.id,
+      warehouseName: warehouse.values.name ?? '',
+      quantity: stock.find(
+        (item) => item.warehouseId === warehouse.id && item.productId === productId,
+      )?.quantity ?? 0,
+    }))
+    .sort((a, b) => b.quantity - a.quantity);
+  const stockSummary = (product: ProductRecord) => product.input.itemType === 'service'
+    ? 'خدمة بدون مخزون'
+    : `🏬 ${stockByWarehouse(product.id)
+      .map((entry) => `${entry.warehouseName}: ${numberFormat.format(entry.quantity)}`)
+      .join(' · ') || 'لا مخزون'} ${product.input.unit}`;
+  // Warehouse a line deducts from: manual override, else first warehouse
+  // with enough stock, else the largest balance, else the default warehouse.
+  const chosenWarehouseFor = (product: ProductRecord) => {
+    const needed = parseAmount(quantities[product.id] ?? '') || 1;
+    const override = lineWarehouseOverride[product.id];
+    if (override && warehouses.some((w) => w.id === override)) return override;
+    const balances = stockByWarehouse(product.id);
+    return balances.find((entry) => entry.quantity >= needed)?.warehouseId
+      ?? balances[0]?.warehouseId ?? warehouseId;
+  };
 
   const totals = useMemo(() => {
     let subtotal = 0;
@@ -320,6 +355,43 @@ export function SalesScreen() {
     const tip = Number.isSafeInteger(paidValue) ? Math.max(0, paidValue - total) : 0;
     return { subtotal, total, remaining, itemCount, tip };
   }, [products, quantities, discount, paid]);
+
+  const selectedCustomer = customers.find((c) => c.id === customerId);
+  const customerMatches = useMemo(() => {
+    const q = customerSearch.trim().toLowerCase();
+    if (!q) return [];
+    return customers.filter((c) =>
+      (c.values.name ?? '').toLowerCase().includes(q)
+      || (c.values.phoneNumber ?? '').includes(q)
+      || c.id.toLowerCase().includes(q)).slice(0, 6);
+  }, [customers, customerSearch]);
+  const productMatches = useMemo(() => {
+    const q = productSearch.trim().toLowerCase();
+    if (!q) return [];
+    return products.filter((product) =>
+      product.input.name.toLowerCase().includes(q)
+      || product.sku.includes(q)
+      || product.input.barcode.includes(q)).slice(0, 8);
+  }, [products, productSearch]);
+  const invoiceLines = products.filter(
+    (product) => (parseAmount(quantities[product.id] ?? '') || 0) > 0,
+  );
+  const addProductLine = (productId: string) => {
+    setQuantities((current) => ({
+      ...current,
+      [productId]: String((parseAmount(current[productId] ?? '') || 0) + 1),
+    }));
+  };
+  const pickerCustomers = customers.filter((c) => {
+    const q = pickerSearch.trim().toLowerCase();
+    return !q || (c.values.name ?? '').toLowerCase().includes(q)
+      || (c.values.phoneNumber ?? '').includes(q) || c.id.toLowerCase().includes(q);
+  });
+  const pickerProducts = products.filter((product) => {
+    const q = pickerSearch.trim().toLowerCase();
+    return !q || product.input.name.toLowerCase().includes(q)
+      || product.sku.includes(q) || product.input.barcode.includes(q);
+  });
 
   const refresh = () => setAttempt((value) => value + 1);
 
@@ -388,19 +460,24 @@ export function SalesScreen() {
     setMessage(null);
     setSuccess(null);
     try {
+      const lineItems = products
+        .map((product) => ({
+          productId: product.id,
+          quantity: parseAmount(quantities[product.id] ?? ''),
+          warehouseId: chosenWarehouseFor(product),
+        }))
+        .filter((item) => item.quantity > 0);
       const result = await salesRepository().createSale(companyId, user.uid, {
-        warehouseId,
+        warehouseId: lineItems[0]?.warehouseId || warehouseId,
         customerId: customerId || undefined,
-        items: products
-          .map((product) => ({ productId: product.id, quantity: parseAmount(quantities[product.id] ?? '') }))
-          .filter((item) => item.quantity > 0),
+        items: lineItems,
         discount: parseAmount(discount),
         paidAmount: parseAmount(paid),
         dueDate: dueDays > 0 ? new Date(Date.now() + dueDays * 24 * 60 * 60 * 1000) : undefined,
       }, {
         createdByName: displayName,
-        customerName: customers.find((c) => c.id === customerId)?.input.name,
-        warehouseName: warehouses.find((w) => w.id === warehouseId)?.input.name,
+        customerName: customers.find((c) => c.id === customerId)?.values.name,
+        warehouseName: warehouses.find((w) => w.id === (lineItems[0]?.warehouseId || warehouseId))?.values.name,
         total: totals.total,
         itemsSnapshot: products
           .map((product) => ({
@@ -531,14 +608,27 @@ export function SalesScreen() {
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <View style={styles.top}>
           <ActionButton
-            label="الرئيسية ‹"
+            label={view === 'hub' ? 'الرئيسية ‹' : 'المبيعات ‹'}
             secondary
-            onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))}
+            onPress={() => (view === 'hub'
+              ? (router.canGoBack() ? router.back() : router.replace('/'))
+              : router.replace('/sales'))}
           />
-          <Text style={styles.title}>🧾 المبيعات والمخزون</Text>
+          <Text style={styles.title}>
+            {view === 'new' ? '🧾 فاتورة بيع جديدة'
+              : view === 'invoices' ? '🗂️ الفواتير الأخيرة والدفعات'
+              : view === 'stock' ? '📥 إدخال كمية مخزون'
+              : '🧾 المبيعات'}
+          </Text>
         </View>
         <Text style={styles.intro}>
-          أنشئ فاتورة بيع وسيُخصم المخزون تلقائياً من المخزن المختار، أو أدخل كمية افتتاحية للمنتجات.
+          {view === 'new'
+            ? 'اختر العميل ثم أضف المنتجات واحداً واحداً، وسيُخصم المخزون تلقائياً عند الحفظ.'
+            : view === 'invoices'
+            ? 'الفواتير المحفوظة ودفعاتها وإرجاعها، كلها هنا بعيداً عن شاشة الفاتورة.'
+            : view === 'stock'
+            ? 'أدخل كمية افتتاحية أو بضاعة مستلمة، وراجع أرصدة المخزون.'
+            : 'اختر القسم الذي تريد العمل فيه.'}
         </Text>
 
         {success && <Text accessibilityRole="alert" style={styles.success}>{success}</Text>}
@@ -552,55 +642,109 @@ export function SalesScreen() {
           </View>
         )}
 
-        {state === 'ready' && (
+        {state === 'ready' && view === 'hub' && (
           <>
-            {(warehouses.length === 0 || products.length === 0) && (
+            {[
+              { icon: '🧾', label: 'فاتورة بيع جديدة', caption: 'بيع وخصم مخزون تلقائياً', href: '/sales?view=new' },
+              { icon: '🗂️', label: 'الفواتير الأخيرة والدفعات', caption: `${numberFormat.format(sales.length)} فاتورة محفوظة`, href: '/sales?view=invoices' },
+              { icon: '📥', label: 'إدخال كمية مخزون', caption: 'كمية افتتاحية أو بضاعة مستلمة', href: '/sales?view=stock' },
+            ].map((entry) => (
+              <Pressable key={entry.href} accessibilityRole="button"
+                onPress={() => router.push(entry.href)} style={styles.hubCard}>
+                <View style={styles.hubIcon}><Text style={styles.hubIconText}>{entry.icon}</Text></View>
+                <View style={styles.hubText}>
+                  <Text style={styles.hubLabel}>{entry.label}</Text>
+                  <Text style={styles.detail}>{entry.caption}</Text>
+                </View>
+                <Text style={styles.hubArrow}>‹</Text>
+              </Pressable>
+            ))}
+          </>
+        )}
+
+        {state === 'ready' && view !== 'hub' && (
+          <>
+            {view === 'new' && (warehouses.length === 0 || products.length === 0) && (
               <Text style={styles.notice}>
                 قبل إنشاء فاتورة، أضف مخزناً ومنتجاً واحداً على الأقل من إدارة النشاط في الرئيسية.
               </Text>
             )}
-            {!canSell(role, permissions) && (
+            {view === 'new' && !canSell(role, permissions) && (
               <Text style={styles.notice}>صلاحيتك الحالية لا تتيح إنشاء فواتير البيع.</Text>
             )}
 
+            {view === 'new' && (
             <View style={styles.card}>
-              <Text style={styles.cardTitle}>فاتورة بيع جديدة</Text>
-
-              <Text style={styles.label}>المخزن *</Text>
-              <View style={styles.chips}>
-                {warehouses.map((warehouse) => (
-                  <Chip
-                    key={warehouse.id}
-                    label={warehouse.values.name}
-                    active={warehouseId === warehouse.id}
-                    onPress={() => setWarehouseId(warehouse.id)}
-                  />
-                ))}
+              <View style={styles.invoiceHead}>
+                <Text style={styles.cardTitle}>فاتورة بيع جديدة</Text>
+                <Text style={styles.invoiceNumberBadge}>
+                  {nextInvoiceNumber ? `رقم الفاتورة: ${nextInvoiceNumber}` : 'فاتورة جديدة'}
+                </Text>
               </View>
 
               <Text style={styles.label}>العميل</Text>
-              <View style={styles.chips}>
-                <Chip label="زبون نقدي" active={!customerId} onPress={() => setCustomerId('')} />
-                {customers.map((customer) => (
-                  <Chip
-                    key={customer.id}
-                    label={customer.values.name}
-                    active={customerId === customer.id}
-                    onPress={() => setCustomerId(customer.id)}
-                  />
-                ))}
-              </View>
+              {selectedCustomer ? (
+                <View style={styles.selectedRow}>
+                  <View style={styles.productInfo}>
+                    <Text style={styles.productName}>👤 {selectedCustomer.values.name}</Text>
+                    <Text style={styles.detail}>
+                      {selectedCustomer.values.phoneNumber || 'بدون هاتف'} · ID: {selectedCustomer.id}
+                    </Text>
+                  </View>
+                  <Pressable accessibilityRole="button" accessibilityLabel="إلغاء اختيار العميل"
+                    onPress={() => setCustomerId('')} style={styles.clearSearch}>
+                    <Text style={styles.clearSearchText}>×</Text>
+                  </Pressable>
+                </View>
+              ) : (
+                <>
+                  <View style={styles.searchRow}>
+                    <TextInput
+                      accessibilityLabel="بحث عن عميل"
+                      value={customerSearch}
+                      onChangeText={setCustomerSearch}
+                      placeholder="🔎 ابحث بالاسم أو رقم الهاتف أو ID"
+                      placeholderTextColor="#718096"
+                      style={styles.input}
+                    />
+                    {customerSearch.length > 0 && (
+                      <Pressable accessibilityRole="button" accessibilityLabel="مسح بحث العميل"
+                        onPress={() => setCustomerSearch('')} style={styles.clearSearch}>
+                        <Text style={styles.clearSearchText}>×</Text>
+                      </Pressable>
+                    )}
+                  </View>
+                  {customerMatches.map((customer) => (
+                    <Pressable key={customer.id} accessibilityRole="button"
+                      onPress={() => { setCustomerId(customer.id); setCustomerSearch(''); }}
+                      style={styles.matchRow}>
+                      <Text style={styles.productName}>{customer.values.name}</Text>
+                      <Text style={styles.detail}>
+                        {customer.values.phoneNumber || 'بدون هاتف'} · ID: {customer.id}
+                      </Text>
+                    </Pressable>
+                  ))}
+                  {customerSearch.trim() && customerMatches.length === 0 && (
+                    <Text style={styles.detail}>لا يوجد عميل مطابق. جرّب «كل العملاء» أو زبون نقدي.</Text>
+                  )}
+                  <View style={styles.scanRow}>
+                    <ActionButton label="👥 كل العملاء" secondary
+                      onPress={() => { setPickerSearch(''); setPicker('customers'); }} />
+                    <Chip label="زبون نقدي" active={!customerId} onPress={() => setCustomerId('')} />
+                  </View>
+                </>
+              )}
 
-              <Text style={styles.label}>المنتجات والكميات</Text>
+              <Text style={styles.label}>المنتجات والخدمات</Text>
               <View style={styles.searchRow}>
-              <TextInput
-                accessibilityLabel="بحث عن منتج"
-                value={productSearch}
-                onChangeText={setProductSearch}
-                placeholder="🔎 ابحث باسم المنتج أو الباركود أو رقم الصنف"
-                placeholderTextColor="#718096"
-                style={styles.input}
-              />
+                <TextInput
+                  accessibilityLabel="بحث عن منتج"
+                  value={productSearch}
+                  onChangeText={setProductSearch}
+                  placeholder="🔎 ابحث بالاسم أو SKU أو الباركود"
+                  placeholderTextColor="#718096"
+                  style={styles.input}
+                />
                 {productSearch.length > 0 && (
                   <Pressable accessibilityRole="button" accessibilityLabel="مسح البحث"
                     onPress={() => setProductSearch('')} style={styles.clearSearch}>
@@ -608,36 +752,80 @@ export function SalesScreen() {
                   </Pressable>
                 )}
               </View>
+              {productMatches.map((product) => (
+                <Pressable key={product.id} accessibilityRole="button"
+                  accessibilityLabel={`إضافة ${product.input.name} للفاتورة`}
+                  onPress={() => { addProductLine(product.id); setProductSearch(''); }}
+                  style={styles.matchRow}>
+                  <Text style={styles.productName}>
+                    {product.input.itemType === 'service' ? '🛎️' : '📦'} {product.input.name}
+                  </Text>
+                  <Text style={styles.detail}>
+                    {stockSummary(product)}
+                    {' · '}SKU {product.sku} · {numberFormat.format(parseAmount(product.input.salePrice) || 0)} د.ع
+                  </Text>
+                </Pressable>
+              ))}
+              {productSearch.trim() && productMatches.length === 0 && (
+                <Text style={styles.detail}>لا يوجد منتج مطابق. جرّب «كل المنتجات».</Text>
+              )}
               <View style={styles.scanRow}>
+                <ActionButton label="📦 كل المنتجات" secondary
+                  onPress={() => { setPickerSearch(''); setPicker('products'); }} />
                 <ActionButton label="▦ مسح باركود بالكاميرا" secondary onPress={() => void scanBarcode()} />
-                <ActionButton label="إفراغ الفاتورة" secondary onPress={clearInvoice} />
+                {invoiceLines.length > 0 && (
+                  <ActionButton label="إفراغ الفاتورة" secondary onPress={clearInvoice} />
+                )}
               </View>
-              {products
-                .filter((product) => {
-                  const q = productSearch.trim().toLowerCase();
-                  return !q || product.input.name.toLowerCase().includes(q)
-                    || product.sku.includes(q)
-                    || product.input.barcode.includes(q);
-                })
-                .map((product) => (
+
+              {invoiceLines.length === 0
+                ? <Text style={styles.detail}>لم تُضف منتجات بعد. ابحث أو افتح «كل المنتجات» واختر واحداً، ثم الثاني والثالث.</Text>
+                : invoiceLines.map((product) => (
                 <View key={product.id} style={styles.productRow}>
                   <View style={styles.productInfo}>
-                    <Text style={styles.productName}>{product.input.name}</Text>
-                    <Text style={styles.detail}>
-                      رقم الصنف {product.sku} · السعر {numberFormat.format(parseAmount(product.input.salePrice) || 0)} د.ع
+                    <Text style={styles.productName}>
+                      {product.input.itemType === 'service' ? '🛎️' : '📦'} {product.input.name}
                     </Text>
                     <Text style={styles.detail}>
-                      المتاح في المخزن: {numberFormat.format(stockQuantityFor(product.id))} {product.input.unit}
+                      {numberFormat.format(parseAmount(product.input.salePrice) || 0)} د.ع
+                      {' · '}المجموع {numberFormat.format((parseAmount(product.input.salePrice) || 0) * (parseAmount(quantities[product.id] ?? '') || 0))} د.ع
                     </Text>
+                    <Text style={styles.detail}>{stockSummary(product)}</Text>
+                    {product.input.itemType !== 'service' && (
+                      <View style={styles.warehouseLine}>
+                        <Text style={styles.warehouseInfo}>
+                          يُخصم من: {warehouses.find((w) => w.id === chosenWarehouseFor(product))?.values.name ?? '—'}
+                        </Text>
+                        {warehouses.length > 1 && (
+                          <Pressable accessibilityRole="button"
+                            onPress={() => setChangingLineWarehouse(
+                              changingLineWarehouse === product.id ? '' : product.id)}>
+                            <Text style={styles.changeWarehouse}>تغيير</Text>
+                          </Pressable>
+                        )}
+                      </View>
+                    )}
+                    {changingLineWarehouse === product.id && (
+                      <View style={styles.chips}>
+                        {stockByWarehouse(product.id).map((entry) => (
+                          <Chip key={entry.warehouseId}
+                            label={`${entry.warehouseName} (${numberFormat.format(entry.quantity)})`}
+                            active={chosenWarehouseFor(product) === entry.warehouseId}
+                            onPress={() => {
+                              setLineWarehouseOverride((current) => ({
+                                ...current, [product.id]: entry.warehouseId,
+                              }));
+                              setChangingLineWarehouse('');
+                            }} />
+                        ))}
+                      </View>
+                    )}
                   </View>
                   <View style={styles.stepper}>
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel={`زيادة كمية ${product.input.name}`}
-                      onPress={() => setQuantities((current) => ({
-                        ...current,
-                        [product.id]: String((parseAmount(current[product.id] ?? '') || 0) + 1),
-                      }))}
+                      onPress={() => addProductLine(product.id)}
                       style={styles.stepButton}
                     >
                       <Text style={styles.stepText}>+</Text>
@@ -661,6 +849,14 @@ export function SalesScreen() {
                       style={styles.stepButton}
                     >
                       <Text style={styles.stepText}>−</Text>
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`حذف ${product.input.name} من الفاتورة`}
+                      onPress={() => setQuantities((current) => ({ ...current, [product.id]: '' }))}
+                      style={styles.clearSearch}
+                    >
+                      <Text style={styles.clearSearchText}>🗑</Text>
                     </Pressable>
                   </View>
                 </View>
@@ -729,12 +925,23 @@ export function SalesScreen() {
                 onPress={() => void saveSale()}
               />
             </View>
+            )}
 
+            {view === 'stock' && (
+            <>
             <View style={styles.card}>
               <Text style={styles.cardTitle}>إدخال كمية مخزون</Text>
               <Text style={styles.detail}>
-                استخدمها للكمية الافتتاحية أو عند استلام بضاعة، وستُسجل كحركة مخزون في المخزن المختار أعلاه.
+                استخدمها للكمية الافتتاحية أو عند استلام بضاعة، وستُسجل كحركة مخزون في المخزن المختار.
               </Text>
+              <Text style={styles.label}>المخزن</Text>
+              <View style={styles.chips}>
+                {warehouses.map((warehouse) => (
+                  <Chip key={warehouse.id} label={warehouse.values.name ?? ''}
+                    active={warehouseId === warehouse.id}
+                    onPress={() => setWarehouseId(warehouse.id)} />
+                ))}
+              </View>
               {!canManageStock(role, permissions) && (
                 <Text style={styles.notice}>صلاحيتك الحالية لا تتيح إدخال المخزون.</Text>
               )}
@@ -781,7 +988,10 @@ export function SalesScreen() {
                 })}
             </View>
 
-            {pending.length > 0 && (
+            </>
+            )}
+
+            {view === 'invoices' && pending.length > 0 && (
               <View style={styles.card}>
                 <Text style={styles.cardTitle}>فواتير أوفلاين معلقة / تعارض مخزون</Text>
                 <Text style={styles.detail}>
@@ -819,6 +1029,7 @@ export function SalesScreen() {
               </View>
             )}
 
+            {view === 'invoices' && (
             <View style={styles.card}>
               <Text style={styles.cardTitle}>آخر الفواتير</Text>
               {sales.length > 0 && (
@@ -869,11 +1080,12 @@ export function SalesScreen() {
                   </View>
                 ))}
             </View>
+            )}
           </>
         )}
       </ScrollView>
 
-      {state === 'ready' && totals.itemCount > 0 && (
+      {state === 'ready' && view === 'new' && totals.itemCount > 0 && (
         <View style={styles.stickyBar}>
           <View>
             <Text style={styles.stickyTotal}>{numberFormat.format(totals.total)} د.ع</Text>
@@ -888,6 +1100,72 @@ export function SalesScreen() {
         </View>
       )}
 
+      <Modal visible={picker !== null} animationType="slide"
+        onRequestClose={() => setPicker(null)}>
+        <SafeAreaView style={styles.safe}>
+          <View style={styles.pickerContent}>
+            <View style={styles.top}>
+              <ActionButton label="إغلاق ✕" secondary onPress={() => setPicker(null)} />
+              <Text style={styles.title}>
+                {picker === 'customers' ? '👥 كل العملاء' : '📦 كل المنتجات'}
+              </Text>
+            </View>
+            <TextInput
+              accessibilityLabel="بحث في القائمة"
+              value={pickerSearch}
+              onChangeText={setPickerSearch}
+              placeholder={picker === 'customers'
+                ? '🔎 ابحث بالاسم أو الهاتف أو ID'
+                : '🔎 ابحث بالاسم أو SKU أو الباركود'}
+              placeholderTextColor="#718096"
+              style={[styles.input, styles.pickerSearch]}
+            />
+            <ScrollView keyboardShouldPersistTaps="handled">
+              {picker === 'customers' && (
+                <Pressable accessibilityRole="button"
+                  onPress={() => { setCustomerId(''); setPicker(null); }}
+                  style={styles.matchRow}>
+                  <Text style={styles.productName}>💵 زبون نقدي</Text>
+                  <Text style={styles.detail}>بدون عميل مسجل</Text>
+                </Pressable>
+              )}
+              {picker === 'customers'
+                ? pickerCustomers.map((customer) => (
+                  <Pressable key={customer.id} accessibilityRole="button"
+                    onPress={() => { setCustomerId(customer.id); setPicker(null); }}
+                    style={styles.matchRow}>
+                    <Text style={styles.productName}>{customer.values.name}</Text>
+                    <Text style={styles.detail}>
+                      {customer.values.phoneNumber || 'بدون هاتف'} · ID: {customer.id}
+                    </Text>
+                  </Pressable>
+                ))
+                : pickerProducts.map((product) => (
+                  <Pressable key={product.id} accessibilityRole="button"
+                    accessibilityLabel={`إضافة ${product.input.name} للفاتورة`}
+                    onPress={() => { addProductLine(product.id); setPicker(null); }}
+                    style={styles.matchRow}>
+                    <Text style={styles.productName}>
+                      {product.input.itemType === 'service' ? '🛎️' : '📦'} {product.input.name}
+                      {(parseAmount(quantities[product.id] ?? '') || 0) > 0
+                        ? `  ✓ ×${numberFormat.format(parseAmount(quantities[product.id] ?? '') || 0)}` : ''}
+                    </Text>
+                    <Text style={styles.detail}>
+                      {stockSummary(product)}
+                      {' · '}SKU {product.sku} · {numberFormat.format(parseAmount(product.input.salePrice) || 0)} د.ع
+                    </Text>
+                  </Pressable>
+                ))}
+              {picker === 'customers' && pickerCustomers.length === 0 && (
+                <Text style={styles.detail}>لا يوجد عملاء مطابقون.</Text>
+              )}
+              {picker === 'products' && pickerProducts.length === 0 && (
+                <Text style={styles.detail}>لا توجد منتجات مطابقة.</Text>
+              )}
+            </ScrollView>
+          </View>
+        </SafeAreaView>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -906,6 +1184,46 @@ const styles = StyleSheet.create({
   pendingTitle: { color: '#A85B16', fontWeight: '900', textAlign: 'right', writingDirection: 'rtl' },
   pendingConflict: { color: '#B3261E', fontWeight: '900', textAlign: 'right', writingDirection: 'rtl' },
   cardTitle: { color: '#14213D', fontSize: 19, fontWeight: '700', textAlign: 'right' },
+  hubCard: {
+    flexDirection: 'row-reverse', alignItems: 'center', gap: 14,
+    backgroundColor: '#fff', borderRadius: 18, padding: 18, marginTop: 14,
+    shadowColor: '#14213D', shadowOpacity: 0.08, shadowRadius: 10, shadowOffset: { width: 0, height: 4 },
+    elevation: 3,
+  },
+  hubIcon: {
+    width: 56, height: 56, borderRadius: 16, backgroundColor: '#EEF4FF',
+    alignItems: 'center', justifyContent: 'center',
+  },
+  hubIconText: { fontSize: 30 },
+  hubText: { flex: 1 },
+  hubLabel: { color: '#14213D', fontSize: 18, fontWeight: '800', textAlign: 'right' },
+  hubArrow: { color: '#246BFD', fontSize: 26, fontWeight: '900' },
+  invoiceHead: {
+    flexDirection: 'row-reverse', justifyContent: 'space-between',
+    alignItems: 'center', gap: 10, flexWrap: 'wrap',
+  },
+  invoiceNumberBadge: {
+    color: '#246BFD', backgroundColor: '#EEF4FF', borderRadius: 999,
+    paddingHorizontal: 12, paddingVertical: 6, fontWeight: '800', overflow: 'hidden',
+  },
+  warehouseLine: {
+    flexDirection: 'row-reverse', alignItems: 'center', gap: 10, marginTop: 8,
+  },
+  warehouseInfo: { color: '#718096', fontSize: 13, textAlign: 'right' },
+  changeWarehouse: { color: '#246BFD', fontSize: 13, fontWeight: '800' },
+  selectedRow: {
+    flexDirection: 'row-reverse', alignItems: 'center', gap: 12,
+    backgroundColor: '#E4F8F1', borderRadius: 12, padding: 12,
+  },
+  matchRow: {
+    backgroundColor: '#F6F8FC', borderColor: '#E8ECF3', borderWidth: 1,
+    borderRadius: 12, padding: 12, marginTop: 8,
+  },
+  pickerContent: {
+    flex: 1, width: '100%', maxWidth: 720, alignSelf: 'center',
+    paddingHorizontal: 20, paddingTop: 24, paddingBottom: 24,
+  },
+  pickerSearch: { marginTop: 14, marginBottom: 6, flexGrow: 0 },
   label: { color: '#263853', fontWeight: '700', textAlign: 'right', marginTop: 16, marginBottom: 8 },
   chips: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 8 },
   chip: {

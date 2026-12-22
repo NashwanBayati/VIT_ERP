@@ -356,10 +356,10 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
 
         <Text style={styles.section}>إجراءات سريعة</Text>
         <View style={styles.grid}>
-          <Quick icon="▤" label="فاتورة بيع" caption="بيع وخصم مخزون" href="/sales" color="#246BFD" />
+          <Quick icon="▤" label="فاتورة بيع" caption="بيع وخصم مخزون" href="/sales?view=new" color="#246BFD" />
           <Quick icon="▦" label="إضافة منتج" caption="منتج وسعر وباركود" href="/master-data/products" color="#16A878" />
           <Quick icon="◎" label="إضافة عميل" caption="عميل ورقم هاتف" href="/master-data/customers" color="#7C5CFC" />
-          <Quick icon="▥" label="إدخال مخزون" caption="كمية جديدة للمخزن" href="/sales" color="#EF9847" />
+          <Quick icon="▥" label="إدخال مخزون" caption="كمية جديدة للمخزن" href="/sales?view=stock" color="#EF9847" />
         </View>
 
         <Text style={styles.section}>مؤشرات العمل</Text>

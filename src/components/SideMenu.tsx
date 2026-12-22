@@ -33,9 +33,9 @@ const SECTIONS: MenuSection[] = [
   {
     id: 'sales', permission: 'sales', label: 'المبيعات', icon: '🧾',
     children: [
-      { label: 'فاتورة بيع جديدة', href: '/sales' },
-      { label: 'الفواتير الأخيرة والدفعات', href: '/sales' },
-      { label: 'إدخال كمية مخزون', href: '/sales' },
+      { label: 'فاتورة بيع جديدة', href: '/sales?view=new' },
+      { label: 'الفواتير الأخيرة والدفعات', href: '/sales?view=invoices' },
+      { label: 'إدخال كمية مخزون', href: '/sales?view=stock' },
     ],
   },
   {
@@ -50,7 +50,7 @@ const SECTIONS: MenuSection[] = [
     children: [
       { label: 'كل المخازن', href: '/master-data/warehouses' },
       { label: 'إنشاء مخزن جديد', href: '/master-data/warehouses', actionNew: true },
-      { label: 'إدخال كمية مخزون', href: '/sales' },
+      { label: 'إدخال كمية مخزون', href: '/sales?view=stock' },
     ],
   },
   {

@@ -281,7 +281,7 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
 
         <View style={styles.hero}>
           <View style={styles.heroTop}>
-            <Text style={styles.heroIcon}>◈</Text>
+            <Text style={styles.heroIcon}>💸</Text>
             <View style={styles.heroText}>
               <Text style={styles.heroLabel}>مبيعات اليوم</Text>
               <Text style={styles.heroValue}>{data ? `${nf.format(stats.todayTotal)} د.ع` : '—'}</Text>
@@ -407,7 +407,7 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
           <Module icon="▥" label="المخازن" count={data?.warehouses.length ?? 0} href="/master-data/warehouses" />
           <Module icon="◈" label="المصروفات" count={0} href="/expenses" />
           <Pressable accessibilityRole="button" onPress={() => void openWhatsApp()} style={styles.module}>
-            <Text style={styles.moduleIcon}>✉</Text>
+            <Text style={styles.moduleIcon}>💬</Text>
             <Text style={styles.moduleLabel}>شراء ترخيص</Text>
             <Text style={styles.moduleCount}>تواصل واتساب</Text>
           </Pressable>
@@ -461,7 +461,7 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
         </View>
 
         <View style={styles.subscription}>
-          <Text style={styles.subIcon}>▤</Text>
+          <Text style={styles.subIcon}>🧾</Text>
           <View style={styles.subText}>
             <Text style={styles.subTitle}>الاشتراك</Text>
             <Text style={styles.subCaption}>

@@ -12,6 +12,7 @@ import {
 import { router, usePathname } from 'expo-router';
 import { isCompanyAdmin, useCompanySession } from '../session/CompanySession';
 import type { PermissionKey } from '../company/permissions';
+import { salesRepository } from '../sales/repository';
 
 type MenuChild = { label: string; href: string; actionNew?: boolean };
 type MenuSection = {
@@ -26,9 +27,9 @@ type MenuSection = {
 
 // Only modules that actually exist in VIT today.
 const SECTIONS: MenuSection[] = [
-  { id: 'home', permission: 'dashboard', label: 'الصفحة الرئيسية', icon: '⌂', href: '/' },
+  { id: 'home', permission: 'dashboard', label: 'الصفحة الرئيسية', icon: '🏠', href: '/' },
   {
-    id: 'sales', permission: 'sales', label: 'المبيعات', icon: '▤',
+    id: 'sales', permission: 'sales', label: 'المبيعات', icon: '🧾',
     children: [
       { label: 'فاتورة بيع جديدة', href: '/sales' },
       { label: 'الفواتير الأخيرة والدفعات', href: '/sales' },
@@ -36,14 +37,14 @@ const SECTIONS: MenuSection[] = [
     ],
   },
   {
-    id: 'products', permission: 'products', label: 'المنتجات', icon: '▦',
+    id: 'products', permission: 'products', label: 'المنتجات', icon: '📦',
     children: [
       { label: 'كل المنتجات / البحث', href: '/master-data/products' },
       { label: 'إضافة منتج', href: '/master-data/products' },
     ],
   },
   {
-    id: 'inventory', permission: 'inventory', label: 'المخزون والمستودعات', icon: '▥',
+    id: 'inventory', permission: 'inventory', label: 'المخزون والمستودعات', icon: '🏬',
     children: [
       { label: 'كل المخازن', href: '/master-data/warehouses' },
       { label: 'إنشاء مخزن جديد', href: '/master-data/warehouses', actionNew: true },
@@ -51,42 +52,42 @@ const SECTIONS: MenuSection[] = [
     ],
   },
   {
-    id: 'customers', permission: 'customers', label: 'العملاء', icon: '◎',
+    id: 'customers', permission: 'customers', label: 'العملاء', icon: '👥',
     children: [
       { label: 'كل العملاء / البحث', href: '/master-data/customers' },
       { label: 'إنشاء عميل جديد', href: '/master-data/customers', actionNew: true },
     ],
   },
   {
-    id: 'debts', permission: ['sales', 'customers'], label: 'ديون الزبائن', icon: '◉',
+    id: 'debts', permission: ['sales', 'customers'], label: 'ديون الزبائن', icon: '💰',
     children: [
       { label: 'كل الديون والتنبيهات', href: '/debts' },
       { label: 'الديون المتأخرة', href: '/debts' },
     ],
   },
   {
-    id: 'suppliers', permission: 'suppliers', label: 'الموردون', icon: '◉',
+    id: 'suppliers', permission: 'suppliers', label: 'الموردون', icon: '🚚',
     children: [
       { label: 'كل الموردين / البحث', href: '/master-data/suppliers' },
       { label: 'إنشاء مورد جديد', href: '/master-data/suppliers', actionNew: true },
     ],
   },
   {
-    id: 'expenses', permission: 'expenses', label: 'المصروفات', icon: '◈',
+    id: 'expenses', permission: 'expenses', label: 'المصروفات', icon: '💸',
     children: [
       { label: 'كل المصروفات', href: '/expenses' },
       { label: 'إضافة مصروف', href: '/expenses' },
     ],
   },
   {
-    id: 'workers', label: 'العمال والصلاحيات', icon: '◎', adminOnly: true,
+    id: 'workers', label: 'العمال والصلاحيات', icon: '👷', adminOnly: true,
     children: [
       { label: 'كل العمال', href: '/workers' },
       { label: 'دعوة عامل جديد', href: '/workers' },
     ],
   },
   {
-    id: 'profile', label: 'ملف الشركة Profile', icon: '▣', adminOnly: true,
+    id: 'profile', label: 'ملف الشركة Profile', icon: '🏢', adminOnly: true,
     children: [
       { label: 'بيانات الشركة واللوغو', href: '/profile' },
     ],
@@ -241,7 +242,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                   {section.children ? (open ? '⌄' : '‹') : ''}
                 </Text>
                 <Text style={[styles.itemLabel, active && styles.textActive]}>{section.label}</Text>
-                <Text style={[styles.itemIcon, active && styles.textActive]}>{section.icon}</Text>
+                <View style={styles.iconCard}><Text style={styles.itemIcon}>{section.icon}</Text></View>
               </Pressable>
               {section.children && open && section.children.map((child) => (
                 <Pressable
@@ -382,7 +383,14 @@ const styles = StyleSheet.create({
     borderRadius: 10, paddingHorizontal: 10, paddingVertical: 11, marginTop: 2,
   },
   itemActive: { backgroundColor: '#E3EDFF' },
-  itemIcon: { color: '#43516A', fontSize: 17, width: 22, textAlign: 'center' },
+  iconCard: {
+    width: 38, height: 38, borderRadius: 12, backgroundColor: '#FFFFFF',
+    alignItems: 'center', justifyContent: 'center',
+    borderColor: '#E8ECF3', borderWidth: 1,
+    shadowColor: '#14213D', shadowOpacity: 0.12, shadowRadius: 4,
+    shadowOffset: { width: 0, height: 2 }, elevation: 2,
+  },
+  itemIcon: { fontSize: 20, textAlign: 'center' },
   itemLabel: {
     flex: 1, color: '#26324A', fontSize: 15, fontWeight: '700',
     textAlign: 'right', writingDirection: 'rtl',

@@ -7,6 +7,7 @@ import { useCompanySession } from '../session/CompanySession';
 import {
   superAdminRepository, type CompanyLicense, type Pricing,
 } from './repository';
+import { supportRepository, type SupportMessage } from '../support/repository';
 
 const nf = new Intl.NumberFormat('en-US');
 
@@ -38,6 +39,8 @@ export function SuperAdminScreen() {
   const [limits, setLimits] = useState<Record<string, string>>({});
   const [message, setMessage] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [supportMessages, setSupportMessages] = useState<SupportMessage[]>([]);
+  const [supportReplies, setSupportReplies] = useState<Record<string, string>>({});
 
   useEffect(() => {
     let active = true;
@@ -45,14 +48,33 @@ export function SuperAdminScreen() {
       if (!active) return;
       setAllowed(ok);
       if (!ok) return;
-      const [rows, prices] = await Promise.all([
+      const [rows, prices, inbox] = await Promise.all([
         superAdminRepository().companies(),
         superAdminRepository().pricing(),
+        supportRepository().inbox().catch(() => [] as SupportMessage[]),
       ]);
-      if (active) { setCompanies(rows); setPricing(prices); }
+      if (active) { setCompanies(rows); setPricing(prices); setSupportMessages(inbox); }
     }).catch(() => { if (active) setAllowed(false); });
     return () => { active = false; };
   }, [session.user.uid, attempt]);
+
+  const replySupport = async (companyId: string, companyName: string) => {
+    const text = (supportReplies[companyId] ?? '').trim();
+    if (!text) return;
+    try {
+      await supportRepository().send(companyId, {
+        companyName,
+        authorUid: session.user.uid,
+        authorName: 'دعم VIT',
+        text,
+      }, true);
+      setSupportReplies((current) => ({ ...current, [companyId]: '' }));
+      setMessage(`تم إرسال الرد إلى ${companyName} داخل البرنامج.`);
+      setAttempt((value) => value + 1);
+    } catch {
+      setMessage('تعذر إرسال الرد. تأكد أن قواعد Firebase الجديدة منشورة.');
+    }
+  };
 
   const activate = async (company: CompanyLicense) => {
     const monthCount = Number(months[company.id] ?? '12');
@@ -94,6 +116,46 @@ export function SuperAdminScreen() {
         )}
         {allowed && (
           <>
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>🛟 رسائل الدعم من الشركات</Text>
+              {supportMessages.length === 0 && (
+                <Text style={styles.note}>لا توجد رسائل دعم بعد.</Text>
+              )}
+              {[...new Map(supportMessages.map((m) => [m.companyId, m])).values()]
+                .map((latest) => {
+                  const thread = supportMessages
+                    .filter((m) => m.companyId === latest.companyId)
+                    .slice().reverse();
+                  return (
+                    <View key={latest.companyId} style={styles.supportThread}>
+                      <Text style={styles.companyName}>
+                        🏢 {latest.companyName || latest.companyId}
+                      </Text>
+                      {thread.map((entry) => (
+                        <Text key={entry.id} style={styles.note}>
+                          {entry.fromSupport ? '🛟 الدعم' : `👤 ${entry.authorName || 'الشركة'}`}: {entry.text}
+                        </Text>
+                      ))}
+                      <TextInput
+                        accessibilityLabel={`رد على ${latest.companyName}`}
+                        value={supportReplies[latest.companyId] ?? ''}
+                        onChangeText={(text) => setSupportReplies(
+                          (current) => ({ ...current, [latest.companyId]: text }))}
+                        placeholder="اكتب ردك للشركة..."
+                        placeholderTextColor="#8A94A6"
+                        multiline
+                        style={styles.supportInput}
+                      />
+                      <Pressable accessibilityRole="button"
+                        disabled={!(supportReplies[latest.companyId] ?? '').trim()}
+                        onPress={() => void replySupport(latest.companyId, latest.companyName)}
+                        style={styles.primary}>
+                        <Text style={styles.primaryText}>إرسال الرد داخل البرنامج</Text>
+                      </Pressable>
+                    </View>
+                  );
+                })}
+            </View>
             <Text style={styles.note}>
               سنة 2027 مجانية لكل الشركات. الترخيص المدفوع يبدأ بعد نهايتها.
               هنا بيانات الاشتراك فقط، بدون مبيعات أو زبائن المحلات.
@@ -184,6 +246,13 @@ const styles = StyleSheet.create({
   backText: { color: '#246BFD', fontWeight: '700', fontSize: 15 },
   title: { color: '#14213D', fontSize: 21, fontWeight: '900', textAlign: 'right', writingDirection: 'rtl' },
   card: { backgroundColor: '#FFFFFF', borderRadius: 18, borderColor: '#E8ECF3', borderWidth: 1, padding: 16, marginBottom: 12 },
+  supportThread: { borderTopColor: '#E8ECF3', borderTopWidth: 1, paddingTop: 12, marginTop: 12 },
+  companyName: { color: '#14213D', fontSize: 16, fontWeight: '900', textAlign: 'right' },
+  supportInput: {
+    borderWidth: 1, borderColor: '#DDE4EF', borderRadius: 12, padding: 12,
+    color: '#14213D', textAlign: 'right', fontSize: 16, minHeight: 64,
+    textAlignVertical: 'top', marginTop: 10, marginBottom: 10,
+  },
   cardTitle: { color: '#14213D', fontSize: 16, fontWeight: '900', textAlign: 'right', writingDirection: 'rtl', marginBottom: 8 },
   line: { color: '#43516A', textAlign: 'right', writingDirection: 'rtl', lineHeight: 22 },
   note: { color: '#8A94A6', fontSize: 12, textAlign: 'right', writingDirection: 'rtl', lineHeight: 18, marginBottom: 12 },

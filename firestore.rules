@@ -313,6 +313,17 @@ service cloud.firestore {
         && data.createdAt == request.time;
     }
 
+    // Super Admin support inbox (collectionGroup query across companies).
+    match /{path=**}/supportMessages/{messageId} {
+      allow read: if isSuperAdmin();
+    }
+
+    // Outgoing mail queue: written only by Cloud Functions (Admin SDK),
+    // sent by the Trigger Email extension once it is installed/configured.
+    match /mail/{mailId} {
+      allow read, write: if false;
+    }
+
     match /systemConfig/trialWindow {
       allow read: if signedIn();
       allow write: if false;
@@ -615,6 +626,24 @@ service cloud.firestore {
           && request.resource.data.createdBy == request.auth.uid
           && request.resource.data.createdAt == request.time
           && request.resource.data.updatedAt == request.time;
+        allow update, delete: if false;
+      }
+
+      // In-app support: company members write, Super Admin reads/replies.
+      match /supportMessages/{messageId} {
+        allow read: if isMember(companyId) || isSuperAdmin();
+        allow create: if request.resource.data.keys().hasOnly([
+              'companyId', 'companyName', 'authorUid', 'authorName',
+              'fromSupport', 'text', 'createdAt'
+            ])
+            && request.resource.data.companyId == companyId
+            && request.resource.data.authorUid == request.auth.uid
+            && requiredText(request.resource.data, 'text', 4000)
+            && optionalText(request.resource.data, 'companyName', 120)
+            && optionalText(request.resource.data, 'authorName', 120)
+            && request.resource.data.createdAt == request.time
+            && ((isMember(companyId) && request.resource.data.fromSupport == false)
+              || (isSuperAdmin() && request.resource.data.fromSupport == true));
         allow update, delete: if false;
       }
 

@@ -95,6 +95,12 @@ const SECTIONS: MenuSection[] = [
     children: [{ label: 'الشركات والتراخيص والأسعار', href: '/super-admin' }],
   },
   {
+    id: 'support', label: 'تواصل مع الدعم', icon: '🛟',
+    children: [
+      { label: 'رسائل الدعم', href: '/support' },
+    ],
+  },
+  {
     id: 'profile', label: 'ملف الشركة Profile', icon: '🏢', adminOnly: true,
     children: [
       { label: 'بيانات الشركة واللوغو', href: '/profile' },
@@ -114,6 +120,7 @@ function sectionForPath(pathname: string): string {
   if (pathname.startsWith('/workers')) return 'workers';
   if (pathname.startsWith('/super-admin')) return 'superAdmin';
   if (pathname.startsWith('/profile')) return 'profile';
+  if (pathname.startsWith('/support')) return 'support';
   return 'home';
 }
 

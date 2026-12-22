@@ -219,3 +219,41 @@ export const createMemberInvitation = onCall(async (request) => {
     inviteLink,
   };
 });
+
+// Support inbox email alert: when a company writes a support message,
+// queue an email to Nashwan. The mail document is sent by the Firebase
+// "Trigger Email" extension, which must be installed and configured with
+// an SMTP service first; SUPPORT_NOTIFY_EMAIL sets the recipient
+// (Nashwan's Hotmail). Until then this only queues mail documents.
+import { onDocumentCreated } from 'firebase-functions/v2/firestore';
+
+export const notifySupportMessage = onDocumentCreated(
+  'companies/{companyId}/supportMessages/{messageId}',
+  async (event) => {
+    const data = event.data?.data();
+    if (!data || data.fromSupport === true) return;
+    const recipient = process.env.SUPPORT_NOTIFY_EMAIL;
+    if (!recipient) {
+      console.warn('SUPPORT_NOTIFY_EMAIL is not configured; support email not queued.');
+      return;
+    }
+    const companyName = typeof data.companyName === 'string' && data.companyName
+      ? data.companyName
+      : event.params.companyId;
+    await db.collection('mail').add({
+      to: [recipient],
+      message: {
+        subject: `رسالة دعم جديدة في VIT من ${companyName}`,
+        text: [
+          `شركة: ${companyName}`,
+          `الكاتب: ${typeof data.authorName === 'string' ? data.authorName : ''}`,
+          '',
+          typeof data.text === 'string' ? data.text : '',
+          '',
+          'افتح Super Admin في VIT للرد داخل البرنامج.',
+        ].join('\n'),
+      },
+      createdAt: FieldValue.serverTimestamp(),
+    });
+  },
+);

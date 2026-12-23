@@ -1,6 +1,6 @@
 import { getFirebaseDb } from '../firebase';
 import {
-  collection, doc, getDocFromServer, getDocsFromServer, limit, orderBy, query,
+  collection, doc, getDocFromServer, getDocsFromServer, limit, query,
   serverTimestamp, setDoc, Timestamp, updateDoc,
 } from '../company/firestoreApi';
 
@@ -51,7 +51,7 @@ export function superAdminRepository() {
     },
     async companies(): Promise<CompanyLicense[]> {
       const snapshot = await getDocsFromServer(query(
-        collection(db, 'companies'), orderBy('createdAt', 'desc'), limit(200),
+        collection(db, 'companies'), limit(200),
       ));
       const rows: CompanyLicense[] = [];
       for (const entry of snapshot.docs) {

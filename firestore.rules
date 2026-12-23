@@ -95,11 +95,11 @@ service cloud.firestore {
       return signedIn() && member.status == 'active' && (
         member.role in ['owner', 'admin']
         || member.get('permissions', {}).get(perm, false) == true
-        || (member.role == 'sales'
+        || (!('permissions' in member) && member.role == 'sales'
             && perm in ['dashboard', 'sales', 'products', 'inventory', 'customers'])
-        || (member.role == 'warehouse'
+        || (!('permissions' in member) && member.role == 'warehouse'
             && perm in ['inventory', 'products'])
-        || (member.role == 'accounting'
+        || (!('permissions' in member) && member.role == 'accounting'
             && perm in ['dashboard', 'sales', 'expenses'])
       );
     }

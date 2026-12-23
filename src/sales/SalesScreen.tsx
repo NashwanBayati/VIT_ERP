@@ -312,7 +312,7 @@ export function SalesScreen() {
         setSales(data.sales);
         setNextInvoiceNumber(data.nextInvoiceNumber);
         setWarehouseId((current) => current || data.warehouses[0]?.id || '');
-        setStockProductId((current) => current || data.products[0]?.id || '');
+        setStockProductId((current) => data.products.some(p=>p.id===current&&p.input.itemType!=='service') ? current : data.products.find(p=>p.input.itemType!=='service')?.id || '');
         setState('ready');
       })
       .catch(() => {
@@ -527,8 +527,9 @@ export function SalesScreen() {
           warehouseId: chosenWarehouseFor(product),
         }))
         .filter((item) => item.quantity > 0);
+      const firstProductLine = lineItems.find((item) => products.find((p) => p.id === item.productId)?.input.itemType !== 'service');
       const result = await salesRepository().createSale(companyId, user.uid, {
-        warehouseId: lineItems[0]?.warehouseId || warehouseId,
+        warehouseId: firstProductLine?.warehouseId || warehouseId,
         customerId: customerId || undefined,
         items: lineItems,
         discount: parseAmount(discount),
@@ -538,7 +539,7 @@ export function SalesScreen() {
       }, {
         createdByName: displayName,
         customerName: customers.find((c) => c.id === customerId)?.values.name,
-        warehouseName: warehouses.find((w) => w.id === (lineItems[0]?.warehouseId || warehouseId))?.values.name,
+        warehouseName: warehouses.find((w) => w.id === (firstProductLine?.warehouseId || warehouseId))?.values.name,
         total: totals.total,
         itemsSnapshot: products
           .map((product) => ({
@@ -1052,7 +1053,7 @@ export function SalesScreen() {
                 {products.filter((product) => product.input.itemType !== 'service').map((product) => (
                   <Chip
                     key={product.id}
-                    label={product.input.name}
+                    label={`📦 ${product.input.name} · SKU ${product.sku} · ${product.input.unit}`}
                     active={stockProductId === product.id}
                     onPress={() => setStockProductId(product.id)}
                   />
@@ -1079,12 +1080,12 @@ export function SalesScreen() {
               <Text style={styles.cardTitle}>أرصدة المخزون</Text>
               {stock.length === 0
                 ? <Text style={styles.detail}>لا توجد أرصدة مخزون بعد. أدخل كمية افتتاحية أولاً.</Text>
-                : stock.map((item) => {
+                : stock.filter((item) => products.find((r) => r.id === item.productId)?.input.itemType !== 'service').map((item) => {
                   const product = products.find((record) => record.id === item.productId);
                   const warehouse = warehouses.find((record) => record.id === item.warehouseId);
                   return (
                     <Text key={item.id} style={styles.detail}>
-                      {product?.input.name ?? 'منتج'} — {warehouse?.values.name ?? 'مخزن'}: {numberFormat.format(item.quantity)} {product?.input.unit ?? ''}
+                      {product ? `📦 ${product.input.name} · SKU ${product.sku}` : 'منتج'} — {warehouse?.values.name ?? 'مخزن'}: {numberFormat.format(item.quantity)} {product?.input.unit ?? ''}
                     </Text>
                   );
                 })}

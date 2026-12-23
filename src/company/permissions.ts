@@ -43,6 +43,7 @@ export function normalizePermissions(
     for (const { key } of PERMISSION_LABELS) {
       result[key] = (raw as Record<string, unknown>)[key] === true;
     }
+    if ((raw as Record<string, unknown>).warehouses === true) result.inventory = true;
     return result;
   }
   for (const key of LEGACY[role ?? ''] ?? []) result[key] = true;

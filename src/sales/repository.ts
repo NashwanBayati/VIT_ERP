@@ -217,6 +217,9 @@ export function createSalesRepository(db: Firestore) {
               unitPrice: row.unitPrice,
               discount: isNonNegativeInteger(row.discount) ? row.discount : 0,
               total: row.total,
+              warehouseId: typeof row.warehouseId === 'string' ? row.warehouseId : undefined,
+              warehouseName: typeof row.warehouseName === 'string' ? row.warehouseName : undefined,
+              itemType: row.itemType === 'service' ? 'service' : 'product',
             }];
           })
           : [];
@@ -227,7 +230,7 @@ export function createSalesRepository(db: Firestore) {
           customerName: typeof data.customerName === 'string' ? data.customerName : 'بدون عميل',
           dueDate: typeof dueDate?.toDate === 'function' ? dueDate.toDate() : undefined,
           customerPhone: typeof data.customerPhone === 'string' ? data.customerPhone : undefined,
-          warehouseName: typeof data.warehouseName === 'string' ? data.warehouseName : '',
+          warehouseName: (() => { const names=[...new Set(items.filter(i=>i.itemType!=='service').map(i=>i.warehouseName || warehousesPage.records.find(w=>w.id===i.warehouseId)?.values.name).filter(Boolean))]; return names.length>1?'مخازن متعددة':names[0] || (typeof data.warehouseName==='string'?data.warehouseName:''); })(),
           items,
           subtotal: isNonNegativeInteger(data.subtotal) ? data.subtotal : data.total,
           discount: isNonNegativeInteger(data.discount) ? data.discount : 0,
@@ -291,6 +294,9 @@ export function createSalesRepository(db: Firestore) {
         }
         if (!product.exists() || product.data().status !== 'active') {
           throw new SalesValidationError('المنتج المختار غير متاح.');
+        }
+        if (product.data().itemType === 'service') {
+          throw new SalesValidationError('الخدمات بدون مخزون ولا يمكن إدخال كمية لها.');
         }
         const current = stock.exists() ? stock.data().quantity : 0;
         if (!isNonNegativeInteger(current)) throw new Error('Invalid stock balance');

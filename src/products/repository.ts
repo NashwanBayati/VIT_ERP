@@ -102,9 +102,11 @@ export function createProductRepository(db: Firestore) {
         };
       });
       const names = new Map(await Promise.all([...editorIds].map(async (id) => {
-        const member = await getDocFromServer(doc(db, 'companies', companyId, 'members', id));
-        const name = member.data()?.displayName;
-        return [id, typeof name === 'string' && name.trim() ? name.trim() : 'غير متاح'] as const;
+        try {
+          const member = await getDocFromServer(doc(db, 'companies', companyId, 'members', id));
+          const name = member.data()?.displayName;
+          return [id, typeof name === 'string' && name.trim() ? name.trim() : 'غير متاح'] as const;
+        } catch { return [id, 'غير متاح'] as const; }
       })));
       const result: ProductRecord[] = records.map(({ updatedBy, ...record }) => ({
         ...record, editorName: updatedBy ? names.get(updatedBy) ?? 'غير متاح' : undefined,

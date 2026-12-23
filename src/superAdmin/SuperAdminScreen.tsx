@@ -41,6 +41,8 @@ export function SuperAdminScreen() {
   const [attempt, setAttempt] = useState(0);
   const [supportMessages, setSupportMessages] = useState<SupportMessage[]>([]);
   const [supportReplies, setSupportReplies] = useState<Record<string, string>>({});
+  const [loadingData, setLoadingData] = useState(false);
+  const [dataError, setDataError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -48,12 +50,19 @@ export function SuperAdminScreen() {
       if (!active) return;
       setAllowed(ok);
       if (!ok) return;
-      const [rows, prices, inbox] = await Promise.all([
+      setLoadingData(true); setDataError(null);
+      const [rowsR, pricesR, inboxR] = await Promise.allSettled([
         superAdminRepository().companies(),
         superAdminRepository().pricing(),
-        supportRepository().inbox().catch(() => null),
+        supportRepository().inbox(),
       ]);
-      if (active) { setCompanies(rows); setPricing(prices); setSupportMessages(inbox ?? []); if (!inbox) setMessage('تعذر تحميل رسائل الدعم. تحقق من نشر قواعد Firebase.'); }
+      if (!active) return;
+      setLoadingData(false);
+      if (rowsR.status === 'fulfilled') setCompanies(rowsR.value);
+      if (pricesR.status === 'fulfilled') setPricing(pricesR.value);
+      if (inboxR.status === 'fulfilled') setSupportMessages(inboxR.value);
+      const failed = [rowsR, pricesR, inboxR].find((r) => r.status === 'rejected') as PromiseRejectedResult | undefined;
+      if (failed) setDataError(`تعذر تحميل بعض بيانات Super Admin (${(failed.reason as { code?: string })?.code ?? 'خطأ'}). تحقق من نشر قواعد Firebase.`);
     }).catch(() => { if (active) setAllowed(false); });
     return () => { active = false; };
   }, [session.user.uid, attempt]);
@@ -118,7 +127,7 @@ export function SuperAdminScreen() {
           <>
             <View style={styles.card}>
               <Text style={styles.cardTitle}>🛟 رسائل الدعم من الشركات</Text>
-              {supportMessages.length === 0 && (
+              {loadingData ? <Text style={styles.note}>جارٍ التحميل…</Text> : supportMessages.length === 0 && (
                 <Text style={styles.note}>لا توجد رسائل دعم بعد.</Text>
               )}
               {[...new Map(supportMessages.map((m) => [m.companyId, m])).values()]
@@ -160,6 +169,7 @@ export function SuperAdminScreen() {
               سنة 2027 مجانية لكل الشركات. الترخيص المدفوع يبدأ بعد نهايتها.
               هنا بيانات الاشتراك فقط، بدون مبيعات أو زبائن المحلات.
             </Text>
+            {dataError && <Text style={styles.success}>{dataError}</Text>}
             {message && <Text style={styles.success}>{message}</Text>}
             {pricing && (
               <View style={styles.card}>
@@ -228,7 +238,7 @@ export function SuperAdminScreen() {
               </View>
               );
             })}
-            {companies.length === 0 && (
+            {!loadingData && companies.length === 0 && (
               <View style={styles.card}><Text style={styles.notice}>لا شركات ظاهرة بعد.</Text></View>
             )}
           </>

@@ -80,12 +80,15 @@ export function SupportScreen() {
             style={[styles.bubble, entry.fromSupport ? styles.bubbleSupport : styles.bubbleCompany]}>
             <Text style={styles.bubbleAuthor}>
               {entry.fromSupport ? '🛟 دعم VIT' : `🏢 ${entry.authorName || companyName || 'الشركة'}`}
-              {entry.createdAt
-                ? ` · ${entry.createdAt.toLocaleString('ar-IQ-u-nu-latn', {
-                  timeZone: 'Asia/Baghdad', dateStyle: 'medium', timeStyle: 'short',
-                })}`
-                : ''}
             </Text>
+            {entry.createdAt && (
+              <Text style={styles.bubbleDate}>
+                {entry.createdAt.toLocaleString('ar-IQ-u-nu-latn', {
+                  timeZone: 'Asia/Baghdad', day: '2-digit', month: '2-digit', year: 'numeric',
+                  hour: '2-digit', minute: '2-digit',
+                })}
+              </Text>
+            )}
             <Text style={styles.bubbleText}>{entry.text}</Text>
           </View>
         ))}
@@ -136,7 +139,8 @@ const styles = StyleSheet.create({
   bubble: { borderRadius: 16, padding: 14, marginTop: 12, maxWidth: '92%' },
   bubbleCompany: { backgroundColor: '#EEF4FF', alignSelf: 'flex-end' },
   bubbleSupport: { backgroundColor: '#E4F8F1', alignSelf: 'flex-start' },
-  bubbleAuthor: { color: '#43516A', fontWeight: '800', textAlign: 'right', fontSize: 12 },
+  bubbleAuthor: { color: '#43516A', fontWeight: '800', textAlign: 'right', fontSize: 12, lineHeight: 18, writingDirection: 'rtl', flexShrink: 1 },
+  bubbleDate: { color: '#718096', textAlign: 'right', fontSize: 11, lineHeight: 16, writingDirection: 'rtl', flexShrink: 1 },
   bubbleText: { color: '#14213D', textAlign: 'right', marginTop: 6, lineHeight: 22, fontSize: 16 },
   label: { color: '#14213D', fontWeight: '700', textAlign: 'right', marginBottom: 8 },
   input: {

@@ -18,7 +18,7 @@ const nf = new Intl.NumberFormat('en-US');
 
 type ExpenseRow = { id: string; title: string; amount: number; category: string; createdAt?: Date };
 
-type Data = {
+type Data = { companyId?: string;
   customers: MasterRecord[]; warehouses: MasterRecord[]; suppliers: MasterRecord[];
   products: ProductRecord[]; stock: StockBalance[]; sales: RecentSale[];
   expenses: ExpenseRow[]; expensesLoaded: boolean; suppliersLoaded: boolean;
@@ -81,7 +81,7 @@ function Module({ icon, label, count, href }: {
     <Pressable accessibilityRole="button" onPress={() => router.push(href as never)} style={styles.module}>
         <Text style={styles.moduleIcon}>{icon}</Text>
         <Text style={styles.moduleLabel}>{label}</Text>
-        <Text style={styles.moduleCount}>{count === null ? 'جارٍ التحميل…' : `${nf.format(count)} سجل`}</Text>
+        <Text style={styles.moduleCount}>{count === null ? '—' : `${nf.format(count)} سجل`}</Text>
     </Pressable>
   );
 }
@@ -99,9 +99,11 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
     if (!canDashboard) return;
     let active = true;
     setError(false);
+    setData((previous) => previous && (previous as Data & { companyId?: string }).companyId === companyId ? previous : null);
     salesRepository().load(companyId).then((salesData) => {
       if (!active) return;
       setData((previous) => ({
+        companyId,
         customers: salesData.customers,
         warehouses: salesData.warehouses,
         suppliers: previous?.suppliers ?? [],
@@ -159,7 +161,7 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
     const days = Array.from({ length: 7 }, (_, i) => {
       const day = new Date(now.getTime() - (6 - i) * 86400000);
       return {
-        label: day.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', weekday: 'short' }),
+        label: i === 6 ? 'اليوم' : day.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', weekday: 'short', day: 'numeric' }),
         total: sales.filter((s) => s.createdAt && sameDay(s.createdAt, day))
           .reduce((sum, s) => sum + s.total, 0),
       };
@@ -241,14 +243,20 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
     }
   };
 
+  useEffect(() => {
+    if (canDashboard) return;
+    const p = session.permissions;
+    const target = p.sales ? '/sales' : p.products ? '/master-data/products'
+      : p.customers ? '/master-data/customers' : p.inventory ? '/master-data/warehouses'
+      : p.suppliers ? '/master-data/suppliers' : p.expenses ? '/expenses' : '/support';
+    router.replace(target as never);
+  }, [canDashboard, session.permissions]);
   if (!canDashboard) {
     return (
       <SafeAreaView style={styles.safe}>
         <View style={styles.loading}>
-          <Text style={styles.greeting}>مرحباً بك{session.displayName ? `، ${session.displayName}` : ''}</Text>
-          <Text style={styles.muted}>
-            صلاحيتك لا تشمل الـDashboard. افتح القائمة من زر ☰ واختر القسم المسموح لك.
-          </Text>
+          <ActivityIndicator color="#246BFD" size="large" />
+          <Text style={styles.muted}>جارٍ فتح القسم المسموح لك…</Text>
         </View>
       </SafeAreaView>
     );
@@ -393,8 +401,7 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
                 : 'لا توجد منتجات منخفضة'} />
           <Kpi href="/master-data/customers" icon="◎" label="العملاء" color="#16A878" soft="#E4F8F1"
             value={data ? nf.format(data.customers.length) : '—'}
-            caption={data?.suppliersLoaded
-              ? `${nf.format(data.suppliers.length)} مورد مسجل` : 'جارٍ تحميل الموردين…'} />
+            caption={data ? 'عميل مسجل — اضغط للعرض' : 'جارٍ التحميل…'} />
         </View>
 
         <View style={styles.card}>
@@ -405,7 +412,7 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
                 <Text style={styles.chartValue}>{day.total ? nf.format(day.total) : ''}</Text>
                 <View style={styles.chartTrack}>
                   <View style={[styles.chartBar, {
-                    height: `${Math.max(4, (day.total / stats.maxDay) * 100)}%`,
+                    height: `${data && day.total ? Math.max(4, (day.total / stats.maxDay) * 100) : 0}%`,
                   }]} />
                 </View>
                 <Text style={styles.chartLabel}>{day.label}</Text>
@@ -572,7 +579,7 @@ const styles = StyleSheet.create({
   kpiCaption: { color: '#718096', fontSize: 11, marginTop: 3, textAlign: 'right', lineHeight: 16 },
   card: { backgroundColor: '#fff', borderRadius: 18, padding: 14, marginTop: 16, borderColor: '#E8ECF3', borderWidth: 1 },
   cardTitle: { color: '#14213D', fontSize: 18, fontWeight: '900', textAlign: 'right', writingDirection: 'rtl' },
-  chart: { flexDirection: 'row-reverse', alignItems: 'flex-end', gap: 8, height: 190, marginTop: 18 },
+  chart: { flexDirection: 'row', alignItems: 'flex-end', gap: 8, height: 190, marginTop: 18 },
   chartCol: { flex: 1, alignItems: 'center', height: '100%' },
   chartValue: { color: '#43516A', fontSize: 10, fontWeight: '700', height: 16 },
   chartTrack: { flex: 1, width: '72%', maxWidth: 54, backgroundColor: '#EEF2F8', borderRadius: 10, justifyContent: 'flex-end', overflow: 'hidden' },

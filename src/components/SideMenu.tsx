@@ -381,7 +381,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="إغلاق القائمة"
-          onPress={() => setDrawerOpen(false)}
+          onPress={() => setDrawerOpen(false)} hitSlop={12}
           style={styles.close}
         >
           <Text style={styles.closeText}>✕</Text>
@@ -425,7 +425,7 @@ const styles = StyleSheet.create({
   burgerText: { color: '#FFFFFF', fontSize: 20, fontWeight: '900' },
   backdrop: {
     position: 'absolute', top: 0, bottom: 0, left: 0, right: 0,
-    backgroundColor: 'rgba(10,20,40,0.45)', zIndex: 40,
+    backgroundColor: 'rgba(10,20,40,0.45)', zIndex: 40, elevation: 15,
   },
   drawer: {
     position: 'absolute', top: 0, bottom: 0, right: 0,
@@ -435,8 +435,8 @@ const styles = StyleSheet.create({
     shadowOffset: { width: -4, height: 0 }, elevation: 16,
   },
   close: {
-    alignSelf: 'flex-start',
-    paddingHorizontal: 14, paddingTop: 12, paddingBottom: 2,
+    alignSelf: 'flex-start', width: 52, height: 52,
+    alignItems: 'center', justifyContent: 'center', zIndex: 60, elevation: 20,
   },
   closeText: { color: '#43516A', fontSize: 18, fontWeight: '900' },
   menu: { flex: 1, backgroundColor: '#FFFFFF', paddingHorizontal: 14, paddingTop: 16 },

@@ -160,8 +160,8 @@ export function ExpensesScreen() {
           {state === 'ready' && expenses.length === 0 && (
             <Text style={styles.empty}>لا توجد مصروفات مسجلة بعد.</Text>
           )}
-          {expenses.map((expense) => (
-            <View key={expense.id} style={styles.row}>
+          {expenses.map((expense, index) => (
+            <View key={expense.id} style={[styles.row, index % 2 === 1 && styles.rowAlt]}>
               <View style={styles.rowInfo}>
                 <Text style={styles.rowTitle}>{expense.title}</Text>
                 <Text style={styles.rowMeta}>
@@ -211,9 +211,10 @@ const styles = StyleSheet.create({
   retry: { backgroundColor: '#EEF4FF', borderRadius: 10, padding: 12, marginTop: 12, alignItems: 'center' },
   retryText: { color: '#246BFD', fontWeight: '800' },
   empty: { color: '#718096', textAlign: 'right', marginTop: 12 },
-  row: { flexDirection: 'row-reverse', justifyContent: 'space-between', alignItems: 'center', gap: 12, borderTopColor: '#E8ECF3', borderTopWidth: 1, paddingVertical: 13 },
+  row: { flexDirection: 'row-reverse', justifyContent: 'space-between', alignItems: 'center', gap: 12, borderBottomColor: '#E8ECF3', borderBottomWidth: 1, paddingHorizontal: 10, paddingVertical: 14 },
+  rowAlt: { backgroundColor: '#F8FAFE' },
   rowInfo: { flex: 1 },
-  rowTitle: { color: '#14213D', fontSize: 15, fontWeight: '800', textAlign: 'right' },
-  rowMeta: { color: '#718096', fontSize: 11, marginTop: 4, textAlign: 'right' },
-  rowAmount: { color: '#C0394B', fontSize: 15, fontWeight: '900' },
+  rowTitle: { color: '#14213D', fontSize: 17, fontWeight: '800', textAlign: 'right' },
+  rowMeta: { color: '#43516A', fontSize: 13, fontWeight: '700', marginTop: 4, textAlign: 'right', lineHeight: 19 },
+  rowAmount: { color: '#C0394B', fontSize: 18, fontWeight: '900' },
 });

@@ -285,6 +285,9 @@ export function SalesScreen() {
   const [stockOverrideApproved, setStockOverrideApproved] = useState(false);
   const [nextInvoiceNumber, setNextInvoiceNumber] = useState<string | null>(null);
   const [paymentAmounts, setPaymentAmounts] = useState<Record<string, string>>({});
+  const [invoiceSearch, setInvoiceSearch] = useState('');
+  const [invoiceFilter, setInvoiceFilter] = useState<'all' | 'paid' | 'partial' | 'unpaid'>('all');
+  const [expandedSaleId, setExpandedSaleId] = useState<string | null>(null);
   const [stockQuantity, setStockQuantity] = useState('');
   const [busy, setBusy] = useState<'sale' | 'stock' | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -376,6 +379,31 @@ export function SalesScreen() {
     const tip = Number.isSafeInteger(paidValue) ? Math.max(0, paidValue - total) : 0;
     return { subtotal, total, remaining, itemCount, tip };
   }, [products, quantities, discount, paid]);
+
+
+  // Proposal 2 list: table-like rows with status filter + search.
+  const saleStatus = (sale: RecentSale) => sale.status === 'returned'
+    ? { key: 'returned', label: '↩️ مرتجعة' }
+    : sale.remainingAmount <= 0
+      ? { key: 'paid', label: '✓ مدفوعة' }
+      : sale.paidAmount > 0
+        ? { key: 'partial', label: '◐ جزئية' }
+        : { key: 'unpaid', label: '● غير مدفوعة' };
+  const visibleSales = useMemo(() => {
+    const q = invoiceSearch.trim().toLowerCase();
+    return sales.filter((sale) => {
+      if (invoiceFilter !== 'all' && saleStatus(sale).key !== invoiceFilter) return false;
+      if (!q) return true;
+      return matchesSearch(`${sale.invoiceNumber} ${sale.customerName}`, q);
+    });
+  }, [sales, invoiceSearch, invoiceFilter]);
+  const salesSummary = useMemo(() => visibleSales
+    .filter((sale) => sale.status !== 'returned')
+    .reduce((sum, sale) => ({
+      total: sum.total + sale.total,
+      paid: sum.paid + sale.paidAmount,
+      remaining: sum.remaining + sale.remainingAmount,
+    }), { total: 0, paid: 0, remaining: 0 }), [visibleSales]);
 
   const selectedCustomer = customers.find((c) => c.id === customerId);
   const customerMatches = useMemo(() => {
@@ -1105,54 +1133,145 @@ export function SalesScreen() {
 
             {view === 'invoices' && (
             <View style={styles.card}>
-              <Text style={styles.cardTitle}>آخر الفواتير</Text>
+              <Text style={styles.cardTitle}>قائمة المبيعات</Text>
+
+              <View style={styles.summaryStrip}>
+                <View style={styles.summaryCell}>
+                  <Text style={styles.summaryLabel}>إجمالي المبيعات</Text>
+                  <Text style={styles.summaryValue} numberOfLines={1} adjustsFontSizeToFit>{numberFormat.format(salesSummary.total)} د.ع</Text>
+                </View>
+                <View style={styles.summaryCell}>
+                  <Text style={styles.summaryLabel}>المدفوع</Text>
+                  <Text style={[styles.summaryValue, styles.summaryPaid]} numberOfLines={1} adjustsFontSizeToFit>{numberFormat.format(salesSummary.paid)} د.ع</Text>
+                </View>
+                <View style={styles.summaryCell}>
+                  <Text style={styles.summaryLabel}>الباقي</Text>
+                  <Text style={[styles.summaryValue, styles.summaryRemaining]} numberOfLines={1} adjustsFontSizeToFit>{numberFormat.format(salesSummary.remaining)} د.ع</Text>
+                </View>
+              </View>
+
+              <TextInput
+                accessibilityLabel="بحث في الفواتير"
+                value={invoiceSearch}
+                onChangeText={setInvoiceSearch}
+                placeholder="🔎 ابحث عن فاتورة أو زبون..."
+                placeholderTextColor="#718096"
+                style={[styles.input, styles.invoiceSearch]}
+              />
+              <View style={[styles.chips, styles.invoiceFilters]}>
+                {([
+                  { key: 'all', label: 'الكل' },
+                  { key: 'paid', label: 'مدفوعة' },
+                  { key: 'partial', label: 'جزئية' },
+                  { key: 'unpaid', label: 'غير مدفوعة' },
+                ] as const).map((option) => (
+                  <Chip key={option.key} label={option.label}
+                    active={invoiceFilter === option.key}
+                    onPress={() => setInvoiceFilter(option.key)} />
+                ))}
+              </View>
+
               {sales.length > 0 && (
                 <ActionButton label="⬇️ تصدير المبيعات CSV" secondary
                   onPress={() => void exportSalesCsv()} />
               )}
+
               {sales.length === 0
                 ? <Text style={styles.detail}>لا توجد فواتير بيع بعد.</Text>
-                : sales.map((sale) => (
-                  <View key={sale.id} style={styles.saleRow}>
-                    <Text style={styles.productName}>{sale.invoiceNumber} — {sale.customerName}</Text>
-                    <Text style={styles.detail}>
-                      {sale.warehouseName} · {numberFormat.format(sale.itemCount)} صنف · الإجمالي {numberFormat.format(sale.total)} د.ع
-                    </Text>
-                    <Text style={styles.detail}>
-                      المدفوع {numberFormat.format(sale.paidAmount)} د.ع · المتبقي {numberFormat.format(sale.remainingAmount)} د.ع{sale.tipAmount ? ` · بخشيش ${numberFormat.format(sale.tipAmount)} د.ع` : ''}{sale.servedByName ? ` · العامل: ${sale.servedByName}` : ''}
-                      {sale.createdAt
-                        ? ` · ${sale.createdAt.toLocaleString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium', timeStyle: 'short' })}`
-                        : ''}
-                    </Text>
-                    {sale.status === 'returned' && (
-                      <Text style={styles.returnedText}>هذه الفاتورة مرتجعة ورجعت كمياتها للمخزون.</Text>
-                    )}
-                    <InvoiceActions invoice={sale} branding={branding} />
-                    {sale.status === 'posted' && sale.remainingAmount > 0 && (
-                      <View style={styles.paymentRow}>
-                        <TextInput
-                          accessibilityLabel={`مبلغ دفعة ${sale.invoiceNumber}`}
-                          value={paymentAmounts[sale.id] ?? ''}
-                          onChangeText={(text) => setPaymentAmounts((current) => ({ ...current, [sale.id]: text }))}
-                          keyboardType="number-pad"
-                          placeholder={`دفعة من المتبقي ${numberFormat.format(sale.remainingAmount)}`}
-                          placeholderTextColor="#718096"
-                          style={styles.paymentInput}
-                        />
-                        <Pressable accessibilityRole="button" disabled={busy !== null}
-                          onPress={() => void recordPayment(sale)} style={styles.paymentButton}>
-                          <Text style={styles.paymentButtonText}>💳 تسجيل دفعة</Text>
-                        </Pressable>
+                : visibleSales.length === 0
+                  ? <Text style={styles.detail}>لا توجد فواتير مطابقة للبحث أو الفلتر.</Text>
+                  : (
+                    <>
+                      <View style={styles.tableHead}>
+                        <Text style={[styles.tableHeadText, styles.colInvoice]}>الفاتورة</Text>
+                        <Text style={[styles.tableHeadText, styles.colCustomer]}>الزبون</Text>
+                        <Text style={[styles.tableHeadText, styles.colTotal]}>المجموع</Text>
+                        <Text style={[styles.tableHeadText, styles.colStatus]}>الحالة</Text>
                       </View>
-                    )}
-                    {sale.status === 'posted' && (
-                      <Pressable accessibilityRole="button" disabled={busy !== null}
-                        onPress={() => void returnInvoice(sale)} style={styles.returnButton}>
-                        <Text style={styles.returnButtonText}>↩️ إرجاع الفاتورة للمخزون</Text>
-                      </Pressable>
-                    )}
-                  </View>
-                ))}
+                      {visibleSales.map((sale, index) => {
+                        const status = saleStatus(sale);
+                        const expanded = expandedSaleId === sale.id;
+                        return (
+                          <View key={sale.id} style={[styles.saleRow, index % 2 === 1 && styles.saleRowAlt]}>
+                            <Pressable accessibilityRole="button"
+                              accessibilityLabel={`تفاصيل فاتورة ${sale.invoiceNumber}`}
+                              accessibilityState={{ expanded }}
+                              onPress={() => setExpandedSaleId(expanded ? null : sale.id)}
+                              style={styles.saleMainRow}>
+                              <View style={styles.colInvoice}>
+                                <Text style={styles.saleInvoiceNumber}>{sale.invoiceNumber}</Text>
+                                <Text style={styles.saleDate}>
+                                  {sale.createdAt
+                                    ? sale.createdAt.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', day: '2-digit', month: '2-digit', year: 'numeric' })
+                                    : '—'}
+                                </Text>
+                              </View>
+                              <Text style={[styles.saleCustomer, styles.colCustomer]} numberOfLines={2}>
+                                {sale.customerName}
+                              </Text>
+                              <Text style={[styles.saleTotal, styles.colTotal]} numberOfLines={1} adjustsFontSizeToFit>
+                                {numberFormat.format(sale.total)} د.ع
+                              </Text>
+                              <View style={styles.colStatus}>
+                                <Text style={[
+                                  styles.statusBadge,
+                                  status.key === 'paid' && styles.statusPaid,
+                                  status.key === 'partial' && styles.statusPartial,
+                                  status.key === 'unpaid' && styles.statusUnpaid,
+                                  status.key === 'returned' && styles.statusReturned,
+                                ]}>{status.label}</Text>
+                              </View>
+                            </Pressable>
+                            <Text style={styles.salePaidLine}>
+                              المدفوع {numberFormat.format(sale.paidAmount)} د.ع
+                              {' · '}الباقي {numberFormat.format(sale.remainingAmount)} د.ع
+                              {sale.tipAmount ? ` · بخشيش ${numberFormat.format(sale.tipAmount)} د.ع` : ''}
+                              {'  '}{expanded ? '▲ إخفاء التفاصيل' : '▼ التفاصيل والطباعة والدفع'}
+                            </Text>
+
+                            {expanded && (
+                              <>
+                                <Text style={styles.detail}>
+                                  {sale.warehouseName} · {numberFormat.format(sale.itemCount)} صنف
+                                  {sale.servedByName ? ` · العامل: ${sale.servedByName}` : ''}
+                                  {sale.createdAt
+                                    ? ` · ${sale.createdAt.toLocaleString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium', timeStyle: 'short' })}`
+                                    : ''}
+                                </Text>
+                                {sale.status === 'returned' && (
+                                  <Text style={styles.returnedText}>هذه الفاتورة مرتجعة ورجعت كمياتها للمخزون.</Text>
+                                )}
+                                <InvoiceActions invoice={sale} branding={branding} />
+                                {sale.status === 'posted' && sale.remainingAmount > 0 && (
+                                  <View style={styles.paymentRow}>
+                                    <TextInput
+                                      accessibilityLabel={`مبلغ دفعة ${sale.invoiceNumber}`}
+                                      value={paymentAmounts[sale.id] ?? ''}
+                                      onChangeText={(text) => setPaymentAmounts((current) => ({ ...current, [sale.id]: text }))}
+                                      keyboardType="number-pad"
+                                      placeholder={`دفعة من المتبقي ${numberFormat.format(sale.remainingAmount)}`}
+                                      placeholderTextColor="#718096"
+                                      style={styles.paymentInput}
+                                    />
+                                    <Pressable accessibilityRole="button" disabled={busy !== null}
+                                      onPress={() => void recordPayment(sale)} style={styles.paymentButton}>
+                                      <Text style={styles.paymentButtonText}>💳 تسجيل دفعة</Text>
+                                    </Pressable>
+                                  </View>
+                                )}
+                                {sale.status === 'posted' && (
+                                  <Pressable accessibilityRole="button" disabled={busy !== null}
+                                    onPress={() => void returnInvoice(sale)} style={styles.returnButton}>
+                                    <Text style={styles.returnButtonText}>↩️ إرجاع الفاتورة للمخزون</Text>
+                                  </Pressable>
+                                )}
+                              </>
+                            )}
+                          </View>
+                        );
+                      })}
+                    </>
+                  )}
             </View>
             )}
           </>
@@ -1366,7 +1485,49 @@ const styles = StyleSheet.create({
     padding: 12, textAlign: 'right', marginTop: 12, lineHeight: 21,
   },
   loading: { margin: 28 },
-  saleRow: { borderTopColor: '#E8ECF3', borderTopWidth: 1, paddingVertical: 12 },
+  summaryStrip: {
+    flexDirection: 'row-reverse', gap: 8, marginTop: 14,
+    backgroundColor: '#EEF4FF', borderRadius: 14, padding: 12,
+  },
+  summaryCell: { flex: 1, alignItems: 'center' },
+  summaryLabel: { color: '#43516A', fontSize: 13, fontWeight: '700', textAlign: 'center' },
+  summaryValue: { color: '#14213D', fontSize: 18, fontWeight: '900', textAlign: 'center', marginTop: 4 },
+  summaryPaid: { color: '#12805C' },
+  summaryRemaining: { color: '#C0394B' },
+  invoiceSearch: { marginTop: 12, flexGrow: 0 },
+  invoiceFilters: { marginTop: 10 },
+  tableHead: {
+    flexDirection: 'row-reverse', alignItems: 'center', gap: 8,
+    backgroundColor: '#F0F3F9', borderRadius: 10,
+    paddingHorizontal: 10, paddingVertical: 9, marginTop: 14,
+  },
+  tableHeadText: { color: '#43516A', fontSize: 13, fontWeight: '900', textAlign: 'right' },
+  colInvoice: { flex: 1.05, minWidth: 0 },
+  colCustomer: { flex: 1.5, minWidth: 0 },
+  colTotal: { flex: 1.25, minWidth: 0 },
+  colStatus: { flex: 1.05, minWidth: 0, alignItems: 'flex-start' },
+  saleRow: {
+    borderBottomColor: '#E8ECF3', borderBottomWidth: 1,
+    paddingHorizontal: 10, paddingVertical: 13,
+  },
+  saleRowAlt: { backgroundColor: '#F8FAFE' },
+  saleMainRow: { flexDirection: 'row-reverse', alignItems: 'center', gap: 8 },
+  saleInvoiceNumber: { color: '#246BFD', fontSize: 16, fontWeight: '900', textAlign: 'right' },
+  saleDate: { color: '#718096', fontSize: 12, fontWeight: '700', textAlign: 'right', marginTop: 3 },
+  saleCustomer: { color: '#14213D', fontSize: 16, fontWeight: '800', textAlign: 'right', lineHeight: 22 },
+  saleTotal: { color: '#14213D', fontSize: 17, fontWeight: '900', textAlign: 'right' },
+  statusBadge: {
+    fontSize: 11, fontWeight: '900', textAlign: 'center', overflow: 'hidden',
+    borderRadius: 999, paddingHorizontal: 8, paddingVertical: 5,
+  },
+  statusPaid: { color: '#12805C', backgroundColor: '#E4F8F1' },
+  statusPartial: { color: '#A85B16', backgroundColor: '#FFF3E0' },
+  statusUnpaid: { color: '#B3261E', backgroundColor: '#FDECEA' },
+  statusReturned: { color: '#43516A', backgroundColor: '#E8ECF3' },
+  salePaidLine: {
+    color: '#43516A', fontSize: 14, fontWeight: '700',
+    textAlign: 'right', marginTop: 8, lineHeight: 21,
+  },
 
   invoiceActions: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 8, marginTop: 12 },
   invoiceAction: {

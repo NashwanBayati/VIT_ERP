@@ -213,6 +213,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     setExpanded(sectionForPath(pathname));
+    setDrawerOpen(false);
   }, [pathname]);
 
   useEffect(() => {
@@ -371,6 +372,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           accessibilityRole="button"
           accessibilityLabel="إغلاق القائمة"
           onPress={() => setDrawerOpen(false)}
+          onPressIn={() => setDrawerOpen(false)}
           style={styles.backdrop}
         />
       )}
@@ -381,7 +383,8 @@ export function AppShell({ children }: { children: ReactNode }) {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="إغلاق القائمة"
-          onPress={() => setDrawerOpen(false)} hitSlop={12}
+          onPress={() => setDrawerOpen(false)}
+          onPressIn={() => setDrawerOpen(false)} hitSlop={16}
           style={styles.close}
         >
           <Text style={styles.closeText}>✕</Text>
@@ -425,21 +428,22 @@ const styles = StyleSheet.create({
   burgerText: { color: '#FFFFFF', fontSize: 20, fontWeight: '900' },
   backdrop: {
     position: 'absolute', top: 0, bottom: 0, left: 0, right: 0,
-    backgroundColor: 'rgba(10,20,40,0.45)', zIndex: 40, elevation: 15,
+    backgroundColor: 'rgba(10,20,40,0.45)', zIndex: 9998, elevation: 15,
   },
   drawer: {
     position: 'absolute', top: 0, bottom: 0, right: 0,
     width: 300, maxWidth: '86%',
-    backgroundColor: '#FFFFFF', zIndex: 50,
+    backgroundColor: '#FFFFFF', zIndex: 9999,
     shadowColor: '#0A1428', shadowOpacity: 0.25, shadowRadius: 18,
     shadowOffset: { width: -4, height: 0 }, elevation: 16,
   },
   close: {
-    alignSelf: 'flex-start', width: 52, height: 52,
-    alignItems: 'center', justifyContent: 'center', zIndex: 60, elevation: 20,
+    position: 'absolute', top: 8, left: 8, width: 56, height: 56,
+    alignItems: 'center', justifyContent: 'center', zIndex: 10000, elevation: 30,
+    backgroundColor: '#EEF2F8', borderRadius: 28,
   },
   closeText: { color: '#43516A', fontSize: 18, fontWeight: '900' },
-  menu: { flex: 1, backgroundColor: '#FFFFFF', paddingHorizontal: 14, paddingTop: 16 },
+  menu: { flex: 1, backgroundColor: '#FFFFFF', paddingHorizontal: 14, paddingTop: 72 },
   brand: {
     flexDirection: 'row-reverse', alignItems: 'center', gap: 10,
     paddingBottom: 14, borderBottomColor: '#E8ECF3', borderBottomWidth: 1,

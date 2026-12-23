@@ -2,6 +2,7 @@ import type { Firestore } from 'firebase/firestore';
 import { getFirebaseDb } from '../firebase';
 import { masterDataRepository } from '../masterData/repository';
 import { productRepository } from '../products/repository';
+import { resolveItemType } from '../products/productModel';
 import { normalizePermissions, type Permissions } from '../company/permissions';
 import {
   collection, deleteField, doc, getDocFromServer, getDocsFromServer, limit, orderBy, query,
@@ -219,7 +220,7 @@ export function createSalesRepository(db: Firestore) {
               total: row.total,
               warehouseId: typeof row.warehouseId === 'string' ? row.warehouseId : undefined,
               warehouseName: typeof row.warehouseName === 'string' ? row.warehouseName : undefined,
-              itemType: row.itemType === 'service' ? 'service' : 'product',
+              itemType: resolveItemType(row),
             }];
           })
           : [];
@@ -295,7 +296,7 @@ export function createSalesRepository(db: Firestore) {
         if (!product.exists() || product.data().status !== 'active') {
           throw new SalesValidationError('المنتج المختار غير متاح.');
         }
-        if (product.data().itemType === 'service') {
+        if (resolveItemType(product.data()) === 'service') {
           throw new SalesValidationError('الخدمات بدون مخزون ولا يمكن إدخال كمية لها.');
         }
         const current = stock.exists() ? stock.data().quantity : 0;
@@ -454,7 +455,7 @@ export function createSalesRepository(db: Firestore) {
           if (typeof data.name !== 'string' || !data.name.trim() || !isNonNegativeInteger(data.salePrice)) {
             throw new SalesValidationError(`سعر بيع «${String(data.name ?? 'المنتج')}» غير مضبوط.`);
           }
-          const isService = data.itemType === 'service';
+          const isService = resolveItemType(data) === 'service';
           const available = stock.exists() ? stock.data().quantity : 0;
           if (!(typeof available === 'number' && Number.isSafeInteger(available))) {
             throw new Error('Invalid stock balance');
@@ -891,7 +892,7 @@ export function createSalesRepository(db: Firestore) {
           if (!productId || !isNonNegativeInteger(quantity)) {
             throw new SalesValidationError('بيانات أصناف الفاتورة غير صحيحة.');
           }
-          if (item.itemType === 'service') return; // services had no stock deduction
+          if (resolveItemType(item) === 'service') return; // services had no stock deduction
           const current = stocks[index].exists() ? stocks[index].data().quantity : 0;
           if (!isNonNegativeInteger(current)) throw new Error('Invalid stock balance');
           transaction.set(stockRefs[index], {

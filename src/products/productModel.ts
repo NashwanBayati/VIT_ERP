@@ -28,6 +28,15 @@ export type ProductValues = {
 
 export class ProductValidationError extends Error {}
 
+// Legacy services created before itemType existed were stored as products
+// with unit «خدمة» (e.g. SKUs 108-112). Treat them as services everywhere
+// stock-related so they never appear in stock entry or low-stock warnings.
+export function resolveItemType(data: { itemType?: unknown; unit?: unknown }): 'product' | 'service' {
+  return data.itemType === 'service'
+    || (typeof data.unit === 'string' && data.unit.trim() === 'خدمة')
+    ? 'service' : 'product';
+}
+
 const limits = { name: 120, unit: 40, barcode: 80, description: 1000, notes: 1000, categoryId: 150 } as const;
 const amountFields = ['purchasePrice', 'salePrice', 'minimumStock'] as const;
 
@@ -37,7 +46,7 @@ export function validateProduct(input: ProductInput): ProductValues {
     name: input.name.trim(), unit: input.unit.trim(), barcode: input.barcode.trim(),
     description: input.description.trim(), notes: input.notes.trim(), categoryId: input.categoryId.trim(),
     status: input.status,
-    itemType: input.itemType === 'service' ? 'service' : 'product',
+    itemType: resolveItemType(input),
   };
   if (!result.name || !result.unit) throw new ProductValidationError('اسم المنتج والوحدة مطلوبان.');
   for (const field of Object.keys(limits) as (keyof typeof limits)[]) {

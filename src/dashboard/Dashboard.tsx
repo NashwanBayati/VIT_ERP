@@ -149,8 +149,10 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
     const stockByProduct = new Map<string, number>();
     let inventoryValue = 0;
     for (const item of data?.stock ?? []) {
+      const product = byId.get(item.productId);
+      if (!product || product.input.itemType === 'service') continue;
       stockByProduct.set(item.productId, (stockByProduct.get(item.productId) ?? 0) + item.quantity);
-      inventoryValue += item.quantity * amount(byId.get(item.productId)?.input.purchasePrice ?? '');
+      inventoryValue += item.quantity * amount(product.input.purchasePrice ?? '');
     }
     const lowStock = (data?.products ?? []).filter((p) => {
       if (p.input.itemType === 'service') return false;

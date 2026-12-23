@@ -1,6 +1,6 @@
 import type { Firestore } from 'firebase/firestore';
 import { getFirebaseDb } from '../firebase';
-import { type ProductInput, validateProduct } from './productModel';
+import { resolveItemType, type ProductInput, validateProduct } from './productModel';
 import {
   collection, deleteField, doc, documentId, getDocFromServer, getDocsFromServer, limit,
   orderBy, query, runTransaction, serverTimestamp, setDoc, startAfter,
@@ -96,7 +96,7 @@ export function createProductRepository(db: Firestore) {
             categoryId: text(data.categoryId), status: data.status,
             purchasePrice: amount(data.purchasePrice), salePrice: amount(data.salePrice),
             minimumStock: amount(data.minimumStock),
-            itemType: data.itemType === 'service' ? 'service' : 'product',
+            itemType: resolveItemType(data),
           },
           updatedBy,
         };

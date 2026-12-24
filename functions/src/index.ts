@@ -224,7 +224,8 @@ export const createMemberInvitation = onCall(async (request) => {
 // queue an email to Nashwan. The mail document is sent by the Firebase
 // "Trigger Email" extension, which must be installed and configured with
 // an SMTP service first; SUPPORT_NOTIFY_EMAIL sets the recipient
-// (Nashwan's Hotmail). Until then this only queues mail documents.
+// (default: VIT support inbox viterp.iq@outlook.com). Until then
+// this only queues mail documents.
 import { onDocumentCreated } from 'firebase-functions/v2/firestore';
 
 export const notifySupportMessage = onDocumentCreated(
@@ -232,11 +233,7 @@ export const notifySupportMessage = onDocumentCreated(
   async (event) => {
     const data = event.data?.data();
     if (!data || data.fromSupport === true) return;
-    const recipient = process.env.SUPPORT_NOTIFY_EMAIL;
-    if (!recipient) {
-      console.warn('SUPPORT_NOTIFY_EMAIL is not configured; support email not queued.');
-      return;
-    }
+    const recipient = process.env.SUPPORT_NOTIFY_EMAIL || 'viterp.iq@outlook.com';
     const companyName = typeof data.companyName === 'string' && data.companyName
       ? data.companyName
       : event.params.companyId;

@@ -5,6 +5,9 @@ import { useCompanySession } from '../session/CompanySession';
 import { definitions, emptyForm, MasterValidationError, type FormValues, type MasterKind } from './definitions';
 import { MASTER_DATA_WRITES_ENABLED, masterDataRepository, type MasterRecord } from './repository';
 import { matchesSearch } from '../searchText';
+import { ContactPickerButton } from '../contacts/ContactPickerButton';
+import { isPhoneOnlyName, matchesPhoneQuery, normalizeDigits, fillContactForm } from '../contacts/contactModel';
+import { confirmRecordAction } from '../components/confirmRecordAction';
 import { ErpMaskHeader } from '../components/ErpMask';
 import { useWorkspaceDraftGuard } from '../components/useWorkspaceDraftGuard';
 import { DetailFields, RecordTabs, RecordTable, SelectedRecord, useRecordWorkspace } from '../components/RecordWorkspace';
@@ -42,6 +45,12 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
   const [form, setForm] = useState<FormValues | null>(null);
   const [editingId, setEditingId] = useState<string | undefined>();
   const [saving, setSaving] = useState(false);
+  const [contactSearchBusy, setContactSearchBusy] = useState(false);
+  const [duplicateCandidates, setDuplicateCandidates] = useState<MasterRecord[]>([]);
+  const [duplicateKey, setDuplicateKey] = useState('');
+  const searchToken = useRef(0);
+  const contactKind = kind === 'customers' || kind === 'suppliers' ? kind : null;
+  const draftKey = JSON.stringify([form?.name ?? '', form?.phoneNumber ?? '', editingId ?? '']);
   const { action, t } = useLocalSearchParams<{ action?: string; t?: string }>();
   const handledAction = useRef<string | null>(null);
   const mounted = useRef(false);
@@ -119,7 +128,7 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
     }
   };
 
-  const save = async () => {
+  const save = async (allowDuplicate = false) => {
     if (!form || !canEdit || saving) return;
     if (!MASTER_DATA_WRITES_ENABLED) {
       setMessage('الحفظ غير مفعّل حتى مراجعة ونشر قواعد الحماية.');
@@ -129,10 +138,21 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
     setMessage(null);
     try {
       const repository = masterDataRepository();
+      if (contactKind && !editingId && (form.name?.trim() || form.phoneNumber?.trim())
+        && !(allowDuplicate && duplicateKey === draftKey)) {
+        const matches = await repository.findContactRecords(companyId, contactKind,
+          { name: form.name, phone: form.phoneNumber, exact: true });
+        if (!mounted.current) return;
+        if (matches.length) {
+          setDuplicateCandidates(matches); setDuplicateKey(draftKey);
+          setMessage('وجدنا سجلات مطابقة للاسم أو الرقم. اختر الموجود أو أكد إنشاء سجل مستقل.');
+          return;
+        }
+      }
       const savedId = await repository.save(companyId, kind, form, editingId, user.uid);
       const confirmed = await repository.getById(companyId, kind, savedId).catch(() => null);
       if (!mounted.current) return;
-      setForm(null); setEditingId(undefined); setSearch('');
+      setForm(null); setEditingId(undefined); setSearch(''); setDuplicateCandidates([]); setDuplicateKey('');
       if (confirmed) {
         setRecords(current => upsertVisibleRecord(current, confirmed));
         workspace.open(savedId);
@@ -154,9 +174,24 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
     }
   };
 
+  const searchAllContacts = async () => {
+    const query = search.trim();
+    if (!contactKind || !query || contactSearchBusy || loadState !== 'ready') return;
+    const token = ++searchToken.current;
+    const request = generation.current;
+    setContactSearchBusy(true); setMessage(null);
+    try {
+      const matches = await masterDataRepository().findContactRecords(companyId, contactKind,
+        isPhoneOnlyName(query) ? { phone: query } : { name: query });
+      if (!mounted.current || request !== generation.current || token !== searchToken.current) return;
+      setRecords(current => matches.reduce((rows, record) => upsertVisibleRecord(rows, record), current));
+      setMessage(matches.length ? `تم العثور على ${matches.length} سجل مطابق في الشركة.` : 'لا توجد سجلات مطابقة في الشركة.');
+    } catch { if (mounted.current && token === searchToken.current) setMessage('تعذر البحث في جميع السجلات. حاول مجدداً.'); }
+    finally { if (mounted.current && token === searchToken.current) setContactSearchBusy(false); }
+  };
   // Partial Arabic-aware search (see ../searchText): «تشيبس» finds all
   // chips and «تشيبس ليز» narrows to the matching one.
-  const visibleRecords = records.filter((record) => matchesSearch(
+  const visibleRecords = records.filter((record) => (contactKind && isPhoneOnlyName(search) && matchesPhoneQuery(record.values.phoneNumber, search)) || matchesSearch(
     [record.id, ...Object.values(record.values)]
       .filter((value) => typeof value === 'string').join(' '), search));
   const scopedRecords = loadState === 'ready' ? visibleRecords : [];
@@ -174,6 +209,7 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
   ];
   const begin = (item?: MasterRecord, deactivate = false) => {
     if (item) workspace.open(item.id); else workspace.clear();
+    setDuplicateCandidates([]); setDuplicateKey('');
     setEditingId(item?.id);
     setForm(item ? { ...item.values, ...(deactivate ? { status: 'inactive' as const } : {}) } : emptyForm(kind));
     setMessage(deactivate ? 'راجع الحالة «غير نشط» واضغط حفظ لتأكيد التعطيل. الحذف النهائي ممنوع لحماية الفواتير.' : null);
@@ -196,6 +232,11 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
       {form && (
         <View style={styles.card}>
           <Text style={styles.cardTitle}>{editingId ? 'تعديل' : 'إضافة'} {definition.singular}</Text>
+          {contactKind && <ContactPickerButton currentName={form.name} currentPhone={form.phoneNumber}
+            disabled={saving} onApply={values => {
+              setForm(current => current && fillContactForm(current, values));
+              setDuplicateCandidates([]); setDuplicateKey(''); setMessage(null);
+            }} />}
           {definition.fields.map((field) => (
             <View key={field.name} style={styles.field}>
               <Text style={styles.label}>{field.label}{field.required ? ' *' : ''}</Text>
@@ -203,7 +244,7 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
                 accessibilityLabel={field.label}
                 value={form[field.name] ?? ''}
                 editable={!saving}
-                onChangeText={(text) => setForm((current) => current && { ...current, [field.name]: text })}
+                onChangeText={(text) => setForm((current) => current && { ...current, [field.name]: field.name === 'phoneNumber' ? normalizeDigits(text) : text })}
                 keyboardType={field.numeric ? 'number-pad' : field.name === 'phoneNumber' ? 'phone-pad' : field.name === 'email' ? 'email-address' : 'default'}
                 autoCapitalize={field.name === 'email' ? 'none' : 'sentences'}
                 multiline={field.name === 'notes'}
@@ -224,6 +265,20 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
           <Pressable accessibilityRole="button" style={styles.secondaryButton} disabled={saving} onPress={() => setForm({ ...form, status: form.status === 'active' ? 'inactive' : 'active' })}>
             <Text style={styles.secondaryText}>الحالة: {form.status === 'active' ? 'نشط' : 'غير نشط'} (تغيير)</Text>
           </Pressable>
+          {contactKind && duplicateCandidates.length > 0 && duplicateKey === draftKey && <View style={styles.card}>
+            <Text style={styles.notice}>سجلات موجودة تحمل الاسم أو الهاتف نفسه. لا تُعدّل تلقائياً.</Text>
+            {duplicateCandidates.map(record => <Pressable key={record.id} accessibilityRole="button"
+              disabled={saving} style={styles.secondaryButton}
+              onPress={() => confirmRecordAction('عرض السجل الموجود', 'سيتم ترك بيانات النموذج غير المحفوظة.', () => {
+                setRecords(current => upsertVisibleRecord(current, record)); setSearch(''); setForm(null);
+                setEditingId(undefined); setDuplicateCandidates([]); setDuplicateKey(''); setMessage(null); workspace.open(record.id);
+              })}>
+              <Text style={styles.secondaryText}>{record.values.name || 'اسم غير متاح'} • {record.values.phoneNumber || 'بدون هاتف'} • {record.values.status === 'active' ? 'نشط' : 'غير نشط'}</Text>
+            </Pressable>)}
+            <Pressable accessibilityRole="button" disabled={saving} style={styles.secondaryButton} onPress={() => void save(true)}>
+              <Text style={styles.secondaryText}>حفظ سجل مستقل رغم التطابق</Text>
+            </Pressable>
+          </View>}
           <Pressable accessibilityRole="button" accessibilityState={{ disabled: !MASTER_DATA_WRITES_ENABLED || saving }}
             disabled={!MASTER_DATA_WRITES_ENABLED || saving} style={[styles.primaryButton, (!MASTER_DATA_WRITES_ENABLED || saving) && styles.disabled]} onPress={() => void save()}>
             <Text style={styles.primaryButtonText}>{saving ? 'جارٍ الحفظ...' : 'حفظ'}</Text>
@@ -233,7 +288,7 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
           </Pressable>
         </View>
       )}
-      {message && <Text accessibilityRole="alert" style={message.startsWith('تم الحفظ وعرض') ? styles.success : styles.error}>{message}</Text>}
+      {message && <Text accessibilityRole="alert" style={(message.startsWith('تم الحفظ وعرض') || message.startsWith('تم العثور')) ? styles.success : styles.error}>{message}</Text>}
       {loadState === 'loading' && <ActivityIndicator style={styles.loading} color="#246BFD" />}
       {loadState === 'error' && (
         <View style={styles.card}>
@@ -246,11 +301,17 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
           ref={searchRef}
           accessibilityLabel="بحث في السجلات"
           value={search}
-          onChangeText={(text) => { setSearch(text); workspace.clear(); }}
+          onChangeText={(text) => { searchToken.current += 1; setContactSearchBusy(false); setSearch(text); workspace.clear(); }}
+          onSubmitEditing={() => void searchAllContacts()}
           placeholder={`ابحث في ${definition.title} بالاسم أو الهاتف أو الرمز أو ID`}
           placeholderTextColor="#718096"
           style={styles.searchInput}
         />
+      )}
+      {contactKind && loadState === 'ready' && tab === 'list' && !!search.trim() && (
+        <Pressable accessibilityRole="button" disabled={contactSearchBusy} onPress={() => void searchAllContacts()} style={styles.secondaryButton}>
+          <Text style={styles.secondaryText}>{contactSearchBusy ? 'جارٍ البحث...' : 'بحث في جميع سجلات الشركة'}</Text>
+        </Pressable>
       )}
       {loadState === 'ready' && tab === 'list' && <>
         <RecordTable disabled={saving} selectedId={currentRecord?.id} onSelect={workspace.select}

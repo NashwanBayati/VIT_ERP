@@ -9,6 +9,8 @@ import { RecordTabs, RecordTable, SelectedRecord, useRecordWorkspace } from '../
 import { printRecord } from '../components/recordPrint';
 import { matchesSearch } from '../searchText';
 import { confirmRecordAction } from '../components/confirmRecordAction';
+import { ContactPickerButton } from '../contacts/ContactPickerButton';
+import { normalizeDigits, fillContactForm } from '../contacts/contactModel';
 import { isCompanyAdmin, useCompanySession, type CompanySession } from '../session/CompanySession';
 import {
   NO_PERMISSIONS, PERMISSION_LABELS, ROLE_LABELS,
@@ -248,6 +250,13 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
                 ثم يدخل دائماً بـID العامل وكلمة مروره ويرى فقط ما سمحت له به.
                 لا توجد كلمة مرور مشتركة.
               </Text>
+              <ContactPickerButton currentName={name} currentPhone={workerWhatsApp} disabled={busy}
+                phoneNote="رقم الاستعادة يقبل رقماً عراقياً فقط حسب إعدادات VIT. تستطيع استخدام الاسم وحده أو تعديل الرقم قبل إنشاء الدعوة."
+                onApply={values => {
+                  const filled = fillContactForm({ name, phoneNumber: workerWhatsApp }, values);
+                  setName(filled.name); setWorkerWhatsApp(filled.phoneNumber);
+                  setMessage(null);
+                }} />
               <Text style={styles.label}>اسم العامل *</Text>
               <TextInput
                 accessibilityLabel="اسم العامل"
@@ -263,7 +272,7 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
                 accessibilityLabel="رقم واتساب العامل"
                 value={workerWhatsApp}
                 editable={!busy}
-                onChangeText={setWorkerWhatsApp}
+                onChangeText={value => setWorkerWhatsApp(normalizeDigits(value))}
                 placeholder="07701234567"
                 placeholderTextColor="#8A94A6"
                 keyboardType="phone-pad"

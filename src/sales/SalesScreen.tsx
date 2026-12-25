@@ -17,6 +17,8 @@ import { masterDataRepository, type MasterRecord } from '../masterData/repositor
 import { productRepository, type ProductRecord } from '../products/repository';
 import { loadProductImage } from '../products/productImages';
 import { matchesSearch } from '../searchText';
+import { ContactPickerButton } from '../contacts/ContactPickerButton';
+import { cleanPhone, isPhoneOnlyName, matchesPhoneQuery, normalizeDigits, resolveExactCustomer, validContactPhone, fillContactForm } from '../contacts/contactModel';
 import { ErpMaskHeader } from '../components/ErpMask';
 import { DetailFields, RecordTabs, RecordTable, SelectedRecord, useRecordWorkspace } from '../components/RecordWorkspace';
 import { invoiceCommands } from '../components/recordWorkspaceModel';
@@ -309,6 +311,11 @@ function CompanySalesScreen() {
   const [stockProductId, setStockProductId] = useState('');
   const [productSearch, setProductSearch] = useState('');
   const [customerSearch, setCustomerSearch] = useState('');
+  const [customerPhone, setCustomerPhone] = useState('');
+  const [customerLookupBusy, setCustomerLookupBusy] = useState(false);
+  const [duplicateCustomers, setDuplicateCustomers] = useState<MasterRecord[]>([]);
+  const [duplicateContactKey, setDuplicateContactKey] = useState('');
+  const lookupGeneration = useRef(0);
   const [invoiceDate, setInvoiceDate] = useState(() => todayText());
   const [addingCustomer, setAddingCustomer] = useState(false);
   const [linePrices, setLinePrices] = useState<Record<string, string>>({});
@@ -504,12 +511,62 @@ function CompanySalesScreen() {
     }), { total: 0, paid: 0, remaining: 0 }), [visibleSales]);
 
   const selectedCustomer = customers.find((c) => c.id === customerId);
+  // Keep the title/name and phone as separate draft fields. A numeric
+  // search is never used as a customer's name.
+  const typedCustomerName = isPhoneOnlyName(customerSearch) ? '' : customerSearch.trim();
+  const typedCustomerPhone = cleanPhone(customerPhone || (isPhoneOnlyName(customerSearch) ? customerSearch : ''));
+  const contactDraftKey = JSON.stringify([typedCustomerName, typedCustomerPhone]);
   const customerMatches = useMemo(() => {
-    const q = customerSearch.trim().toLowerCase();
-    if (!q) return [];
-    return customers.filter((c) => matchesSearch(
-      `${c.values.name ?? ''} ${c.values.phoneNumber ?? ''} ${c.id}`, q)).slice(0, 6);
-  }, [customers, customerSearch]);
+    const name = customerSearch.trim();
+    const phone = cleanPhone(customerPhone || (isPhoneOnlyName(name) ? name : ''));
+    if (!name && !phone) return [];
+    return customers.filter(c => !c.incomplete && c.values.status === 'active' && (
+      (!!name && !isPhoneOnlyName(name) && matchesSearch(`${c.values.name ?? ''} ${c.id}`, name))
+      || (!!phone && matchesPhoneQuery(c.values.phoneNumber, phone))
+    )).slice(0, 8);
+  }, [customers, customerSearch, customerPhone]);
+  const chooseCustomer = (id: string) => {
+    lookupGeneration.current += 1; setCustomerLookupBusy(false);
+    setCustomerId(id); setCustomerSearch(''); setCustomerPhone(''); setQuickCash(false);
+    setDuplicateCustomers([]); setDuplicateContactKey(''); setMessage(null);
+  };
+  const changeCustomerName = (value: string) => {
+    lookupGeneration.current += 1; setCustomerLookupBusy(false);
+    // If the user started by typing a phone in the search field, keep it
+    // when they replace that query with a real name.
+    if (!customerPhone && isPhoneOnlyName(customerSearch) && !isPhoneOnlyName(value) && value.trim()) {
+      setCustomerPhone(cleanPhone(customerSearch));
+    }
+    setCustomerSearch(value); setDuplicateCustomers([]); setDuplicateContactKey('');
+    if (quickCash) setQuickCash(false);
+  };
+  const changeCustomerPhone = (value: string) => {
+    lookupGeneration.current += 1; setCustomerLookupBusy(false);
+    setCustomerPhone(normalizeDigits(value)); setDuplicateCustomers([]); setDuplicateContactKey('');
+    if (quickCash) setQuickCash(false);
+  };
+  const applyContactDraft = (values: { name?: string; phone?: string }) => {
+    const filled = fillContactForm({ name: typedCustomerName, phoneNumber: typedCustomerPhone }, values);
+    changeCustomerName(filled.name);
+    changeCustomerPhone(filled.phoneNumber);
+  };
+  const lookupCompanyCustomers = async (queryOverride?: string) => {
+    if (customerLookupBusy || state !== 'ready' || !canSell(role, permissions)) return;
+    const raw = queryOverride?.trim();
+    const name = raw !== undefined ? (isPhoneOnlyName(raw) ? '' : raw) : typedCustomerName;
+    const phone = raw !== undefined ? (isPhoneOnlyName(raw) ? cleanPhone(raw) : '') : typedCustomerPhone;
+    if (!name && !phone) return;
+    const check = ++lookupGeneration.current; setCustomerLookupBusy(true); setMessage(null);
+    try {
+      const records = await masterDataRepository().findContactRecords(companyId, 'customers', { name, phone });
+      if (!mounted.current || check !== lookupGeneration.current) return;
+      const active = records.filter(record => !record.incomplete && record.values.status === 'active');
+      setCustomers(current => [...current.filter(record => !active.some(item => item.id === record.id)), ...active]);
+      setSuccess(active.length ? `تم العثور على ${active.length} عميل نشط مطابق.` : 'لا يوجد عميل نشط مطابق في سجلات الشركة.');
+      if (records.some(record => record.values.status !== 'active')) setMessage('بعض السجلات المطابقة غير نشطة؛ راجع إدارة العملاء قبل إنشاء سجل مستقل.');
+    } catch { if (mounted.current && check === lookupGeneration.current) setMessage('تعذر البحث في جميع العملاء. حاول مجدداً.'); }
+    finally { if (mounted.current && check === lookupGeneration.current) setCustomerLookupBusy(false); }
+  };
   const productMatches = useMemo(() => {
     const q = productSearch.trim().toLowerCase();
     if (!q) return [];
@@ -544,7 +601,7 @@ function CompanySalesScreen() {
   };
   const pickerCustomers = customers.filter((c) => {
     const q = pickerSearch.trim().toLowerCase();
-    return !q || matchesSearch(`${c.values.name ?? ''} ${c.values.phoneNumber ?? ''} ${c.id}`, q);
+    return !q || (isPhoneOnlyName(q) && matchesPhoneQuery(c.values.phoneNumber, q)) || matchesSearch(`${c.values.name ?? ''} ${c.values.phoneNumber ?? ''} ${c.id}`, q);
   });
   const pickerProducts = products.filter((product) => {
     const q = pickerSearch.trim().toLowerCase();
@@ -565,14 +622,15 @@ function CompanySalesScreen() {
     setQuickCash(false);
     setDueDays(0);
     setProductSearch('');
-    setCustomerSearch('');
+    setCustomerSearch(''); setCustomerPhone(''); setDuplicateCustomers([]); setDuplicateContactKey('');
+    lookupGeneration.current += 1; setCustomerLookupBusy(false);
     setCustomerId('');
     setInvoiceDate(todayText());
     setMessage(null);
     setStockOverrideApproved(false); setLineWarehouseOverride({});
   };
 
-  const invoiceDirty = totals.itemCount > 0 || !!customerId || !!customerSearch.trim() ||
+  const invoiceDirty = totals.itemCount > 0 || !!customerId || !!customerSearch.trim() || !!customerPhone.trim() ||
     !!discount.trim() || !!paid.trim() || !!invoiceNote.trim() || dueDays > 0 || quickCash ||
     invoiceDate !== todayText() || paymentMethod !== 'cash' || showNewProduct;
   const stockDirty = !!stockQuantity.trim();
@@ -585,15 +643,25 @@ function CompanySalesScreen() {
     });
 
   // Quick cash sale: no customer, paid in full in cash, amount follows total.
+  const clearCustomerForCash = () => {
+    lookupGeneration.current += 1; setCustomerLookupBusy(false);
+    setCustomerId(''); setCustomerSearch(''); setCustomerPhone('');
+    setDuplicateCustomers([]); setDuplicateContactKey(''); setMessage(null);
+  };
   const toggleQuickCash = () => {
-    setQuickCash((current) => {
-      if (!current) {
-        setCustomerId('');
-        setCustomerSearch('');
-        setPaymentMethod('cash');
-      }
-      return !current;
-    });
+    const change = () => {
+      if (!quickCash) { clearCustomerForCash(); setPaymentMethod('cash'); }
+      setQuickCash(!quickCash);
+    };
+    if (!quickCash && (customerId || customerSearch.trim() || customerPhone.trim())) {
+      confirmRecordAction('بيع نقدي بدون عميل', 'سيتم إلغاء بيانات العميل المختار غير المحفوظة في الفاتورة.', change);
+    } else change();
+  };
+  const useCashCustomer = () => {
+    const change = () => { clearCustomerForCash(); setQuickCash(false); };
+    if (customerId || customerSearch.trim() || customerPhone.trim()) {
+      confirmRecordAction('زبون نقدي', 'سيتم إلغاء بيانات العميل المختار للفاتورة.', change);
+    } else change();
   };
 
   // Add a brand-new product from the invoice screen and put it on the invoice.
@@ -631,37 +699,46 @@ function CompanySalesScreen() {
     }
   };
 
-  // First field of the invoice is the customer name: an existing customer is
-  // picked from the matches, a new name is added as a new customer.
-  const typedCustomerName = customerSearch.trim();
-  const exactCustomer = customers.find(
-    (c) => (c.values.name ?? '').trim().toLowerCase() === typedCustomerName.toLowerCase(),
-  );
-  const addTypedCustomer = async (): Promise<string> => {
-    if (exactCustomer) return exactCustomer.id;
-    const id = await masterDataRepository().save(
-      companyId, 'customers', { name: typedCustomerName, status: 'active' }, undefined, user.uid,
-    );
-    setCustomers((current) => [...current, {
-      id, incomplete: false,
-      values: { name: typedCustomerName, status: 'active' },
-    }]);
-    return id;
-  };
-  const addCustomerAndContinue = async () => {
-    if (!typedCustomerName || addingCustomer) return;
-    setAddingCustomer(true);
-    setMessage(null);
-    try {
-      const id = await addTypedCustomer();
-      setCustomerId(id);
-      setCustomerSearch('');
-      setSuccess(`أُضيف «${typedCustomerName}» كعميل جديد. أكمل الفاتورة.`);
-    } catch {
-      setMessage('تعذر إضافة العميل الجديد. تحقق من الاتصال والصلاحيات.');
-    } finally {
-      setAddingCustomer(false);
+  // Resolve exact company records before creating a new customer. A
+  // shared phone / ambiguous name must be selected or explicitly accepted
+  // as a separate record. Contact picking itself only pre-fills the draft.
+  const addTypedCustomer = async (allowDuplicate = false): Promise<{ id: string; name: string }> => {
+    if (!typedCustomerName) throw new SalesValidationError('أدخل اسم العميل أو اختر سجلاً موجوداً بواسطة الرقم.');
+    if (typedCustomerName.length > 120 || !validContactPhone(typedCustomerPhone)) {
+      throw new SalesValidationError('راجع اسم العميل ورقم الهاتف قبل الحفظ.');
     }
+    const repository = masterDataRepository();
+    if (!(allowDuplicate && duplicateContactKey === contactDraftKey)) {
+      const matches = await repository.findContactRecords(companyId, 'customers',
+        { name: typedCustomerName, phone: typedCustomerPhone, exact: true });
+      const active = matches.filter(record => !record.incomplete && record.values.status === 'active');
+      setCustomers(current => [...current.filter(record => !active.some(item => item.id === record.id)), ...active]);
+      // Preserve the established exact-name behavior only when the one
+      // matching company record is unambiguous and every supplied field agrees.
+      const resolution = resolveExactCustomer(matches, typedCustomerName, typedCustomerPhone);
+      if (resolution.kind === 'existing') {
+        return { id: resolution.record.id, name: resolution.record.values.name ?? typedCustomerName };
+      }
+      if (resolution.kind === 'ambiguous') {
+        setDuplicateCustomers(matches); setDuplicateContactKey(contactDraftKey);
+        throw new SalesValidationError('وجدنا سجلات مطابقة للاسم أو الهاتف. اختر العميل الموجود أو أكد إنشاء سجل مستقل.');
+      }
+    }
+    const values = { name: typedCustomerName, phoneNumber: typedCustomerPhone, status: 'active' as const };
+    const id = await repository.save(companyId, 'customers', values, undefined, user.uid);
+    setCustomers(current => [...current.filter(record => record.id !== id), { id, incomplete: false, values }]);
+    return { id, name: typedCustomerName };
+  };
+  const addCustomerAndContinue = async (allowDuplicate = false) => {
+    if (!typedCustomerName || addingCustomer || busy || !canSell(role, permissions)) return;
+    setAddingCustomer(true); setMessage(null);
+    try {
+      const customer = await addTypedCustomer(allowDuplicate);
+      chooseCustomer(customer.id);
+      setSuccess(`تم اختيار «${customer.name}». أكمل الفاتورة.`);
+    } catch (error) {
+      setMessage(error instanceof SalesValidationError ? error.message : 'تعذر التحقق من العميل أو حفظه. تحقق من الاتصال والصلاحيات.');
+    } finally { setAddingCustomer(false); }
   };
 
   const scanBarcode = async () => {
@@ -715,7 +792,7 @@ function CompanySalesScreen() {
   };
 
   const saveSale = async () => {
-    if (busy || state !== 'ready' || !canSell(role, permissions)) return;
+    if (busy || addingCustomer || addingProduct || state !== 'ready' || !canSell(role, permissions)) return;
     setBusy('sale');
     setMessage(null);
     setSuccess(null);
@@ -731,11 +808,10 @@ function CompanySalesScreen() {
       let effectiveCustomerName = quickCash
         ? 'زبون نقدي'
         : customers.find((c) => c.id === customerId)?.values.name;
-      if (!quickCash && !effectiveCustomerId && typedCustomerName) {
-        effectiveCustomerId = await addTypedCustomer();
-        effectiveCustomerName = typedCustomerName;
-        setCustomerId(effectiveCustomerId);
-        setCustomerSearch('');
+      if (!quickCash && !effectiveCustomerId && (typedCustomerName || typedCustomerPhone)) {
+        const customer = await addTypedCustomer();
+        effectiveCustomerId = customer.id; effectiveCustomerName = customer.name;
+        chooseCustomer(effectiveCustomerId);
       }
       const lineItems = products
         .map((product) => ({
@@ -785,7 +861,8 @@ function CompanySalesScreen() {
       setPaid('');
       setPaymentMethod('cash');
       setInvoiceNote('');
-      setQuickCash(false);
+      setQuickCash(false); setCustomerSearch(''); setCustomerPhone('');
+      setDuplicateCustomers([]); setDuplicateContactKey('');
       setDueDays(0);
       setInvoiceDate(todayText());
       setStockOverrideApproved(false);
@@ -920,7 +997,7 @@ function CompanySalesScreen() {
           } },
         ]} /> : view === 'new' ? <ErpMaskHeader title="فاتورة بيع جديدة" actions={[
           { key: 'view', label: 'قائمة الفواتير', onPress: () => requestWorkspaceNavigation(() => router.push('/sales?view=invoices')) },
-          { key: 'save', disabled: state !== 'ready' || !canSell(role, permissions) || busy !== null || totals.itemCount === 0 || saveBlockedByStock, onPress: () => void saveSale() },
+          { key: 'save', disabled: state !== 'ready' || !canSell(role, permissions) || busy !== null || addingCustomer || addingProduct || totals.itemCount === 0 || saveBlockedByStock, onPress: () => void saveSale() },
           { key: 'delete', label: 'إفراغ المسودة', disabled: busy !== null || !invoiceDirty,
             onPress: () => confirmRecordAction('إفراغ المسودة', 'ستُمسح بيانات الفاتورة غير المحفوظة فقط.', clearInvoice) },
           { key: 'print', label: 'آخر فاتورة', disabled: !lastInvoice, onPress: () => {
@@ -1001,7 +1078,7 @@ function CompanySalesScreen() {
             )}
 
             {view === 'new' && (
-            <View style={styles.card} pointerEvents={busy !== null ? 'none' : 'auto'}>
+            <View style={styles.card} pointerEvents={busy !== null || addingCustomer || addingProduct ? 'none' : 'auto'}>
               <View style={styles.invoiceHead}>
                 <Text style={styles.cardTitle}>فاتورة بيع جديدة</Text>
                 <Text style={styles.invoiceNumberBadge}>
@@ -1019,57 +1096,65 @@ function CompanySalesScreen() {
                     </Text>
                   </View>
                   <Pressable accessibilityRole="button" accessibilityLabel="إلغاء اختيار العميل"
-                    onPress={() => setCustomerId('')} style={styles.clearSearch}>
+                    onPress={clearCustomerForCash} style={styles.clearSearch}>
                     <Text style={styles.clearSearchText}>×</Text>
                   </Pressable>
                 </View>
               ) : (
                 <>
+                  <ContactPickerButton currentName={typedCustomerName} currentPhone={typedCustomerPhone}
+                    disabled={busy !== null || addingCustomer || !canSell(role, permissions)}
+                    onApply={applyContactDraft} />
                   <View style={styles.searchRow}>
-                    <TextInput editable={busy === null}
-                      accessibilityLabel="اسم العميل"
-                      value={customerSearch}
-                      onChangeText={setCustomerSearch}
-                      placeholder="اكتب اسم العميل (أو رقم الهاتف أو ID للبحث)"
-                      placeholderTextColor="#718096"
-                      style={styles.input}
-                    />
-                    {customerSearch.length > 0 && (
-                      <Pressable accessibilityRole="button" accessibilityLabel="مسح بحث العميل"
-                        onPress={() => setCustomerSearch('')} style={styles.clearSearch}>
-                        <Text style={styles.clearSearchText}>×</Text>
-                      </Pressable>
-                    )}
+                    <TextInput editable={busy === null && !addingCustomer}
+                      accessibilityLabel="اسم العميل" value={customerSearch}
+                      onChangeText={changeCustomerName}
+                      onSubmitEditing={() => void lookupCompanyCustomers()}
+                      placeholder="اسم العميل أو رقم السجل" placeholderTextColor="#718096" style={styles.input} />
+                    {!!customerSearch.length && <Pressable accessibilityRole="button" accessibilityLabel="مسح اسم العميل"
+                      onPress={() => changeCustomerName('')} style={styles.clearSearch}>
+                      <Text style={styles.clearSearchText}>×</Text>
+                    </Pressable>}
                   </View>
-                  {customerMatches.map((customer) => (
-                    <Pressable key={customer.id} accessibilityRole="button"
-                      onPress={() => { setCustomerId(customer.id); setCustomerSearch(''); }}
-                      style={styles.matchRow}>
+                  <Text style={styles.label}>رقم هاتف العميل (اختياري)</Text>
+                  <TextInput editable={busy === null && !addingCustomer} accessibilityLabel="رقم هاتف العميل"
+                    value={customerPhone} onChangeText={changeCustomerPhone} onSubmitEditing={() => void lookupCompanyCustomers()}
+                    keyboardType="phone-pad" placeholder="07701234567 أو +964..." placeholderTextColor="#718096"
+                    maxLength={40} style={styles.input} />
+                  {(typedCustomerName || typedCustomerPhone) && <ActionButton label={customerLookupBusy ? 'جارٍ البحث في الشركة...' : 'بحث في جميع العملاء بالاسم أو الرقم'}
+                    disabled={customerLookupBusy || busy !== null || addingCustomer} secondary onPress={() => void lookupCompanyCustomers()} />}
+                  {customerMatches.map(customer => (
+                    <Pressable key={customer.id} accessibilityRole="button" accessibilityLabel={`اختيار ${customer.values.name}`}
+                      disabled={busy !== null || addingCustomer} onPress={() => chooseCustomer(customer.id)} style={styles.matchRow}>
                       <Text style={styles.productName}>{customer.values.name}</Text>
-                      <Text style={styles.detail}>
-                        {customer.values.phoneNumber || 'بدون هاتف'} · ID: {customer.id}
-                      </Text>
+                      <Text style={styles.detail}>{customer.values.phoneNumber || 'بدون هاتف'} · ID: {customer.id}</Text>
                     </Pressable>
                   ))}
-                  {typedCustomerName && !exactCustomer && (
-                    <>
-                      <Text style={styles.detail}>
-                        لا يوجد عميل بهذا الاسم. سيُضاف كعميل جديد وتكمل الفاتورة.
-                      </Text>
-                      <ActionButton
-                        label={addingCustomer ? 'جارٍ إضافة العميل...' : `➕ إضافة «${typedCustomerName}» كعميل جديد`}
-                        disabled={addingCustomer}
-                        onPress={() => void addCustomerAndContinue()}
-                      />
-                    </>
-                  )}
+                  {duplicateCustomers.length > 0 && duplicateContactKey === contactDraftKey && <>
+                    <Text style={styles.notice}>وجدنا الاسم أو الرقم في سجلات الشركة. لن نغيّر بيانات عميل موجود تلقائياً.</Text>
+                    {duplicateCustomers.map(record => <Pressable key={record.id} accessibilityRole="button"
+                      disabled={record.incomplete || record.values.status !== 'active' || addingCustomer || busy !== null}
+                      onPress={() => chooseCustomer(record.id)} style={styles.matchRow}>
+                      <Text style={styles.productName}>{record.values.name || 'اسم غير متاح'}</Text>
+                      <Text style={styles.detail}>{record.values.phoneNumber || 'بدون هاتف'} · {record.values.status === 'active' && !record.incomplete ? 'نشط' : 'غير متاح للاختيار'}</Text>
+                    </Pressable>)}
+                    <ActionButton label="إنشاء عميل مستقل رغم التطابق" secondary
+                      disabled={addingCustomer || busy !== null || !typedCustomerName}
+                      onPress={() => void addCustomerAndContinue(true)} />
+                  </>}
+                  {typedCustomerPhone && !typedCustomerName && <Text style={styles.detail}>
+                    ابحث عن الرقم واختر العميل الموجود، أو أدخل اسماً لإنشاء عميل جديد. لن يُستخدم الرقم اسماً للعميل.
+                  </Text>}
+                  {typedCustomerName && !(duplicateCustomers.length > 0 && duplicateContactKey === contactDraftKey) && <>
+                    <Text style={styles.detail}>يمكن اختيار عميل موجود أو إضافة الاسم والرقم بعد التأكد من عدم وجود تطابق.</Text>
+                    <ActionButton label={addingCustomer ? 'جارٍ التحقق...' : `اختيار أو إضافة «${typedCustomerName}»`}
+                      disabled={addingCustomer || busy !== null || !canSell(role, permissions)} onPress={() => void addCustomerAndContinue()} />
+                  </>}
                   <View style={styles.scanRow}>
-                    <ActionButton label="👥 كل العملاء" secondary
-                      onPress={() => { setPickerSearch(''); setPicker('customers'); }} />
-                    <Chip label="زبون نقدي" active={!customerId && !quickCash}
-                      onPress={() => { setCustomerId(''); setQuickCash(false); }} />
-                    <Chip label="⚡ بيع سريع نقدي بدون عميل" active={quickCash}
-                      onPress={toggleQuickCash} />
+                    <ActionButton label="👥 كل العملاء" secondary onPress={() => { setPickerSearch(''); setPicker('customers'); }} />
+                    <Chip label="زبون نقدي" active={!customerId && !quickCash && !customerSearch.trim() && !customerPhone.trim()}
+                      onPress={useCashCustomer} />
+                    <Chip label="⚡ بيع سريع نقدي بدون عميل" active={quickCash} onPress={toggleQuickCash} />
                   </View>
                 </>
               )}
@@ -1410,7 +1495,7 @@ function CompanySalesScreen() {
 
               <ActionButton
                 label={busy === 'sale' ? 'جارٍ حفظ الفاتورة وخصم المخزون...' : 'حفظ الفاتورة وخصم المخزون'}
-                disabled={busy !== null || !canSell(role, permissions) || !warehouseId || totals.itemCount === 0 || saveBlockedByStock}
+                disabled={busy !== null || addingCustomer || addingProduct || !canSell(role, permissions) || !warehouseId || totals.itemCount === 0 || saveBlockedByStock}
                 onPress={() => void saveSale()}
               />
             </View>
@@ -1630,7 +1715,7 @@ function CompanySalesScreen() {
             </Text>
           </View>
           <Pressable accessibilityRole="button"
-            disabled={busy !== null || !canSell(role, permissions) || saveBlockedByStock}
+            disabled={busy !== null || addingCustomer || addingProduct || !canSell(role, permissions) || saveBlockedByStock}
             onPress={() => void saveSale()} style={[styles.stickySave, saveBlockedByStock && styles.disabled]}>
             <Text style={styles.stickySaveText}>{busy === 'sale' ? 'جارٍ الحفظ...' : 'حفظ الفاتورة'}</Text>
           </Pressable>
@@ -1650,17 +1735,22 @@ function CompanySalesScreen() {
             <TextInput
               accessibilityLabel="بحث في القائمة"
               value={pickerSearch}
-              onChangeText={setPickerSearch}
+              onChangeText={value => { lookupGeneration.current += 1; setCustomerLookupBusy(false); setPickerSearch(value); }}
+              onSubmitEditing={() => { if (picker === 'customers') void lookupCompanyCustomers(pickerSearch); }}
               placeholder={picker === 'customers'
                 ? '🔎 ابحث بالاسم أو الهاتف أو ID'
                 : '🔎 ابحث بالاسم أو SKU أو الباركود'}
               placeholderTextColor="#718096"
               style={[styles.input, styles.pickerSearch]}
             />
+            {picker === 'customers' && !!pickerSearch.trim() && (
+              <ActionButton label={customerLookupBusy ? 'جارٍ البحث...' : 'بحث في جميع العملاء'}
+                disabled={customerLookupBusy} secondary onPress={() => void lookupCompanyCustomers(pickerSearch)} />
+            )}
             <ScrollView keyboardShouldPersistTaps="handled">
               {picker === 'customers' && (
                 <Pressable accessibilityRole="button"
-                  onPress={() => { setCustomerId(''); setPicker(null); }}
+                  onPress={() => { useCashCustomer(); setPicker(null); }}
                   style={styles.matchRow}>
                   <Text style={styles.productName}>💵 زبون نقدي</Text>
                   <Text style={styles.detail}>بدون عميل مسجل</Text>
@@ -1669,7 +1759,7 @@ function CompanySalesScreen() {
               {picker === 'customers'
                 ? pickerCustomers.map((customer) => (
                   <Pressable key={customer.id} accessibilityRole="button"
-                    onPress={() => { setCustomerId(customer.id); setPicker(null); }}
+                    onPress={() => { chooseCustomer(customer.id); setPicker(null); }}
                     style={styles.matchRow}>
                     <Text style={styles.productName}>{customer.values.name}</Text>
                     <Text style={styles.detail}>

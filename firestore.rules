@@ -314,7 +314,7 @@ service cloud.firestore {
           'warehouseName', 'status', 'items', 'subtotal', 'discount', 'total',
           'paidAmount', 'remainingAmount', 'cashAmount', 'creditAmount', 'createdBy',
           'soldAt', 'createdAt', 'updatedAt', 'dueDate', 'tipAmount', 'servedByName',
-          'stockOverrideApproved', 'stockOverrideBy'
+          'stockOverrideApproved', 'stockOverrideBy', 'invoiceDate'
         ])
         && data.keys().hasAll([
           'companyId', 'invoiceNumber', 'customerName', 'warehouseId', 'warehouseName',
@@ -348,6 +348,7 @@ service cloud.firestore {
         && (data.remainingAmount == 0 || 'customerId' in data)
         && data.createdBy == request.auth.uid
         && (!('dueDate' in data) || (data.dueDate is timestamp && data.remainingAmount > 0))
+        && (!('invoiceDate' in data) || data.invoiceDate is timestamp)
         && (!('tipAmount' in data) || amount(data, 'tipAmount'))
         && optionalText(data, 'servedByName', 120)
         && (!('stockOverrideApproved' in data) || (
@@ -655,7 +656,7 @@ service cloud.firestore {
           && request.resource.data.keys().hasOnly([
             'status', 'tempNumber', 'warehouseId', 'warehouseName', 'customerId',
             'customerName', 'items', 'itemsSnapshot', 'discount', 'paidAmount',
-            'total', 'dueDateMs', 'allowStockOverride', 'createdBy', 'createdByName', 'clientCreatedAt',
+            'total', 'dueDateMs', 'invoiceDateMs', 'allowStockOverride', 'createdBy', 'createdByName', 'clientCreatedAt',
             'createdAt', 'updatedAt'])
           && request.resource.data.status == 'pending'
           && request.resource.data.tempNumber is string
@@ -808,7 +809,9 @@ service cloud.firestore {
         allow read: if kind in ['customers', 'suppliers', 'warehouses']
           && isMember(companyId);
         allow create: if kind in ['customers', 'suppliers', 'warehouses']
-          && hasPerm(companyId, kind == 'warehouses' ? 'inventory' : kind)
+          && (hasPerm(companyId, kind == 'warehouses' ? 'inventory' : kind)
+            // A seller may add a new customer by name from the invoice screen.
+            || (kind == 'customers' && canSell(companyId)))
           && request.resource.data.keys().hasOnly(masterKeys(kind).concat(
             kind == 'customers' ? ['createdAt', 'updatedAt', 'createdBy'] : ['createdAt', 'updatedAt']
           ))

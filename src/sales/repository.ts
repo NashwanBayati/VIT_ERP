@@ -38,6 +38,7 @@ export type RecentSale = {
   customerName: string;
   customerPhone?: string;
   dueDate?: Date;
+  invoiceDate?: Date;
   warehouseName: string;
   items: InvoiceItem[];
   subtotal: number;
@@ -88,6 +89,7 @@ export type CreateSaleInput = {
   discount: number;
   paidAmount: number;
   dueDate?: Date;
+  invoiceDate?: Date;
   // Owner/admin approved selling beyond available stock (negative stock).
   allowStockOverride?: boolean;
 };
@@ -200,6 +202,7 @@ export function createSalesRepository(db: Firestore) {
         ) continue;
         const createdAt = data.createdAt as { toDate?: () => Date } | undefined;
         const dueDate = data.dueDate as { toDate?: () => Date } | undefined;
+        const invoiceDate = data.invoiceDate as { toDate?: () => Date } | undefined;
         const items: InvoiceItem[] = Array.isArray(data.items)
           ? data.items.flatMap((entry) => {
             if (!entry || typeof entry !== 'object') return [];
@@ -230,6 +233,7 @@ export function createSalesRepository(db: Firestore) {
           customerId: typeof data.customerId === 'string' ? data.customerId : undefined,
           customerName: typeof data.customerName === 'string' ? data.customerName : 'بدون عميل',
           dueDate: typeof dueDate?.toDate === 'function' ? dueDate.toDate() : undefined,
+          invoiceDate: typeof invoiceDate?.toDate === 'function' ? invoiceDate.toDate() : undefined,
           customerPhone: typeof data.customerPhone === 'string' ? data.customerPhone : undefined,
           warehouseName: (() => { const names=[...new Set(items.filter(i=>i.itemType!=='service').map(i=>i.warehouseName || warehousesPage.records.find(w=>w.id===i.warehouseId)?.values.name).filter(Boolean))]; return names.length>1?'مخازن متعددة':names[0] || (typeof data.warehouseName==='string'?data.warehouseName:''); })(),
           items,
@@ -367,6 +371,7 @@ export function createSalesRepository(db: Firestore) {
         ...(input.allowStockOverride ? { allowStockOverride: true } : {}),
         total: options?.total ?? 0,
         ...(input.dueDate ? { dueDateMs: input.dueDate.getTime() } : {}),
+        ...(input.invoiceDate ? { invoiceDateMs: input.invoiceDate.getTime() } : {}),
         createdBy: userId,
         createdByName: options?.createdByName ?? '',
         clientCreatedAt: Date.now(),
@@ -379,7 +384,7 @@ export function createSalesRepository(db: Firestore) {
       return {
         id: ref.id, invoiceNumber: tempNumber, customerId: input.customerId,
         customerName: options?.customerName ?? 'زبون نقدي',
-        dueDate: input.dueDate, warehouseName: options?.warehouseName ?? '',
+        dueDate: input.dueDate, invoiceDate: input.invoiceDate, warehouseName: options?.warehouseName ?? '',
         items: snapshot, subtotal, discount: input.discount, total,
         paidAmount: input.paidAmount, remainingAmount: Math.max(0, total - input.paidAmount),
         itemCount: items.length, status: 'draft', createdAt: new Date(), queuedOffline: true,
@@ -522,6 +527,7 @@ export function createSalesRepository(db: Firestore) {
           ...(customerPhone ? { customerPhone } : {}),
           ...(remainingAmount > 0 && input.dueDate
             ? { dueDate: Timestamp.fromDate(input.dueDate) } : {}),
+          ...(input.invoiceDate ? { invoiceDate: Timestamp.fromDate(input.invoiceDate) } : {}),
           warehouseId: input.warehouseId,
           warehouseName,
           status: 'posted',
@@ -576,6 +582,7 @@ export function createSalesRepository(db: Firestore) {
           customerName,
           customerPhone,
           dueDate: remainingAmount > 0 ? input.dueDate : undefined,
+          invoiceDate: input.invoiceDate,
           warehouseName,
           items: saleItems.map(({ available: _a, isService: _s, ...item }) => item),
           subtotal,
@@ -650,6 +657,7 @@ export function createSalesRepository(db: Firestore) {
           tipAmount: isNonNegativeInteger(data.tipAmount) ? data.tipAmount : 0,
           servedByName: typeof data.servedByName === 'string' ? data.servedByName : undefined,
             dueDate: typeof data.dueDateMs === 'number' ? new Date(data.dueDateMs) : undefined,
+            invoiceDate: typeof data.invoiceDateMs === 'number' ? new Date(data.invoiceDateMs) : undefined,
           }, entry.id);
           await updateDoc(pendingRef, {
             status: 'posted', invoiceNumber: posted.invoiceNumber,

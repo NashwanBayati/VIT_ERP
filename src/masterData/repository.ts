@@ -69,7 +69,7 @@ export function createMasterDataRepository(db: Firestore, writeEnabled: boolean)
       }
       return { records, nextId: records.length === pageSize ? records[records.length - 1].id : null };
     },
-    async save(companyId: string, kind: MasterKind, form: FormValues, id?: string, userId?: string): Promise<void> {
+    async save(companyId: string, kind: MasterKind, form: FormValues, id?: string, userId?: string): Promise<string> {
       if (!writeEnabled) throw new Error('Master data writes have not been enabled');
       const values: MasterValues = validateMasterForm(kind, form);
       const base = collection(db, 'companies', companyId, kind);
@@ -82,19 +82,22 @@ export function createMasterDataRepository(db: Firestore, writeEnabled: boolean)
             updatedBy: userId,
             updatedAt: serverTimestamp(),
           });
-        } else {
-          await setDoc(doc(base), {
-            ...values, createdBy: userId, updatedBy: userId,
-            createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
-          });
+          return id;
         }
-        return;
+        const customerRef = doc(base);
+        await setDoc(customerRef, {
+          ...values, createdBy: userId, updatedBy: userId,
+          createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+        });
+        return customerRef.id;
       }
       if (id) {
         await updateDoc(doc(base, id), { ...values, updatedAt: serverTimestamp() });
-      } else {
-        await setDoc(doc(base), { ...values, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+        return id;
       }
+      const recordRef = doc(base);
+      await setDoc(recordRef, { ...values, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+      return recordRef.id;
     },
   };
 }

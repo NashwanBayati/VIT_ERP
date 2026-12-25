@@ -43,11 +43,6 @@ export function ErpToolbar({ actions }: { actions: ErpAction[] }) {
             ]}
           >
             <Text style={styles.toolIcon}>{meta.icon}</Text>
-            <Text style={[
-              styles.toolText,
-              action.key === 'save' && styles.toolSaveText,
-              action.key === 'delete' && styles.toolDeleteText,
-            ]}>{action.label ?? meta.label}</Text>
           </Pressable>
         );
       })}
@@ -79,39 +74,57 @@ export function ErpTabs({ tabs }: { tabs: ErpTab[] }) {
 }
 
 export function ErpRecordNav({
-  index, total, recordId, onPrev, onNext, hasMore = false,
+  index, total, recordId, onPrev, onNext, onFirst, onLast, hasMore = false,
 }: {
   index: number;
   total: number;
   recordId?: string;
   onPrev?: () => void;
   onNext?: () => void;
+  onFirst?: () => void;
+  onLast?: () => void;
   hasMore?: boolean;
 }) {
   const canPrev = index > 0 && !!onPrev;
   const canNext = (index < total - 1 || hasMore) && !!onNext;
+  const canFirst = index > 0 && !!onFirst;
+  const canLast = index < total - 1 && !!onLast;
+  const buttons = [
+    { key: 'first', icon: '⏭️', label: 'السجل الأول', enabled: canFirst, onPress: onFirst },
+    { key: 'prev', icon: '▶️', label: 'السجل السابق', enabled: canPrev, onPress: onPrev },
+    { key: 'next', icon: '◀️', label: 'السجل التالي', enabled: canNext, onPress: onNext },
+    { key: 'last', icon: '⏮️', label: 'السجل الأخير', enabled: canLast, onPress: onLast },
+  ];
   return (
     <View style={styles.recordNav} accessibilityLabel="تنقل بين السجلات">
-      <Pressable
-        accessibilityRole="button" accessibilityLabel="السجل التالي"
-        accessibilityState={{ disabled: !canNext }} disabled={!canNext}
-        onPress={onNext} style={[styles.navButton, styles.navNext, !canNext && styles.disabled]}
-      >
-        <Text style={styles.navNextText}>التالي ›</Text>
-      </Pressable>
+      {buttons.slice(0, 2).map((button) => (
+        <Pressable
+          key={button.key}
+          accessibilityRole="button" accessibilityLabel={button.label}
+          accessibilityState={{ disabled: !button.enabled }} disabled={!button.enabled}
+          onPress={button.onPress}
+          style={[styles.navButton, !button.enabled && styles.disabled]}
+        >
+          <Text style={styles.navIcon}>{button.icon}</Text>
+        </Pressable>
+      ))}
       <View style={styles.navMiddle}>
         <Text style={styles.navCounter}>
           {total > 0 ? `${index + 1} من ${total}${hasMore ? '+' : ''}` : 'لا سجلات'}
         </Text>
         {!!recordId && <Text style={styles.navId} numberOfLines={1}>ID: {recordId}</Text>}
       </View>
-      <Pressable
-        accessibilityRole="button" accessibilityLabel="السجل السابق"
-        accessibilityState={{ disabled: !canPrev }} disabled={!canPrev}
-        onPress={onPrev} style={[styles.navButton, !canPrev && styles.disabled]}
-      >
-        <Text style={styles.navText}>‹ السابق</Text>
-      </Pressable>
+      {buttons.slice(2).map((button) => (
+        <Pressable
+          key={button.key}
+          accessibilityRole="button" accessibilityLabel={button.label}
+          accessibilityState={{ disabled: !button.enabled }} disabled={!button.enabled}
+          onPress={button.onPress}
+          style={[styles.navButton, button.key === 'next' && styles.navNext, !button.enabled && styles.disabled]}
+        >
+          <Text style={styles.navIcon}>{button.icon}</Text>
+        </Pressable>
+      ))}
     </View>
   );
 }
@@ -156,17 +169,14 @@ const styles = StyleSheet.create({
   },
   toolbar: { flexDirection: 'row-reverse', flexWrap: 'nowrap', gap: 5, width: '100%' },
   toolButton: {
-    flex: 1, flexBasis: 0, minWidth: 0, minHeight: 54,
+    flex: 1, flexBasis: 0, minWidth: 0, minHeight: 46,
     flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 3,
     backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#D8E0EB',
     borderRadius: 9, paddingHorizontal: 2, paddingVertical: 6,
   },
   toolSave: { backgroundColor: '#246BFD', borderColor: '#246BFD' },
   toolDelete: { backgroundColor: '#FDECEA', borderColor: '#F3C2BE' },
-  toolIcon: { fontSize: 16, lineHeight: 19, textAlign: 'center' },
-  toolText: { color: '#14213D', fontWeight: '800', fontSize: 11, textAlign: 'center' },
-  toolSaveText: { color: '#FFFFFF' },
-  toolDeleteText: { color: '#B3261E' },
+  toolIcon: { fontSize: 20, lineHeight: 24, textAlign: 'center' },
   disabled: { opacity: 0.45 },
   tabs: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 6, paddingVertical: 2, width: '100%' },
   tab: {
@@ -177,16 +187,15 @@ const styles = StyleSheet.create({
   tabText: { color: '#43516A', fontWeight: '800', fontSize: 11, textAlign: 'center' },
   tabTextActive: { color: '#FFFFFF' },
   recordNav: {
-    flexDirection: 'row-reverse', alignItems: 'center',
-    justifyContent: 'space-between', gap: 8, marginVertical: 8,
+    flexDirection: 'row-reverse', flexWrap: 'nowrap', alignItems: 'center',
+    justifyContent: 'space-between', gap: 6, marginVertical: 8, width: '100%',
   },
   navButton: {
     backgroundColor: '#E8F0FF', borderRadius: 10,
-    paddingHorizontal: 10, paddingVertical: 8, flexShrink: 1,
+    paddingHorizontal: 8, paddingVertical: 7, flexShrink: 0, minWidth: 42, alignItems: 'center',
   },
   navNext: { backgroundColor: '#246BFD' },
-  navText: { color: '#246BFD', fontWeight: '800', fontSize: 12 },
-  navNextText: { color: '#FFFFFF', fontWeight: '900', fontSize: 12 },
+  navIcon: { fontSize: 16, lineHeight: 20, textAlign: 'center' },
   navMiddle: { alignItems: 'center', flex: 1, flexShrink: 1, minWidth: 0 },
   navCounter: { color: '#43516A', fontWeight: '800', fontSize: 12 },
   navId: { color: '#718096', fontWeight: '700', fontSize: 10 },

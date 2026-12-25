@@ -325,7 +325,9 @@ export function ProductScreen() {
               total={visibleRecords.length}
               recordId={`${item.id} · SKU ${item.sku}`}
               hasMore={!!nextId}
+              onFirst={() => setIndex(0)}
               onPrev={() => setIndex(Math.max(0, safeIndex - 1))}
+              onLast={() => setIndex(Math.max(0, visibleRecords.length - 1))}
               onNext={() => {
                 if (safeIndex < visibleRecords.length - 1) setIndex(safeIndex + 1);
                 else void loadMore().then(() => setIndex(safeIndex + 1));

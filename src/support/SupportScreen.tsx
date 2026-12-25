@@ -1,14 +1,19 @@
 import { useEffect, useState } from 'react';
 import {
-  ActivityIndicator, Platform, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View,
+  ActivityIndicator, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View,
 } from 'react-native';
-import { router } from 'expo-router';
 import { ErpMaskHeader } from '../components/ErpMask';
+import { confirmRecordAction } from '../components/confirmRecordAction';
 import { useCompanySession } from '../session/CompanySession';
 import { companyRepository } from '../company/repository';
 import { supportRepository, type SupportMessage } from './repository';
 
 export function SupportScreen() {
+  const session = useCompanySession();
+  return <ScopedSupport key={JSON.stringify([session.companyId, session.user.uid])} />;
+}
+
+function ScopedSupport() {
   const session = useCompanySession();
   const [messages, setMessages] = useState<SupportMessage[]>([]);
   const [companyName, setCompanyName] = useState('');
@@ -51,15 +56,18 @@ export function SupportScreen() {
 
   return (
     <SafeAreaView style={styles.safe}>
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <View style={styles.fixedCommands}>
         <ErpMaskHeader
           title="🛟 تواصل مع الدعم"
           actions={[
-            { key: 'new', label: 'جديد (رسالة)', onPress: () => setDraft('') },
-            { key: 'save', label: 'حفظ (إرسال)', disabled: busy || !draft.trim(), onPress: () => void send() },
-            { key: 'search', label: 'بحث (تحديث)', onPress: () => setAttempt((v) => v + 1) },
+            { key: 'new', label: 'رسالة جديدة', disabled: busy, onPress: () => { if (draft.trim()) confirmRecordAction('رسالة جديدة', 'سيُمسح نص المسودة الحالية.', () => setDraft('')); else setDraft(''); } },
+            { key: 'save', label: 'إرسال', disabled: busy || !draft.trim(), onPress: () => void send() },
+            { key: 'search', label: 'تحديث', onPress: () => setAttempt((v) => v + 1) },
           ]}
         />
+      </View>
+      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+
         <Text style={styles.intro}>
           اكتب رسالتك لفريق VIT هنا داخل البرنامج، وسيصلك الرد بنفس المكان.
         </Text>
@@ -121,9 +129,10 @@ export function SupportScreen() {
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: '#F6F8FC' },
+  fixedCommands: { width: '100%', maxWidth: 960, alignSelf: 'center', paddingHorizontal: 14, paddingBottom: 4, backgroundColor: '#EEF2F8' },
   content: {
-    width: '100%', maxWidth: 720, alignSelf: 'center',
-    paddingHorizontal: 20, paddingTop: 24, paddingBottom: 40,
+    width: '100%', maxWidth: 960, alignSelf: 'center',
+    paddingHorizontal: 20, paddingTop: 8, paddingBottom: 40,
   },
   top: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   back: { paddingVertical: 8, paddingRight: 8 },

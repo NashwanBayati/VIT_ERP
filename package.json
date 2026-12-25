@@ -38,7 +38,8 @@
     "web": "expo start --web",
     "lint": "expo lint",
     "typecheck": "tsc --noEmit",
-    "test:finance": "node --experimental-strip-types --test tests/finance-reporting.test.mjs"
+    "test:finance": "node --experimental-strip-types --test tests/finance-reporting.test.mjs",
+    "test:workspace": "node --experimental-strip-types --test tests/record-workspace.test.mjs"
   },
   "private": true
 }

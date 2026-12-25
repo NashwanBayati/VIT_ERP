@@ -5,6 +5,7 @@ import { Image } from 'react-native';
 const icons = {
   plus: require('../../assets/erp-icons/plus.png'),
   save: require('../../assets/erp-icons/save.png'),
+  eye: require('../../assets/erp-icons/eye.png'),
   edit: require('../../assets/erp-icons/edit.png'),
   delete: require('../../assets/erp-icons/delete.png'),
   search: require('../../assets/erp-icons/search.png'),

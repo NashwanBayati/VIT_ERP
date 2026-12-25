@@ -1,8 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  ActivityIndicator, Platform, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View,
+  ActivityIndicator, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import { ErpMaskHeader } from '../components/ErpMask';
+import { DetailFields, RecordTabs, RecordTable, SelectedRecord, useRecordWorkspace } from '../components/RecordWorkspace';
+import { expenseCommands } from '../components/recordWorkspaceModel';
+import { printRecord } from '../components/recordPrint';
+import { matchesSearch } from '../searchText';
 import { useCompanySession } from '../session/CompanySession';
 import {
   expensePeriodShare, nextExpenseDue, salesRepository, SalesValidationError,
@@ -37,13 +41,13 @@ function parseAmount(text: string): number {
 }
 
 export function ExpensesScreen() {
-  const { companyId, user } = useCompanySession();
+  const { companyId, user, permissions } = useCompanySession();
   // Do not carry pending expense rows or edited values into another tenant.
   return <CompanyExpensesForm key={JSON.stringify([companyId, user.uid])}
-    companyId={companyId} userId={user.uid} />;
+    companyId={companyId} userId={user.uid} canWrite={permissions.expenses} />;
 }
 
-function CompanyExpensesForm({ companyId, userId }: { companyId: string; userId: string }) {
+function CompanyExpensesForm({ companyId, userId, canWrite }: { companyId: string; userId: string; canWrite: boolean }) {
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [loadResult, setLoadResult] = useState<{ attempt: number; state: 'ready' | 'error' } | null>(null);
   const [title, setTitle] = useState('');
@@ -52,6 +56,8 @@ function CompanyExpensesForm({ companyId, userId }: { companyId: string; userId:
   const [note, setNote] = useState('');
   const [recurrence, setRecurrence] = useState<ExpenseRecurrence>('once');
   const [editing, setEditing] = useState<Expense | null>(null);
+  const [formOpen, setFormOpen] = useState(false);
+  const [search, setSearch] = useState('');
   const [intervalDays, setIntervalDays] = useState('30');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -95,8 +101,29 @@ function CompanyExpensesForm({ companyId, userId }: { companyId: string; userId:
     total: expenses.reduce((sum, expense) => sum + expense.amount, 0),
   }), [expenses]);
 
+  const scopedExpenses = state === 'ready'
+    ? expenses.filter(item => matchesSearch(`${item.title} ${item.category} ${item.note}`, search)) : [];
+  const workspace = useRecordWorkspace(scopedExpenses, `${companyId}:${userId}:expenses`);
+  const selectedExpense = workspace.selected;
+  const tab = formOpen ? 'details' : selectedExpense ? workspace.tab : 'list';
+  const commands = expenseCommands(!!selectedExpense, !!selectedExpense?.recurringFrom,
+    canWrite && state === 'ready', busy || formOpen);
+  const fieldsFor = (expense: Expense) => [
+    { label: 'عنوان المصروف', value: expense.title },
+    { label: 'المبلغ', value: nf.format(expense.amount) + ' د.ع' },
+    { label: 'التصنيف', value: expense.category },
+    { label: 'الفترة', value: recurrenceLabel(expense) || 'مرة واحدة' },
+    { label: 'التاريخ', value: expense.createdAt?.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad' }) ?? '—' },
+    { label: 'حصة هذا الشهر', value: nf.format(expensePeriodShare(expense, 'month')) + ' د.ع' },
+    { label: 'ملاحظة', value: expense.note || '—' },
+    ...(expense.recurringFrom ? [{ label: 'المصدر', value: 'تكرار تلقائي — يعدّل المصروف الأصلي فقط' }] : []),
+  ];
+  const startNew = () => {
+    workspace.clear(); setFormOpen(true); setEditing(null); setTitle(''); setAmount('');
+    setCategory('عام'); setRecurrence('once'); setIntervalDays('30'); setNote(''); setMessage(null); setSuccess(null);
+  };
   const save = async () => {
-    if (busy) return;
+    if (busy || !canWrite || !formOpen || state !== 'ready') return;
     setBusy(true);
     setMessage(null);
     setSuccess(null);
@@ -116,6 +143,7 @@ function CompanyExpensesForm({ companyId, userId }: { companyId: string; userId:
       setAmount('');
       setNote('');
       setEditing(null);
+      setFormOpen(false); setSearch(''); workspace.open(saved.id);
       setSuccess(editing
         ? 'تم تعديل المصروف، والصافي الآن يحسب حصة فترته.'
         : recurrence === 'once'
@@ -131,7 +159,8 @@ function CompanyExpensesForm({ companyId, userId }: { companyId: string; userId:
   };
 
   const startEdit = (expense: Expense) => {
-    if (expense.recurringFrom) return;
+    if (!canWrite || expense.recurringFrom || busy) return;
+    workspace.open(expense.id); setFormOpen(true);
     setEditing(expense);
     setTitle(expense.title);
     setAmount(String(expense.amount));
@@ -145,17 +174,24 @@ function CompanyExpensesForm({ companyId, userId }: { companyId: string; userId:
 
   return (
     <SafeAreaView style={styles.safe}>
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <ErpMaskHeader
+      <View style={styles.fixedCommands}>
+        <ErpMaskHeader selectedLabel={selectedExpense?.title}
           title="💸 المصروفات"
           actions={[
-            { key: 'new', onPress: () => { setTitle(''); setAmount(''); setNote(''); setRecurrence('once'); setEditing(null); } },
-            { key: 'save', disabled: busy, onPress: () => void save() },
-            { key: 'search', label: 'بحث (تحديث)', onPress: () => setAttempt((v) => v + 1) },
-            { key: 'print', onPress: () => { if (Platform.OS === 'web') globalThis.print?.(); } },
+            { key: 'new', label: 'مصروف جديد', disabled: !commands.create, onPress: startNew },
+            { key: 'view', disabled: !commands.view || formOpen, onPress: () => workspace.open() },
+            ...(formOpen ? [{ key: 'save' as const, disabled: busy || !canWrite, onPress: () => void save() }]
+              : [{ key: 'edit' as const, disabled: !commands.edit, onPress: () => { if (selectedExpense) startEdit(selectedExpense); } },
+                { key: 'delete' as const, disabled: !commands.remove }]),
+            { key: 'print', disabled: !commands.print || formOpen, onPress: () => {
+              if (selectedExpense) void printRecord('بيانات المصروف', fieldsFor(selectedExpense));
+            } },
           ]}
         />
-        <Text style={styles.intro}>سجّل المصروفات وحدّد فترتها (يومية/أسبوعية/شهرية/سنوية) حتى يطلع صافي الربح صح. اضغط أي مصروف لتعديل فترته.</Text>
+      </View>
+      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+
+        <Text style={styles.intro}>اختر مصروفاً ثم اعرضه أو عدّله. لا يسمح بحذف المصروفات المسجلة لحماية حسابات الربح.</Text>
 
         <View style={styles.summary}>
           <View style={styles.summaryBox}>
@@ -171,7 +207,9 @@ function CompanyExpensesForm({ companyId, userId }: { companyId: string; userId:
         {success && <Text style={styles.success}>{success}</Text>}
         {message && <Text style={styles.error}>{message}</Text>}
 
-        <View style={styles.card}>
+        <RecordTabs tab={tab} count={scopedExpenses.length} detailsEnabled={!!selectedExpense || formOpen}
+          listEnabled={!formOpen} onList={workspace.list} onDetails={() => workspace.open()} />
+        {formOpen && <View style={styles.card}>
           <Text style={styles.cardTitle}>{editing ? 'تعديل مصروف' : 'إضافة مصروف'}</Text>
           <Text style={styles.label}>عنوان المصروف *</Text>
           <TextInput value={title} onChangeText={setTitle}
@@ -226,10 +264,14 @@ function CompanyExpensesForm({ companyId, userId }: { companyId: string; userId:
             onPress={() => void save()} style={[styles.save, busy && styles.disabled]}>
             <Text style={styles.saveText}>{busy ? 'جارٍ الحفظ...' : editing ? 'حفظ التعديل' : 'حفظ المصروف'}</Text>
           </Pressable>
-        </View>
+          <Pressable accessibilityRole="button" disabled={busy} style={styles.retry}
+            onPress={() => { setEditing(null); setFormOpen(false); if (!selectedExpense) workspace.list(); }}>
+            <Text style={styles.retryText}>إلغاء</Text>
+          </Pressable>
+        </View>}
 
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>آخر المصروفات</Text>
+          <Text style={styles.cardTitle}>{tab === 'list' ? 'قائمة المصروفات' : 'المصروف المحدد'}</Text>
           {state === 'loading' && <ActivityIndicator color="#246BFD" style={styles.loading} />}
           {state === 'error' && (
             <>
@@ -240,31 +282,20 @@ function CompanyExpensesForm({ companyId, userId }: { companyId: string; userId:
               </Pressable>
             </>
           )}
-          {state === 'ready' && expenses.length === 0 && (
-            <Text style={styles.empty}>لا توجد مصروفات مسجلة بعد.</Text>
-          )}
-          {expenses.map((expense, index) => (
-            <Pressable key={expense.id} accessibilityRole="button"
-              accessibilityLabel={`تعديل مصروف ${expense.title}`}
-              onPress={() => startEdit(expense)}
-              style={[styles.row, index % 2 === 1 && styles.rowAlt]}>
-              <View style={styles.rowInfo}>
-                <Text style={styles.rowTitle}>{expense.title}</Text>
-                <Text style={styles.rowMeta}>
-                  {expense.category}
-                  {recurrenceLabel(expense) ? ` · ${recurrenceLabel(expense)}` : ''}
-                  {expense.createdAt
-                    ? ` · ${expense.createdAt.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium' })}`
-                    : ''}
-                  {expense.note ? ` · ${expense.note}` : ''}
-                  {expense.recurrence !== 'once' && !expense.recurringFrom
-                    ? ` · حصة هذا الشهر: ${nf.format(expensePeriodShare(expense, 'month'))} د.ع`
-                    : ''}
-                </Text>
-              </View>
-              <Text style={styles.rowAmount}>{nf.format(expense.amount)} د.ع</Text>
-            </Pressable>
-          ))}
+          {state === 'ready' && tab === 'list' && <>
+            <TextInput value={search} onChangeText={value => { setSearch(value); workspace.clear(); }}
+              accessibilityLabel="بحث في المصروفات" placeholder="ابحث عن مصروف أو تصنيف" style={styles.input} />
+            <RecordTable selectedId={selectedExpense?.id} onSelect={workspace.select}
+              columns={[{ label: 'المصروف', flex: 1.5 }, { label: 'المبلغ' }, { label: 'الفترة' }]}
+              rows={scopedExpenses.map(item => ({ id: item.id, label: item.title,
+                cells: [{ value: item.title, secondary: item.category }, { value: nf.format(item.amount) + ' د.ع' },
+                  { value: recurrenceLabel(item) || 'مرة واحدة', tone: item.recurringFrom ? 'neutral' : 'good' }] }))} />
+          </>}
+          {state === 'ready' && tab === 'details' && !formOpen && selectedExpense && <>
+            <SelectedRecord title={selectedExpense.title} subtitle={selectedExpense.category} index={workspace.index}
+              total={scopedExpenses.length} onMove={workspace.move} busy={busy} />
+            <DetailFields fields={fieldsFor(selectedExpense)} />
+          </>}
         </View>
       </ScrollView>
     </SafeAreaView>
@@ -273,7 +304,8 @@ function CompanyExpensesForm({ companyId, userId }: { companyId: string; userId:
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: '#EEF2F8' },
-  content: { width: '100%', maxWidth: 820, alignSelf: 'center', paddingHorizontal: 18, paddingTop: 22, paddingBottom: 32 },
+  fixedCommands: { width: '100%', maxWidth: 960, alignSelf: 'center', paddingHorizontal: 14, paddingBottom: 4, backgroundColor: '#EEF2F8' },
+  content: { width: '100%', maxWidth: 960, alignSelf: 'center', paddingHorizontal: 18, paddingTop: 8, paddingBottom: 32 },
   top: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   back: { backgroundColor: '#EEF4FF', borderRadius: 10, paddingHorizontal: 14, paddingVertical: 10 },
   backText: { color: '#246BFD', fontWeight: '800' },

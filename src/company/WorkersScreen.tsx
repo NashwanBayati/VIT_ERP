@@ -24,6 +24,7 @@ function PermissionChecks({
 }: {
   value: Permissions;
   onChange: (next: Permissions) => void;
+  disabled?: boolean;
 }) {
   return (
     <View>

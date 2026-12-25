@@ -5,7 +5,7 @@ import { definitions, validateMasterForm } from './definitions';
 import { normalizePermissions, type PermissionKey } from '../company/permissions';
 import {
   collection, deleteField, doc, documentId, getDocFromServer, getDocsFromServer, limit,
-  orderBy, query, serverTimestamp, setDoc, startAfter, updateDoc,
+  orderBy, query, runTransaction, serverTimestamp, setDoc, startAfter, updateDoc, where,
 } from './firestoreApi';
 
 export type MasterRecord = { id: string; values: FormValues; incomplete: boolean; updatedBy?: string; editorName?: string };
@@ -13,6 +13,7 @@ export type MasterPage = { records: MasterRecord[]; nextId: string | null };
 
 export const MASTER_DATA_WRITES_ENABLED = true;
 const pageSize = 50;
+export const DEFAULT_WAREHOUSE_ID = 'vit-default-warehouse';
 
 function decode(kind: MasterKind, id: string, data: Record<string, unknown>): MasterRecord {
   let incomplete = data.status !== 'active' && data.status !== 'inactive';
@@ -68,6 +69,30 @@ export function createMasterDataRepository(db: Firestore, writeEnabled: boolean)
         }
       }
       return { records, nextId: records.length === pageSize ? records[records.length - 1].id : null };
+    },
+    // During first-run setup, an empty company needs a usable warehouse
+    // before stock can be received. Never overwrite or re-enable an existing
+    // warehouse; a deterministic ID and transaction make retries idempotent.
+    async ensureDefaultWarehouse(companyId: string): Promise<string | null> {
+      const base = collection(db, 'companies', companyId, 'warehouses');
+      const existing = await getDocsFromServer(query(base, limit(1)));
+      if (!existing.empty) {
+        const active = await getDocsFromServer(query(base, where('status', '==', 'active'), limit(1)));
+        return active.docs[0]?.id ?? null;
+      }
+      if (!writeEnabled) throw new Error('Master data writes have not been enabled');
+      const ref = doc(base, DEFAULT_WAREHOUSE_ID);
+      return runTransaction(db, async (transaction) => {
+        const snapshot = await transaction.get(ref);
+        if (snapshot.exists()) {
+          return snapshot.data().status === 'active' ? snapshot.id : null;
+        }
+        const values = validateMasterForm('warehouses', {
+          name: 'المخزن الرئيسي', code: 'MAIN', status: 'active',
+        });
+        transaction.set(ref, { ...values, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+        return ref.id;
+      });
     },
     async save(companyId: string, kind: MasterKind, form: FormValues, id?: string, userId?: string): Promise<string> {
       if (!writeEnabled) throw new Error('Master data writes have not been enabled');

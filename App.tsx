@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
+import { router, useRootNavigationState } from 'expo-router';
 import {
   ActivityIndicator,
   Linking,
@@ -63,9 +64,23 @@ export default function App({ children }: { children: ReactNode }) {
   const pendingInvite = useRef<InviteRef | null>(null);
   const pendingOwnerSetup = useRef<OwnerSetup | null>(null);
   const [inviteFromLink, setInviteFromLink] = useState<InviteRef | null>(null);
+  const postOnboardingRoute = useRef<{ uid: string; href: string } | null>(null);
+  const rootNavigation = useRootNavigationState();
+  useEffect(() => {
+    const pending = postOnboardingRoute.current;
+    if (!pending || !rootNavigation?.key || companyState?.status !== 'ready'
+      || companyState.onboardingStatus === 'pending') return;
+    postOnboardingRoute.current = null;
+    if (companyState.uid === pending.uid) {
+      // The setup screen is outside the authenticated Stack. Wait for the
+      // Stack to mount before opening a form selected in first-run setup.
+      router.navigate(pending.href as never);
+    }
+  }, [rootNavigation?.key, companyState?.status, companyState?.uid, companyState?.onboardingStatus]);
+
 
   useEffect(() => {
-    const capture = (url: string | null) => {
+    const capture = (url: string | null | undefined) => {
       if (!url) return;
       const invite = parseInvite(url);
       if (invite) {
@@ -221,9 +236,12 @@ export default function App({ children }: { children: ReactNode }) {
         companyName={companyState.companyName ?? 'شركتي'}
         username={companyState.ownerUsername}
         initialStep={companyState.onboardingStep ?? 0}
-        onDone={(status) => setCompanyState((current) => current && ({
-          ...current, onboardingStatus: status, onboardingStep: 3,
-        }))}
+        onDone={(status, href) => {
+          if (href) postOnboardingRoute.current = { uid: authUser.uid, href };
+          setCompanyState((current) => current && ({
+            ...current, onboardingStatus: status, onboardingStep: 3,
+          }));
+        }}
       />
     );
   }

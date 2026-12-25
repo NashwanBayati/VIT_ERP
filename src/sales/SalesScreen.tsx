@@ -119,7 +119,6 @@ function invoiceText(invoice: SavedInvoice, branding?: Branding): string {
     `إجمالي الفاتورة: ${numberFormat.format(invoice.total)} د.ع`,
     `المدفوع: ${numberFormat.format(invoice.paidAmount)} د.ع`,
     `المتبقي: ${numberFormat.format(invoice.remainingAmount)} د.ع`,
-    ...(invoice.tipAmount ? [`بخشيش: ${numberFormat.format(invoice.tipAmount)} د.ع`] : []),
     `طريقة الدفع: ${paymentMethodLabel(invoice.paymentMethod)}`,
     ...(invoice.remainingAmount > 0 && invoice.dueDate
       ? [`تاريخ استحقاق المتبقي: ${invoice.dueDate.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad' })}`] : []),
@@ -187,7 +186,7 @@ ${branding?.logoUrl?.startsWith('https://') ? `<div style="text-align:center"><i
   ${invoice.discount > 0 ? `الخصم: ${numberFormat.format(invoice.discount)} د.ع<br>` : ''}
   إجمالي الفاتورة: ${numberFormat.format(invoice.total)} د.ع<br>
   المدفوع: ${numberFormat.format(invoice.paidAmount)} د.ع<br>
-  المتبقي: ${numberFormat.format(invoice.remainingAmount)} د.ع${invoice.tipAmount ? `<br>بخشيش: ${numberFormat.format(invoice.tipAmount)} د.ع` : ''}<br>
+  المتبقي: ${numberFormat.format(invoice.remainingAmount)} د.ع<br>
   طريقة الدفع: ${paymentMethodLabel(invoice.paymentMethod)}
   ${invoice.remainingAmount > 0 && invoice.dueDate ? `<br>تاريخ استحقاق المتبقي: ${escapeHtml(invoice.dueDate.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad' }))}` : ''}
   ${invoice.note ? `<br>ملاحظة: ${escapeHtml(invoice.note)}` : ''}
@@ -432,8 +431,7 @@ export function SalesScreen() {
     const total = Math.max(0, subtotal - allDiscounts);
     const paidValue = quickCash ? total : parseAmount(paid);
     const remaining = Number.isSafeInteger(paidValue) ? Math.max(0, total - paidValue) : total;
-    const tip = Number.isSafeInteger(paidValue) ? Math.max(0, paidValue - total) : 0;
-    return { subtotal, total, remaining, itemCount, tip, lineDiscountTotal, allDiscounts };
+    return { subtotal, total, remaining, itemCount, lineDiscountTotal, allDiscounts };
   }, [products, quantities, discount, paid, linePrices, lineDiscounts, quickCash]);
 
 
@@ -1347,9 +1345,6 @@ export function SalesScreen() {
                   الباقي: {numberFormat.format(totals.remaining)} د.ع
                   {totals.remaining > 0 ? ' — ينضاف ديناً على العميل تلقائياً' : ''}
                 </Text>
-                {totals.tip > 0 && (
-                  <Text style={styles.totalStrong}>بخشيش: {numberFormat.format(totals.tip)} د.ع</Text>
-                )}
               </View>
 
               <ActionButton
@@ -1556,7 +1551,6 @@ export function SalesScreen() {
                             <Text style={styles.salePaidLine}>
                               المدفوع {numberFormat.format(sale.paidAmount)} د.ع
                               {' · '}الباقي {numberFormat.format(sale.remainingAmount)} د.ع
-                              {sale.tipAmount ? ` · بخشيش ${numberFormat.format(sale.tipAmount)} د.ع` : ''}
                               {'  '}{expanded ? '▲ إخفاء التفاصيل' : '▼ التفاصيل والطباعة والدفع'}
                             </Text>
 
@@ -1564,7 +1558,6 @@ export function SalesScreen() {
                               <>
                                 <Text style={styles.detail}>
                                   {sale.warehouseName} · {numberFormat.format(sale.itemCount)} صنف
-                                  {sale.servedByName ? ` · العامل: ${sale.servedByName}` : ''}
                                   {(sale.invoiceDate ?? sale.createdAt)
                                     ? ` · ${(sale.invoiceDate ?? sale.createdAt)!.toLocaleString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium', timeStyle: 'short' })}`
                                     : ''}

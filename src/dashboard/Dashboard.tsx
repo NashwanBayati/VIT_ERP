@@ -180,14 +180,13 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
     };
     const periodSummary = (period: 'month' | 'year') => {
       const periodSales = sales.filter((sale) => inPeriod(sale.createdAt, period));
-      const tips = periodSales.reduce((sum, sale) => sum + (sale.tipAmount ?? 0), 0);
-      const income = periodSales.reduce((sum, sale) => sum + sale.total, 0) + tips;
+      const income = periodSales.reduce((sum, sale) => sum + sale.total, 0);
       // Net profit counts each expense's share of the period: a yearly
       // expense counts amount/12 in a month, a monthly one in full, and
       // daily/weekly/custom ones the share of elapsed days.
       const expenses = (data?.expenses ?? [])
         .reduce((sum, expense) => sum + expensePeriodShare(expense, period, now), 0);
-      return { income, tips, expenses, net: income - expenses };
+      return { income, expenses, net: income - expenses };
     };
     const debtNow = Date.now();
     const openDebts = sales.filter((sale) => sale.remainingAmount > 0);
@@ -195,17 +194,7 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
     const dueSoon = openDebts.filter((sale) => sale.dueDate
       && sale.dueDate.getTime() >= debtNow
       && sale.dueDate.getTime() <= debtNow + 3 * 24 * 60 * 60 * 1000);
-    const tipMap = new Map<string, number>();
-    for (const sale of sales) {
-      if (sale.tipAmount) {
-        const name = sale.servedByName || 'غير معروف';
-        tipMap.set(name, (tipMap.get(name) ?? 0) + sale.tipAmount);
-      }
-    }
     return {
-      tipsByWorker: [...tipMap.entries()]
-        .map(([name, tips]) => ({ name, tips }))
-        .sort((a, b) => b.tips - a.tips),
       debtAlert: {
         overdueTotal: overdue.reduce((sum, sale) => sum + sale.remainingAmount, 0),
         overdueCount: overdue.length,
@@ -215,8 +204,7 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
       month: periodSummary('month'),
       year: periodSummary('year'),
       todayTotal: today.reduce((sum, s) => sum + s.total, 0),
-      todayCash: today.reduce((sum, s) => sum + s.paidAmount + (s.tipAmount ?? 0), 0),
-      todayTips: today.reduce((sum, s) => sum + (s.tipAmount ?? 0), 0),
+      todayCash: today.reduce((sum, s) => sum + s.paidAmount, 0),
       todayCredit: today.reduce((sum, s) => sum + s.remainingAmount, 0),
       todayCount: today.length,
       receivables: sales.reduce((sum, s) => sum + s.remainingAmount, 0),
@@ -337,10 +325,6 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
               <Text style={styles.heroStatValue}>{data ? `${nf.format(stats.todayCredit)} د.ع` : '—'}</Text>
               <Text style={styles.heroStatLabel}>آجل</Text>
             </View>
-            <View style={styles.heroStat}>
-              <Text style={styles.heroStatValue}>{data ? `${nf.format(stats.todayTips)} د.ع` : '—'}</Text>
-              <Text style={styles.heroStatLabel}>بخشيش</Text>
-            </View>
           </View>
         </View>
 
@@ -375,10 +359,6 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
               <View style={styles.periodRow}>
                 <Text style={styles.periodLabel}>الواردات (المبيعات)</Text>
                 <Text style={styles.periodIncome}>{data ? `${nf.format(summary.income)} د.ع` : '—'}</Text>
-              </View>
-              <View style={styles.periodRow}>
-                <Text style={styles.periodLabel}>منها بخشيش</Text>
-                <Text style={styles.periodIncome}>{data ? `${nf.format(summary.tips)} د.ع` : '—'}</Text>
               </View>
               <View style={styles.periodRow}>
                 <Text style={styles.periodLabel}>المصروفات</Text>
@@ -484,18 +464,6 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
               </>
             )}
         </View>
-
-        {data && stats.tipsByWorker.length > 0 && (
-          <View style={styles.card}>
-            <Text style={styles.cardTitle}>بخشيش كل عامل</Text>
-            {stats.tipsByWorker.map((entry) => (
-              <View key={entry.name} style={styles.invoiceRow}>
-                <Text style={styles.invoiceTitle}>🛎️ {entry.name}</Text>
-                <Text style={styles.invoiceTotal}>{nf.format(entry.tips)} د.ع</Text>
-              </View>
-            ))}
-          </View>
-        )}
 
         <View style={styles.card}>
           <Text style={styles.cardTitle}>آخر الفواتير</Text>

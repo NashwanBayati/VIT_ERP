@@ -56,10 +56,8 @@ export type RecentSale = {
   total: number;
   paidAmount: number;
   remainingAmount: number;
-  tipAmount?: number;
   paymentMethod?: PaymentMethod;
   note?: string;
-  servedByName?: string;
   itemCount: number;
   status: 'posted' | 'returned' | 'cancelled' | 'draft';
   createdAt?: Date;
@@ -266,11 +264,9 @@ export function createSalesRepository(db: Firestore) {
           total: data.total,
           paidAmount: data.paidAmount,
           remainingAmount: data.remainingAmount,
-          tipAmount: isNonNegativeInteger(data.tipAmount) ? data.tipAmount : 0,
           paymentMethod: data.paymentMethod === 'transfer' || data.paymentMethod === 'debt'
             ? data.paymentMethod : 'cash',
           note: typeof data.note === 'string' ? data.note : undefined,
-          servedByName: typeof data.servedByName === 'string' ? data.servedByName : undefined,
           itemCount: items.length,
           status: data.status === 'returned' || data.status === 'cancelled' || data.status === 'draft' ? data.status : 'posted',
           createdAt: typeof createdAt?.toDate === 'function' ? createdAt.toDate() : undefined,
@@ -545,8 +541,7 @@ export function createSalesRepository(db: Firestore) {
         }
         if (discount > subtotal) throw new SalesValidationError('الخصم أكبر من إجمالي الفاتورة.');
         const total = subtotal - discount;
-        // Overpayment is a tip (بخشيش), recorded separately, never lost.
-        const tipAmount = Math.max(0, paidAmount - total);
+        // Any amount above the total is not recorded; paid is capped.
         const paidPortion = Math.min(paidAmount, total);
         const remainingAmount = total - paidPortion;
         if (remainingAmount > 0 && !input.customerId) {
@@ -589,7 +584,6 @@ export function createSalesRepository(db: Firestore) {
           total,
           paidAmount: paidPortion,
           remainingAmount,
-          tipAmount,
           paymentMethod,
           ...(note ? { note } : {}),
           ...(saleItems.some((item) => item.stockOverride)
@@ -598,7 +592,6 @@ export function createSalesRepository(db: Firestore) {
               stockOverrideBy: String(member.data()?.displayName ?? userId),
             }
             : {}),
-          ...(member.data()?.displayName ? { servedByName: String(member.data().displayName) } : {}),
           cashAmount: paidPortion,
           creditAmount: remainingAmount,
           createdBy: userId,
@@ -644,10 +637,8 @@ export function createSalesRepository(db: Firestore) {
           total,
           paidAmount: paidPortion,
           remainingAmount,
-          tipAmount,
           paymentMethod,
           note: note || undefined,
-          servedByName: member.data()?.displayName ? String(member.data().displayName) : undefined,
           itemCount: saleItems.length,
           status: 'posted',
           createdAt: new Date(),

@@ -1,6 +1,6 @@
 import { getDownloadURL, getStorage, ref, putFile } from '@react-native-firebase/storage';
 import type { ImagePickerAsset } from 'expo-image-picker';
-import { getFirebaseApp } from '../firebase';
+import { getApp } from '@react-native-firebase/app';
 
 const maxBytes = 5 * 1024 * 1024;
 
@@ -20,7 +20,7 @@ export async function uploadCompanyLogo(
       Math.floor(Math.random() * 62)
     ]).join('');
   const logoRef = ref(
-    getStorage(getFirebaseApp()),
+    getStorage(getApp()),
     `companies/${companyId}/logo/${imageId}`,
   );
   await putFile(logoRef, asset.uri, { contentType: asset.mimeType });

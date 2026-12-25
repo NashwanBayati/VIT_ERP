@@ -3,9 +3,8 @@ import {
   ActivityIndicator, Platform, Pressable, SafeAreaView, ScrollView, Share,
   StyleSheet, Text, TextInput, View,
 } from 'react-native';
-import { router } from 'expo-router';
 import { ErpMaskHeader } from '../components/ErpMask';
-import { isCompanyAdmin, useCompanySession } from '../session/CompanySession';
+import { isCompanyAdmin, useCompanySession, type CompanySession } from '../session/CompanySession';
 import {
   NO_PERMISSIONS, PERMISSION_LABELS, ROLE_LABELS,
   type Permissions,
@@ -56,10 +55,17 @@ function permissionSummary(permissions: Permissions): string {
 export function WorkersScreen() {
   const session = useCompanySession();
   const admin = isCompanyAdmin(session);
+  // Clear sensitive worker and invitation data when the session scope changes.
+  return <CompanyWorkersForm key={JSON.stringify([session.companyId, session.user.uid, admin])}
+    session={session} admin={admin} />;
+}
+
+function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin: boolean }) {
   const [members, setMembers] = useState<Member[]>([]);
   const [invitations, setInvitations] = useState<Invitation[]>([]);
-  const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [loadResult, setLoadResult] = useState<{ attempt: number; state: 'ready' | 'error' } | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const state = loadResult?.attempt === attempt ? loadResult.state : 'loading';
   const [name, setName] = useState('');
   const [workerWhatsApp, setWorkerWhatsApp] = useState('');
   const [permissions, setPermissions] = useState<Permissions>({
@@ -75,9 +81,8 @@ export function WorkersScreen() {
   const [editingPermissions, setEditingPermissions] = useState<Permissions>(NO_PERMISSIONS);
 
   useEffect(() => {
-    if (!admin) { setState('ready'); return; }
+    if (!admin) return;
     let active = true;
-    setState('loading');
     Promise.all([
       companyRepository().listMembers(session.companyId),
       companyRepository().listInvitations(session.companyId),
@@ -85,8 +90,8 @@ export function WorkersScreen() {
       if (!active) return;
       setMembers(memberRows);
       setInvitations(invitationRows);
-      setState('ready');
-    }).catch(() => { if (active) setState('error'); });
+      setLoadResult({ attempt, state: 'ready' });
+    }).catch(() => { if (active) setLoadResult({ attempt, state: 'error' }); });
     return () => { active = false; };
   }, [admin, session.companyId, attempt]);
 

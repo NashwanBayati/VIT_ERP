@@ -176,26 +176,6 @@ export function MasterDataScreen({ kind }: { kind: MasterKind }) {
               else Alert.alert('طباعة', 'الطباعة من نسخة الويب، أو شارك الفاتورة PDF من خانة المبيعات.');
             } },
         ]}
-        tabs={kind === 'customers'
-          ? [
-            { label: 'البيانات الأساسية', active: true },
-            { label: 'الديون', href: '/debts' },
-            { label: 'المبيعات', href: '/sales?view=invoices' },
-            { label: 'فاتورة جديدة', href: '/sales?view=new' },
-          ]
-          : kind === 'warehouses'
-            ? [
-              { label: 'البيانات الأساسية', active: true },
-              { label: 'المخزون', href: '/sales?view=stock' },
-              { label: 'المنتجات', href: '/master-data/products' },
-              { label: 'المبيعات', href: '/sales?view=invoices' },
-            ]
-            : [
-              { label: 'البيانات الأساسية', active: true },
-              { label: 'المنتجات', href: '/master-data/products' },
-              { label: 'المصروفات', href: '/expenses' },
-              { label: 'المخزون', href: '/sales?view=stock' },
-            ]}
       />
       <Text style={styles.intro}>بيانات الشركة الحالية فقط</Text>
       {kind === 'warehouses' && (

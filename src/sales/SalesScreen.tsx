@@ -878,14 +878,6 @@ export function SalesScreen() {
             { key: 'print', disabled: !lastInvoice,
               onPress: () => { if (lastInvoice) void printInvoice(lastInvoice, 'a4', branding); } },
           ]}
-          tabs={[
-            { label: 'فاتورة جديدة', href: '/sales?view=new', active: view === 'new' },
-            { label: 'الفواتير والدفعات', href: '/sales?view=invoices', active: view === 'invoices' },
-            { label: 'المخزون', href: '/sales?view=stock', active: view === 'stock' },
-            { label: 'المنتجات', href: '/master-data/products' },
-            { label: 'العملاء', href: '/master-data/customers' },
-            { label: 'الديون', href: '/debts' },
-          ]}
         />
         <Text style={styles.intro}>
           {view === 'new'

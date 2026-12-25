@@ -114,11 +114,6 @@ export function SuperAdminScreen() {
             { key: 'search', label: 'بحث (تحديث)', onPress: () => setAttempt((v) => v + 1) },
             { key: 'print', onPress: () => { if (Platform.OS === 'web') globalThis.print?.(); } },
           ]}
-          tabs={[
-            { label: 'الشركات والتراخيص', active: true },
-            { label: 'رسائل الدعم', href: '/support' },
-            { label: 'المبيعات', href: '/sales?view=invoices' },
-          ]}
         />
         {allowed === null && <ActivityIndicator color="#246BFD" style={styles.loading} />}
         {allowed === false && (

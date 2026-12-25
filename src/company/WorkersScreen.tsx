@@ -141,12 +141,6 @@ export function WorkersScreen() {
             { key: 'search', label: 'بحث (تحديث)', onPress: () => setAttempt((v) => v + 1) },
             { key: 'print', onPress: () => { if (Platform.OS === 'web') globalThis.print?.(); } },
           ]}
-          tabs={[
-            { label: 'العمال', active: true },
-            { label: 'ملف الشركة', href: '/profile' },
-            { label: 'المبيعات', href: '/sales?view=invoices' },
-            { label: 'الدعم', href: '/support' },
-          ]}
         />
 
         {!admin && (

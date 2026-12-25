@@ -8,7 +8,7 @@ import { emptyProduct, ProductValidationError, validateProduct, type ProductInpu
 import { deleteProductImage, loadProductImage, uploadProductImage } from './productImages';
 import { productRepository, type CategoryRecord, type ProductRecord } from './repository';
 import { matchesSearch } from '../searchText';
-import { ErpMaskHeader, ErpRecordNav, ErpTabs } from '../components/ErpMask';
+import { ErpMaskHeader, ErpRecordNav } from '../components/ErpMask';
 
 // Keep in sync with the deployed Firestore and Storage rules.
 const PRODUCT_WRITES_ENABLED = true;
@@ -78,7 +78,6 @@ export function ProductScreen() {
   const mounted = useRef(false);
   const listRef = useRef<FlatList<ProductRecord>>(null);
   const searchRef = useRef<TextInput>(null);
-  const [tab, setTab] = useState<'basic' | 'stock' | 'movements' | 'sales'>('basic');
 
   useEffect(() => {
     let active = true;
@@ -227,12 +226,6 @@ export function ProductScreen() {
               if (Platform.OS === 'web') globalThis.print?.();
               else Alert.alert('طباعة', 'الطباعة من نسخة الويب، أو شارك الفاتورة PDF من خانة المبيعات.');
             } },
-        ]}
-        tabs={[
-          { label: 'البيانات الأساسية', active: tab === 'basic', onPress: () => setTab('basic') },
-          { label: 'المخزون', active: tab === 'stock', onPress: () => setTab('stock') },
-          { label: 'حركات المنتج', active: tab === 'movements', onPress: () => setTab('movements') },
-          { label: 'المبيعات', active: tab === 'sales', onPress: () => setTab('sales') },
         ]}
       />
       <Text style={styles.muted}>بيانات الشركة الحالية فقط. رقم الصنف يُنشأ تلقائياً، والمخزون سيُربط لاحقاً.</Text>
@@ -385,47 +378,6 @@ export function ProductScreen() {
                 </View>
               ))}
             </View>
-            {tab === 'stock' && (
-              <View style={styles.warehouseBox}>
-                <Text style={styles.warehouseTitle}>🏬 المخزون حسب المخزن</Text>
-                {isService
-                  ? <Text style={styles.muted}>خدمة بدون مخزون.</Text>
-                  : stockEntries.map((entry) => (
-                    <View key={entry.name} style={styles.warehouseRow}>
-                      <Text style={styles.warehouseQty}>{formatNumber(entry.quantity)} {item.input.unit}</Text>
-                      <Text style={styles.warehouseName}>{entry.name}</Text>
-                    </View>
-                  ))}
-                <ErpTabs tabs={[
-                  { label: 'إدخال كمية مخزون', href: '/sales?view=stock' },
-                  { label: 'المخازن', href: '/master-data/warehouses' },
-                ]} />
-              </View>
-            )}
-            {tab === 'movements' && (
-              <View style={styles.warehouseBox}>
-                <Text style={styles.warehouseTitle}>🔁 حركات المنتج</Text>
-                <Text style={styles.muted}>
-                  الحركات تُسجّل تلقائياً عند البيع وإدخال المخزون والإرجاع، وتظهر أثرها
-                  بالمخزون حسب المخزن. افتح إدخال المخزون أو الفواتير لمتابعتها.
-                </Text>
-                <ErpTabs tabs={[
-                  { label: 'إدخال مخزون', href: '/sales?view=stock' },
-                  { label: 'الفواتير', href: '/sales?view=invoices' },
-                ]} />
-              </View>
-            )}
-            {tab === 'sales' && (
-              <View style={styles.warehouseBox}>
-                <Text style={styles.warehouseTitle}>🧾 مبيعات المنتج</Text>
-                <Text style={styles.muted}>بيع هذا المنتج من فاتورة جديدة، أو راجع الفواتير الأخيرة.</Text>
-                <ErpTabs tabs={[
-                  { label: 'فاتورة بيع جديدة', href: '/sales?view=new' },
-                  { label: 'الفواتير الأخيرة', href: '/sales?view=invoices' },
-                  { label: 'ديون الزبائن', href: '/debts' },
-                ]} />
-              </View>
-            )}
             {canEdit && <Button label="✏️ تعديل المنتج" onPress={() => startEditing(item)} disabled={!PRODUCT_WRITES_ENABLED} />}
           </View>
           );

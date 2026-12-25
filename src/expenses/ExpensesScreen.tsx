@@ -124,12 +124,6 @@ export function ExpensesScreen() {
             { key: 'search', label: 'بحث (تحديث)', onPress: () => setAttempt((v) => v + 1) },
             { key: 'print', onPress: () => { if (Platform.OS === 'web') globalThis.print?.(); } },
           ]}
-          tabs={[
-            { label: 'البيانات الأساسية', active: true },
-            { label: 'المبيعات', href: '/sales?view=invoices' },
-            { label: 'المنتجات', href: '/master-data/products' },
-            { label: 'الموردون', href: '/master-data/suppliers' },
-          ]}
         />
         <Text style={styles.intro}>سجّل مصروفات المشروع اليومية وتابع مجموعها الشهري.</Text>
 

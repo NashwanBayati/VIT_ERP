@@ -292,15 +292,6 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
             { key: 'search', label: 'بحث (تحديث)', onPress: () => setAttempt((v) => v + 1) },
             { key: 'print', onPress: () => { if (typeof window !== 'undefined') window.print?.(); } },
           ]}
-          tabs={[
-            { label: 'الرئيسية', active: true },
-            { label: 'المبيعات', href: '/sales?view=invoices' },
-            { label: 'المنتجات', href: '/master-data/products' },
-            { label: 'المخزون', href: '/sales?view=stock' },
-            { label: 'العملاء', href: '/master-data/customers' },
-            { label: 'الديون', href: '/debts' },
-            { label: 'المصروفات', href: '/expenses' },
-          ]}
         />
 
         {!data && !error && (

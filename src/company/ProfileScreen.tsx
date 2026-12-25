@@ -93,12 +93,6 @@ export function ProfileScreen() {
             { key: 'edit', label: 'تعديل اللوجو', disabled: !admin || busy, onPress: () => void pickLogo() },
             { key: 'print', onPress: () => { if (Platform.OS === 'web') globalThis.print?.(); } },
           ]}
-          tabs={[
-            { label: 'البيانات الأساسية', active: true },
-            { label: 'العمال والصلاحيات', href: '/workers' },
-            { label: 'المبيعات', href: '/sales?view=invoices' },
-            { label: 'الدعم', href: '/support' },
-          ]}
         />
 
         {!admin && (

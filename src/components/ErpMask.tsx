@@ -1,9 +1,9 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
 
-// APplus-style unified data mask: every section shares the same structure,
-// the same toolbar (جديد، حفظ، تعديل، حذف، بحث، طباعة), the same tabs for
-// related data, and direct record navigation (السابق/التالي + الموضع + ID).
+// APplus-style unified data mask: every section shares the same clean
+// structure and icon-only toolbar (جديد، حفظ، تعديل، حذف، بحث، طباعة),
+// plus direct record navigation (الأول/السابق/التالي/الأخير + الموضع + ID).
 
 export type ErpAction = {
   key: 'new' | 'save' | 'edit' | 'delete' | 'search' | 'print';
@@ -46,29 +46,6 @@ export function ErpToolbar({ actions }: { actions: ErpAction[] }) {
           </Pressable>
         );
       })}
-    </View>
-  );
-}
-
-export type ErpTab = { label: string; href?: string; active?: boolean; onPress?: () => void };
-
-export function ErpTabs({ tabs }: { tabs: ErpTab[] }) {
-  return (
-    <View style={styles.tabs} accessibilityLabel="تبويبات البيانات المرتبطة">
-      {tabs.map((tab) => (
-        <Pressable
-          key={tab.label}
-          accessibilityRole="tab"
-          accessibilityState={{ selected: !!tab.active }}
-          onPress={() => {
-            if (tab.onPress) tab.onPress();
-            else if (tab.href) router.push(tab.href as never);
-          }}
-          style={[styles.tab, tab.active && styles.tabActive]}
-        >
-          <Text style={[styles.tabText, tab.active && styles.tabTextActive]}>{tab.label}</Text>
-        </Pressable>
-      ))}
     </View>
   );
 }
@@ -129,13 +106,12 @@ export function ErpRecordNav({
   );
 }
 
-// Whole mask header: title + toolbar + tabs, identical in every section.
+// Whole mask header: title + icon toolbar, identical in every section.
 export function ErpMaskHeader({
-  title, actions, tabs,
+  title, actions,
 }: {
   title: string;
   actions: ErpAction[];
-  tabs: ErpTab[];
 }) {
   return (
     <View style={styles.mask}>
@@ -150,7 +126,6 @@ export function ErpMaskHeader({
         <Text style={styles.maskTitle} numberOfLines={1}>{title}</Text>
       </View>
       <ErpToolbar actions={actions} />
-      <ErpTabs tabs={tabs} />
     </View>
   );
 }
@@ -178,14 +153,6 @@ const styles = StyleSheet.create({
   toolDelete: { backgroundColor: '#FDECEA', borderColor: '#F3C2BE' },
   toolIcon: { fontSize: 20, lineHeight: 24, textAlign: 'center' },
   disabled: { opacity: 0.45 },
-  tabs: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 6, paddingVertical: 2, width: '100%' },
-  tab: {
-    backgroundColor: '#F6F8FC', borderWidth: 1, borderColor: '#D8E0EB',
-    borderRadius: 999, paddingHorizontal: 10, paddingVertical: 5, maxWidth: '100%',
-  },
-  tabActive: { backgroundColor: '#14213D', borderColor: '#14213D' },
-  tabText: { color: '#43516A', fontWeight: '800', fontSize: 11, textAlign: 'center' },
-  tabTextActive: { color: '#FFFFFF' },
   recordNav: {
     flexDirection: 'row-reverse', flexWrap: 'nowrap', alignItems: 'center',
     justifyContent: 'space-between', gap: 6, marginVertical: 8, width: '100%',

@@ -59,11 +59,6 @@ export function SupportScreen() {
             { key: 'save', label: 'حفظ (إرسال)', disabled: busy || !draft.trim(), onPress: () => void send() },
             { key: 'search', label: 'بحث (تحديث)', onPress: () => setAttempt((v) => v + 1) },
           ]}
-          tabs={[
-            { label: 'رسائل الدعم', active: true },
-            { label: 'ملف الشركة', href: '/profile' },
-            { label: 'المبيعات', href: '/sales?view=invoices' },
-          ]}
         />
         <Text style={styles.intro}>
           اكتب رسالتك لفريق VIT هنا داخل البرنامج، وسيصلك الرد بنفس المكان.

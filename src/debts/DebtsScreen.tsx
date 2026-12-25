@@ -174,12 +174,6 @@ export function DebtsScreen() {
             { key: 'search', onPress: () => setSearch('') },
             { key: 'print', onPress: () => { if (Platform.OS === 'web') globalThis.print?.(); } },
           ]}
-          tabs={[
-            { label: 'الديون والتنبيهات', active: true },
-            { label: 'العملاء', href: '/master-data/customers' },
-            { label: 'المبيعات', href: '/sales?view=invoices' },
-            { label: 'فاتورة جديدة', href: '/sales?view=new' },
-          ]}
         />
 
         {!allowed && (

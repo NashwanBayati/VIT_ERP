@@ -702,8 +702,18 @@ service cloud.firestore {
         allow create: if hasPerm(companyId, 'expenses')
           && request.resource.data.keys().hasOnly([
             'title', 'amount', 'category', 'note', 'createdBy',
-            'createdAt', 'updatedAt'
+            'createdAt', 'updatedAt', 'recurrence', 'intervalDays',
+            'startDate', 'occurrenceDate', 'recurringFrom'
           ])
+          && (!('recurrence' in request.resource.data)
+            || request.resource.data.recurrence in ['once', 'weekly', 'monthly', 'custom'])
+          && (!('intervalDays' in request.resource.data)
+            || (request.resource.data.intervalDays is int
+              && request.resource.data.intervalDays >= 1
+              && request.resource.data.intervalDays <= 3650))
+          && (!('startDate' in request.resource.data) || request.resource.data.startDate is timestamp)
+          && (!('occurrenceDate' in request.resource.data) || request.resource.data.occurrenceDate is timestamp)
+          && optionalText(request.resource.data, 'recurringFrom', 150)
           && requiredText(request.resource.data, 'title', 160)
           && amount(request.resource.data, 'amount')
           && request.resource.data.amount > 0

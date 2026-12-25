@@ -82,6 +82,24 @@ export function browserOffline(): boolean {
 
 export type SaleItemInput = { productId: string; quantity: number; warehouseId?: string };
 
+export type ExpenseRecurrence = 'once' | 'weekly' | 'monthly' | 'custom';
+export type ExpenseRecord = {
+  id: string; title: string; amount: number; category: string; note: string;
+  createdAt?: Date; recurrence: ExpenseRecurrence; intervalDays?: number;
+  startDate?: Date; occurrenceDate?: Date; recurringFrom?: string;
+};
+
+export function nextExpenseDue(start: Date, recurrence: ExpenseRecurrence, intervalDays: number, steps: number): Date {
+  if (recurrence === 'monthly') {
+    const date = new Date(start.getFullYear(), start.getMonth() + steps, 1, 12);
+    const lastDay = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
+    date.setDate(Math.min(start.getDate(), lastDay));
+    return date;
+  }
+  const days = recurrence === 'weekly' ? 7 : Math.max(1, intervalDays || 1);
+  return new Date(start.getTime() + steps * days * 24 * 60 * 60 * 1000);
+}
+
 export type CreateSaleInput = {
   warehouseId: string;
   customerId?: string;
@@ -725,7 +743,7 @@ export function createSalesRepository(db: Firestore) {
       });
     },
 
-    async loadExpenses(companyId: string) {
+    async loadExpenses(companyId: string): Promise<ExpenseRecord[]> {
       const snapshot = await getDocsFromServer(query(
         collection(db, ...company(companyId), 'expenses'),
         orderBy('createdAt', 'desc'), limit(100),
@@ -734,22 +752,32 @@ export function createSalesRepository(db: Firestore) {
         const data = item.data();
         if (typeof data.title !== 'string' || !isNonNegativeInteger(data.amount)) return [];
         const createdAt = data.createdAt as { toDate?: () => Date } | undefined;
-        const dueDate = data.dueDate as { toDate?: () => Date } | undefined;
+        const startDate = data.startDate as { toDate?: () => Date } | undefined;
+        const occurrenceDate = data.occurrenceDate as { toDate?: () => Date } | undefined;
+        const recurrence = data.recurrence === 'weekly' || data.recurrence === 'monthly'
+          || data.recurrence === 'custom' ? data.recurrence : 'once';
         return [{
           id: item.id,
           title: data.title,
           amount: data.amount,
           category: typeof data.category === 'string' ? data.category : 'عام',
           note: typeof data.note === 'string' ? data.note : '',
-          createdAt: typeof createdAt?.toDate === 'function' ? createdAt.toDate() : undefined,
+          createdAt: typeof occurrenceDate?.toDate === 'function' ? occurrenceDate.toDate()
+            : typeof createdAt?.toDate === 'function' ? createdAt.toDate() : undefined,
+          recurrence,
+          intervalDays: isNonNegativeInteger(data.intervalDays) ? data.intervalDays : undefined,
+          startDate: typeof startDate?.toDate === 'function' ? startDate.toDate() : undefined,
+          occurrenceDate: typeof occurrenceDate?.toDate === 'function' ? occurrenceDate.toDate() : undefined,
+          recurringFrom: typeof data.recurringFrom === 'string' ? data.recurringFrom : undefined,
         }];
       });
     },
 
     async addExpense(
       companyId: string, userId: string,
-      input: { title: string; amount: number; category: string; note?: string },
-    ): Promise<{ id: string; title: string; amount: number; category: string; note: string; createdAt: Date }> {
+      input: { title: string; amount: number; category: string; note?: string;
+        recurrence?: ExpenseRecurrence; intervalDays?: number; startDate?: Date },
+    ): Promise<ExpenseRecord> {
       const title = input.title.trim();
       if (!title) throw new SalesValidationError('أدخل عنوان المصروف.');
       if (!isNonNegativeInteger(input.amount) || input.amount <= 0) {
@@ -763,20 +791,34 @@ export function createSalesRepository(db: Firestore) {
         throw new SalesValidationError('صلاحيتك لا تتيح تسجيل المصروفات.');
       }
       // Plain setDoc queues in the offline cache and syncs on reconnect.
+      const recurrence = input.recurrence ?? 'once';
+      const intervalDays = recurrence === 'custom' ? input.intervalDays : undefined;
+      if (recurrence === 'custom' && (!intervalDays || !Number.isSafeInteger(intervalDays) || intervalDays < 1)) {
+        throw new SalesValidationError('أدخل عدد أيام التكرار المخصص (1 أو أكثر).');
+      }
+      const startDate = input.startDate ?? new Date();
       const expenseRef = doc(collection(db, ...company(companyId), 'expenses'));
-      const record = {
+      const record: ExpenseRecord = {
         id: expenseRef.id,
         title,
         amount: input.amount,
         category: input.category.trim() || 'عام',
         note: (input.note ?? '').trim(),
         createdAt: new Date(),
+        recurrence,
+        intervalDays,
+        startDate: recurrence === 'once' ? undefined : startDate,
+        occurrenceDate: startDate,
       };
       void setDoc(expenseRef, {
         title: record.title,
         amount: record.amount,
         category: record.category,
         note: record.note,
+        recurrence,
+        ...(intervalDays ? { intervalDays } : {}),
+        ...(recurrence !== 'once' ? { startDate: Timestamp.fromDate(startDate) } : {}),
+        occurrenceDate: Timestamp.fromDate(startDate),
         createdBy: userId,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -784,6 +826,34 @@ export function createSalesRepository(db: Firestore) {
       // Return the saved record so the screen updates totals immediately,
       // instead of lagging one reload behind the server query.
       return record;
+    },
+
+    // Generate due occurrences of recurring expenses (rent, AI subscription,
+    // owner-defined interval). Occurrence ids are deterministic, so opening
+    // the screen twice never duplicates an occurrence.
+    async processRecurringExpenses(companyId: string, userId: string, expenses: ExpenseRecord[]): Promise<number> {
+      const today = new Date(); today.setHours(23, 59, 59, 999);
+      const known = new Set(expenses.map((expense) => expense.id));
+      let created = 0;
+      for (const template of expenses) {
+        if (template.recurrence === 'once' || template.recurringFrom || !template.startDate) continue;
+        for (let step = 1; step <= 60; step += 1) {
+          const due = nextExpenseDue(template.startDate, template.recurrence, template.intervalDays ?? 0, step);
+          if (due > today) break;
+          const occurrenceId = `${template.id}_${due.getFullYear()}${String(due.getMonth() + 1).padStart(2, '0')}${String(due.getDate()).padStart(2, '0')}`;
+          if (known.has(occurrenceId)) continue;
+          try {
+            await setDoc(doc(db, ...company(companyId), 'expenses', occurrenceId), {
+              title: template.title, amount: template.amount, category: template.category,
+              note: template.note, recurrence: 'once', recurringFrom: template.id,
+              occurrenceDate: Timestamp.fromDate(due),
+              createdBy: userId, createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+            });
+            created += 1;
+          } catch { /* no expenses permission or already exists: skip */ }
+        }
+      }
+      return created;
     },
 
     async receivePayment(

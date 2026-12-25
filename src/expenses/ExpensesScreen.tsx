@@ -4,14 +4,25 @@ import {
 } from 'react-native';
 import { router } from 'expo-router';
 import { useCompanySession } from '../session/CompanySession';
-import { salesRepository, SalesValidationError } from '../sales/repository';
+import {
+  nextExpenseDue, salesRepository, SalesValidationError,
+  type ExpenseRecord, type ExpenseRecurrence,
+} from '../sales/repository';
 
 const nf = new Intl.NumberFormat('en-US');
-const categories = ['إيجار', 'رواتب', 'نقل', 'كهرباء وماء', 'تسويق', 'صيانة', 'عام'];
+const categories = ['إيجار', 'رواتب', 'نقل', 'كهرباء وماء', 'اشتراكات', 'تسويق', 'صيانة', 'عام'];
+const recurrenceOptions: Array<{ key: ExpenseRecurrence; label: string }> = [
+  { key: 'once', label: 'مرة واحدة' },
+  { key: 'weekly', label: 'أسبوعي' },
+  { key: 'monthly', label: 'شهري' },
+  { key: 'custom', label: 'مخصص من صاحب الشركة' },
+];
+const recurrenceLabel = (expense: ExpenseRecord) => expense.recurrence === 'weekly' ? '🔁 أسبوعي'
+  : expense.recurrence === 'monthly' ? '🔁 شهري'
+  : expense.recurrence === 'custom' ? `🔁 كل ${expense.intervalDays ?? ''} يوم`
+  : expense.recurringFrom ? '🔁 تكرار تلقائي' : '';
 
-type Expense = {
-  id: string; title: string; amount: number; category: string; note: string; createdAt?: Date;
-};
+type Expense = ExpenseRecord;
 
 function parseAmount(text: string): number {
   const normalized = text.replace(/[٠-٩۰-۹]/g, (digit) => {
@@ -29,6 +40,8 @@ export function ExpensesScreen() {
   const [amount, setAmount] = useState('');
   const [category, setCategory] = useState('عام');
   const [note, setNote] = useState('');
+  const [recurrence, setRecurrence] = useState<ExpenseRecurrence>('once');
+  const [intervalDays, setIntervalDays] = useState('30');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -38,6 +51,11 @@ export function ExpensesScreen() {
     let active = true;
     setState('loading');
     salesRepository().loadExpenses(companyId)
+      .then(async (loaded) => {
+        const created = await salesRepository()
+          .processRecurringExpenses(companyId, user.uid, loaded).catch(() => 0);
+        return created > 0 ? salesRepository().loadExpenses(companyId) : loaded;
+      })
       .then((rows) => {
         if (!active) return;
         // Keep just-saved expenses that the server query has not caught up
@@ -76,12 +94,15 @@ export function ExpensesScreen() {
     try {
       const saved = await salesRepository().addExpense(companyId, user.uid, {
         title, amount: parseAmount(amount), category, note,
+        recurrence, intervalDays: parseAmount(intervalDays),
       });
       setExpenses((current) => [saved, ...current.filter((row) => row.id !== saved.id)]);
       setTitle('');
       setAmount('');
       setNote('');
-      setSuccess('تم حفظ المصروف في قاعدة البيانات.');
+      setSuccess(recurrence === 'once'
+        ? 'تم حفظ المصروف في قاعدة البيانات.'
+        : 'تم حفظ المصروف المتكرر، وسيُسجَّل تلقائياً كل مرة يحين موعده.');
     } catch (error) {
       setMessage(error instanceof SalesValidationError
         ? error.message
@@ -136,6 +157,33 @@ export function ExpensesScreen() {
               </Pressable>
             ))}
           </View>
+          <Text style={styles.label}>التكرار</Text>
+          <View style={styles.chips}>
+            {recurrenceOptions.map((option) => (
+              <Pressable key={option.key} accessibilityRole="button"
+                accessibilityState={{ selected: recurrence === option.key }}
+                onPress={() => setRecurrence(option.key)}
+                style={[styles.chip, recurrence === option.key && styles.chipActive]}>
+                <Text style={[styles.chipText, recurrence === option.key && styles.chipTextActive]}>
+                  {option.label}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+          {recurrence === 'custom' && (
+            <>
+              <Text style={styles.label}>يتكرر كل كم يوم؟ (يحدده صاحب الشركة)</Text>
+              <TextInput value={intervalDays} onChangeText={setIntervalDays} keyboardType="number-pad"
+                placeholder="مثال: 10" placeholderTextColor="#718096" style={styles.input} />
+            </>
+          )}
+          {recurrence !== 'once' && (
+            <Text style={styles.hint}>
+              مثال: إيجار المحل شهري، اشتراك ذكاء اصطناعي شهري. الموعد القادم:{' '}
+              {nextExpenseDue(new Date(), recurrence, parseAmount(intervalDays) || 0, 1)
+                .toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium' })}
+            </Text>
+          )}
           <Text style={styles.label}>ملاحظة</Text>
           <TextInput value={note} onChangeText={setNote}
             placeholder="ملاحظة اختيارية" placeholderTextColor="#718096" style={styles.input} />
@@ -166,6 +214,7 @@ export function ExpensesScreen() {
                 <Text style={styles.rowTitle}>{expense.title}</Text>
                 <Text style={styles.rowMeta}>
                   {expense.category}
+                  {recurrenceLabel(expense) ? ` · ${recurrenceLabel(expense)}` : ''}
                   {expense.createdAt
                     ? ` · ${expense.createdAt.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium' })}`
                     : ''}
@@ -211,6 +260,7 @@ const styles = StyleSheet.create({
   retry: { backgroundColor: '#EEF4FF', borderRadius: 10, padding: 12, marginTop: 12, alignItems: 'center' },
   retryText: { color: '#246BFD', fontWeight: '800' },
   empty: { color: '#718096', textAlign: 'right', marginTop: 12 },
+  hint: { color: '#43516A', textAlign: 'right', marginTop: 10, lineHeight: 20 },
   row: { flexDirection: 'row-reverse', justifyContent: 'space-between', alignItems: 'center', gap: 12, borderBottomColor: '#E8ECF3', borderBottomWidth: 1, paddingHorizontal: 10, paddingVertical: 14 },
   rowAlt: { backgroundColor: '#F8FAFE' },
   rowInfo: { flex: 1 },

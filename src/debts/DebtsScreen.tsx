@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  ActivityIndicator, Alert, Linking, Pressable, SafeAreaView, ScrollView,
+  ActivityIndicator, Platform, Alert, Linking, Pressable, SafeAreaView, ScrollView,
   StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import { router } from 'expo-router';
+import { ErpMaskHeader } from '../components/ErpMask';
 import { useCompanySession } from '../session/CompanySession';
 import { companyRepository } from '../company/repository';
 import {
@@ -166,13 +167,20 @@ export function DebtsScreen() {
   return (
     <SafeAreaView style={styles.safe}>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <View style={styles.top}>
-          <Pressable accessibilityRole="button" style={styles.back}
-            onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))}>
-            <Text style={styles.backText}>الرئيسية ‹</Text>
-          </Pressable>
-          <Text style={styles.title}>ديون الزبائن</Text>
-        </View>
+        <ErpMaskHeader
+          title="💰 ديون الزبائن"
+          actions={[
+            { key: 'new', label: 'جديد (فاتورة)', onPress: () => router.push('/sales?view=new') },
+            { key: 'search', onPress: () => setSearch('') },
+            { key: 'print', onPress: () => { if (Platform.OS === 'web') globalThis.print?.(); } },
+          ]}
+          tabs={[
+            { label: 'الديون والتنبيهات', active: true },
+            { label: 'العملاء', href: '/master-data/customers' },
+            { label: 'المبيعات', href: '/sales?view=invoices' },
+            { label: 'فاتورة جديدة', href: '/sales?view=new' },
+          ]}
+        />
 
         {!allowed && (
           <View style={styles.card}>
@@ -357,8 +365,8 @@ const styles = StyleSheet.create({
   content: { width: '100%', maxWidth: 760, alignSelf: 'center', paddingHorizontal: 18, paddingTop: 24, paddingBottom: 40 },
   top: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 },
   back: { paddingVertical: 8, paddingRight: 8 },
-  backText: { color: '#246BFD', fontWeight: '700', fontSize: 15 },
-  title: { color: '#14213D', fontSize: 23, fontWeight: '900', textAlign: 'right', writingDirection: 'rtl' },
+  backText: { color: '#246BFD', fontWeight: '700', fontSize: 13 },
+  title: { color: '#14213D', fontSize: 20, fontWeight: '900', textAlign: 'right', writingDirection: 'rtl' },
   alerts: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 10 },
   alertBox: {
     flexGrow: 1, flexBasis: '30%', minWidth: 140, backgroundColor: '#FFFFFF',
@@ -366,12 +374,12 @@ const styles = StyleSheet.create({
   },
   alertOverdue: { backgroundColor: '#FDECEA', borderColor: '#F3B8B2' },
   alertSoon: { backgroundColor: '#FFF4E0', borderColor: '#F2D5A0' },
-  alertValue: { color: '#14213D', fontSize: 17, fontWeight: '900', textAlign: 'center' },
-  alertLabel: { color: '#4A5568', fontSize: 12, fontWeight: '700', textAlign: 'center', marginTop: 4, writingDirection: 'rtl' },
-  note: { color: '#8A94A6', fontSize: 11, textAlign: 'right', writingDirection: 'rtl', lineHeight: 17, marginTop: 8 },
+  alertValue: { color: '#14213D', fontSize: 15, fontWeight: '900', textAlign: 'center' },
+  alertLabel: { color: '#4A5568', fontSize: 11, fontWeight: '700', textAlign: 'center', marginTop: 4, writingDirection: 'rtl' },
+  note: { color: '#8A94A6', fontSize: 10, textAlign: 'right', writingDirection: 'rtl', lineHeight: 17, marginTop: 8 },
   search: {
     borderWidth: 1, borderColor: '#DDE4EF', borderRadius: 12, paddingHorizontal: 12,
-    paddingVertical: 11, color: '#14213D', textAlign: 'right', fontSize: 16,
+    paddingVertical: 11, color: '#14213D', textAlign: 'right', fontSize: 14,
     backgroundColor: '#FFFFFF', marginTop: 14, marginBottom: 12,
   },
   card: { backgroundColor: '#FFFFFF', borderRadius: 18, borderColor: '#E8ECF3', borderWidth: 1, padding: 16, marginBottom: 12 },
@@ -379,9 +387,9 @@ const styles = StyleSheet.create({
   cardSoon: { borderColor: '#E8A33D', borderWidth: 2 },
   debtTop: { flexDirection: 'row-reverse', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 },
   debtInfo: { flex: 1 },
-  customerName: { color: '#14213D', fontSize: 19, fontWeight: '900', textAlign: 'right', writingDirection: 'rtl' },
-  debtTotal: { color: '#C0394B', fontSize: 20, fontWeight: '900' },
-  meta: { color: '#43516A', textAlign: 'right', writingDirection: 'rtl', marginTop: 5, lineHeight: 21, fontSize: 14, fontWeight: '700' },
+  customerName: { color: '#14213D', fontSize: 17, fontWeight: '900', textAlign: 'right', writingDirection: 'rtl' },
+  debtTotal: { color: '#C0394B', fontSize: 18, fontWeight: '900' },
+  meta: { color: '#43516A', textAlign: 'right', writingDirection: 'rtl', marginTop: 5, lineHeight: 21, fontSize: 13, fontWeight: '700' },
   overdueText: { color: '#B3261E', fontWeight: '900', textAlign: 'right', writingDirection: 'rtl', marginTop: 5 },
   soonText: { color: '#A85B16', fontWeight: '900', textAlign: 'right', writingDirection: 'rtl', marginTop: 5 },
   actions: { flexDirection: 'row-reverse', gap: 10, marginTop: 12 },
@@ -393,11 +401,11 @@ const styles = StyleSheet.create({
   invoiceTitle: { color: '#14213D', fontWeight: '900', textAlign: 'right', writingDirection: 'rtl' },
   chips: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 8, marginTop: 10 },
   chip: { backgroundColor: '#EEF4FF', borderColor: '#D8E0EB', borderWidth: 1, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 8 },
-  chipText: { color: '#246BFD', fontWeight: '700', fontSize: 13 },
+  chipText: { color: '#246BFD', fontWeight: '700', fontSize: 12 },
   paymentRow: { flexDirection: 'row-reverse', gap: 10, marginTop: 12, alignItems: 'stretch' },
   paymentInput: {
     flex: 1, borderWidth: 1, borderColor: '#DDE4EF', borderRadius: 12,
-    paddingHorizontal: 12, paddingVertical: 11, color: '#14213D', textAlign: 'right', fontSize: 16,
+    paddingHorizontal: 12, paddingVertical: 11, color: '#14213D', textAlign: 'right', fontSize: 14,
   },
   primary: { backgroundColor: '#246BFD', borderRadius: 12, paddingHorizontal: 18, justifyContent: 'center', alignItems: 'center' },
   primaryText: { color: '#FFFFFF', fontWeight: '900' },

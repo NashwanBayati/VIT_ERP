@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  ActivityIndicator, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View,
+  ActivityIndicator, Platform, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import { router } from 'expo-router';
+import { ErpMaskHeader } from '../components/ErpMask';
 import { useCompanySession } from '../session/CompanySession';
 import {
   nextExpenseDue, salesRepository, SalesValidationError,
@@ -115,13 +116,21 @@ export function ExpensesScreen() {
   return (
     <SafeAreaView style={styles.safe}>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <View style={styles.top}>
-          <Pressable accessibilityRole="button" style={styles.back}
-            onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))}>
-            <Text style={styles.backText}>الرئيسية ‹</Text>
-          </Pressable>
-          <Text style={styles.title}>💸 المصروفات</Text>
-        </View>
+        <ErpMaskHeader
+          title="💸 المصروفات"
+          actions={[
+            { key: 'new', onPress: () => { setTitle(''); setAmount(''); setNote(''); setRecurrence('once'); } },
+            { key: 'save', disabled: busy, onPress: () => void save() },
+            { key: 'search', label: 'بحث (تحديث)', onPress: () => setAttempt((v) => v + 1) },
+            { key: 'print', onPress: () => { if (Platform.OS === 'web') globalThis.print?.(); } },
+          ]}
+          tabs={[
+            { label: 'البيانات الأساسية', active: true },
+            { label: 'المبيعات', href: '/sales?view=invoices' },
+            { label: 'المنتجات', href: '/master-data/products' },
+            { label: 'الموردون', href: '/master-data/suppliers' },
+          ]}
+        />
         <Text style={styles.intro}>سجّل مصروفات المشروع اليومية وتابع مجموعها الشهري.</Text>
 
         <View style={styles.summary}>
@@ -236,23 +245,23 @@ const styles = StyleSheet.create({
   top: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   back: { backgroundColor: '#EEF4FF', borderRadius: 10, paddingHorizontal: 14, paddingVertical: 10 },
   backText: { color: '#246BFD', fontWeight: '800' },
-  title: { color: '#14213D', fontSize: 24, fontWeight: '900', textAlign: 'right' },
+  title: { color: '#14213D', fontSize: 21, fontWeight: '900', textAlign: 'right' },
   intro: { color: '#718096', textAlign: 'right', marginTop: 8 },
   summary: { flexDirection: 'row-reverse', gap: 12, marginTop: 18 },
   summaryBox: { flex: 1, backgroundColor: '#1D5FE0', borderRadius: 18, padding: 18, alignItems: 'center' },
-  summaryValue: { color: '#fff', fontSize: 22, fontWeight: '900' },
-  summaryLabel: { color: '#D9E5FF', fontSize: 12, marginTop: 4 },
+  summaryValue: { color: '#fff', fontSize: 19, fontWeight: '900' },
+  summaryLabel: { color: '#D9E5FF', fontSize: 11, marginTop: 4 },
   card: { backgroundColor: '#fff', borderRadius: 20, padding: 18, marginTop: 16, borderColor: '#E8ECF3', borderWidth: 1 },
-  cardTitle: { color: '#14213D', fontSize: 18, fontWeight: '900', textAlign: 'right' },
+  cardTitle: { color: '#14213D', fontSize: 16, fontWeight: '900', textAlign: 'right' },
   label: { color: '#263853', fontWeight: '700', textAlign: 'right', marginTop: 16, marginBottom: 8 },
-  input: { borderWidth: 1, borderColor: '#D8E0EB', borderRadius: 12, padding: 13, color: '#14213D', textAlign: 'right', fontSize: 16, backgroundColor: '#F6F8FC' },
+  input: { borderWidth: 1, borderColor: '#D8E0EB', borderRadius: 12, padding: 13, color: '#14213D', textAlign: 'right', fontSize: 14, backgroundColor: '#F6F8FC' },
   chips: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 8 },
   chip: { backgroundColor: '#EEF4FF', borderRadius: 999, paddingHorizontal: 14, paddingVertical: 9 },
   chipActive: { backgroundColor: '#246BFD' },
   chipText: { color: '#246BFD', fontWeight: '700' },
   chipTextActive: { color: '#fff' },
   save: { backgroundColor: '#246BFD', borderRadius: 12, padding: 15, marginTop: 18, alignItems: 'center' },
-  saveText: { color: '#fff', fontWeight: '900', fontSize: 16 },
+  saveText: { color: '#fff', fontWeight: '900', fontSize: 14 },
   disabled: { opacity: 0.5 },
   success: { color: '#0B6B4F', backgroundColor: '#E4F8F1', borderRadius: 10, padding: 12, textAlign: 'right', marginTop: 14, fontWeight: '700' },
   error: { color: '#B3261E', backgroundColor: '#FDECEA', borderRadius: 10, padding: 12, textAlign: 'right', marginTop: 14 },
@@ -264,7 +273,7 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row-reverse', justifyContent: 'space-between', alignItems: 'center', gap: 12, borderBottomColor: '#E8ECF3', borderBottomWidth: 1, paddingHorizontal: 10, paddingVertical: 14 },
   rowAlt: { backgroundColor: '#F8FAFE' },
   rowInfo: { flex: 1 },
-  rowTitle: { color: '#14213D', fontSize: 17, fontWeight: '800', textAlign: 'right' },
-  rowMeta: { color: '#43516A', fontSize: 13, fontWeight: '700', marginTop: 4, textAlign: 'right', lineHeight: 19 },
-  rowAmount: { color: '#C0394B', fontSize: 18, fontWeight: '900' },
+  rowTitle: { color: '#14213D', fontSize: 15, fontWeight: '800', textAlign: 'right' },
+  rowMeta: { color: '#43516A', fontSize: 12, fontWeight: '700', marginTop: 4, textAlign: 'right', lineHeight: 19 },
+  rowAmount: { color: '#C0394B', fontSize: 16, fontWeight: '900' },
 });

@@ -17,6 +17,7 @@ import { masterDataRepository, type MasterRecord } from '../masterData/repositor
 import { productRepository, type ProductRecord } from '../products/repository';
 import { loadProductImage } from '../products/productImages';
 import { matchesSearch } from '../searchText';
+import { ErpMaskHeader } from '../components/ErpMask';
 
 const numberFormat = new Intl.NumberFormat('en-US');
 
@@ -859,6 +860,28 @@ export function SalesScreen() {
               : '🧾 المبيعات'}
           </Text>
         </View>
+        <ErpMaskHeader
+          title="🧾 المبيعات"
+          actions={[
+            { key: 'new', onPress: () => router.push('/sales?view=new') },
+            { key: 'save', disabled: view !== 'new' || busy !== null || totals.itemCount === 0 || saveBlockedByStock,
+              onPress: () => void saveSale() },
+            { key: 'edit', label: 'تعديل (الفواتير)', onPress: () => router.push('/sales?view=invoices') },
+            { key: 'delete', label: 'حذف (إفراغ)', disabled: view !== 'new' || totals.itemCount === 0,
+              onPress: clearInvoice },
+            { key: 'search', onPress: () => router.push('/sales?view=invoices') },
+            { key: 'print', disabled: !lastInvoice,
+              onPress: () => { if (lastInvoice) void printInvoice(lastInvoice, 'a4', branding); } },
+          ]}
+          tabs={[
+            { label: 'فاتورة جديدة', href: '/sales?view=new', active: view === 'new' },
+            { label: 'الفواتير والدفعات', href: '/sales?view=invoices', active: view === 'invoices' },
+            { label: 'المخزون', href: '/sales?view=stock', active: view === 'stock' },
+            { label: 'المنتجات', href: '/master-data/products' },
+            { label: 'العملاء', href: '/master-data/customers' },
+            { label: 'الديون', href: '/debts' },
+          ]}
+        />
         <Text style={styles.intro}>
           {view === 'new'
             ? 'اكتب اسم العميل أولاً، ثم أضف المنتجات واحداً واحداً، وسيُخصم المخزون تلقائياً عند الحفظ.'
@@ -1683,13 +1706,13 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20, paddingTop: 24, paddingBottom: 36,
   },
   top: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 12 },
-  title: { color: '#14213D', fontSize: 23, fontWeight: '800', textAlign: 'right', writingDirection: 'rtl' },
+  title: { color: '#14213D', fontSize: 20, fontWeight: '800', textAlign: 'right', writingDirection: 'rtl' },
   intro: { color: '#718096', textAlign: 'right', marginTop: 8, lineHeight: 21 },
   card: { backgroundColor: '#fff', borderRadius: 16, padding: 16, marginTop: 14 },
   pendingRow: { borderTopColor: '#E8ECF3', borderTopWidth: 1, paddingTop: 12, marginTop: 12 },
   pendingTitle: { color: '#A85B16', fontWeight: '900', textAlign: 'right', writingDirection: 'rtl' },
   pendingConflict: { color: '#B3261E', fontWeight: '900', textAlign: 'right', writingDirection: 'rtl' },
-  cardTitle: { color: '#14213D', fontSize: 19, fontWeight: '700', textAlign: 'right' },
+  cardTitle: { color: '#14213D', fontSize: 17, fontWeight: '700', textAlign: 'right' },
   hubCard: {
     flexDirection: 'row-reverse', alignItems: 'center', gap: 14,
     backgroundColor: '#fff', borderRadius: 18, padding: 18, marginTop: 14,
@@ -1700,10 +1723,10 @@ const styles = StyleSheet.create({
     width: 56, height: 56, borderRadius: 16, backgroundColor: '#EEF4FF',
     alignItems: 'center', justifyContent: 'center',
   },
-  hubIconText: { fontSize: 30 },
+  hubIconText: { fontSize: 26 },
   hubText: { flex: 1 },
-  hubLabel: { color: '#14213D', fontSize: 18, fontWeight: '800', textAlign: 'right' },
-  hubArrow: { color: '#246BFD', fontSize: 26, fontWeight: '900' },
+  hubLabel: { color: '#14213D', fontSize: 16, fontWeight: '800', textAlign: 'right' },
+  hubArrow: { color: '#246BFD', fontSize: 22, fontWeight: '900' },
   invoiceHead: {
     flexDirection: 'row-reverse', justifyContent: 'space-between',
     alignItems: 'center', gap: 10, flexWrap: 'wrap',
@@ -1715,8 +1738,8 @@ const styles = StyleSheet.create({
   warehouseLine: {
     flexDirection: 'row-reverse', alignItems: 'center', gap: 10, marginTop: 8,
   },
-  warehouseInfo: { color: '#718096', fontSize: 13, textAlign: 'right' },
-  changeWarehouse: { color: '#246BFD', fontSize: 13, fontWeight: '800' },
+  warehouseInfo: { color: '#718096', fontSize: 12, textAlign: 'right' },
+  changeWarehouse: { color: '#246BFD', fontSize: 12, fontWeight: '800' },
   selectedRow: {
     flexDirection: 'row-reverse', alignItems: 'center', gap: 12,
     backgroundColor: '#E4F8F1', borderRadius: 12, padding: 12,
@@ -1738,7 +1761,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFF3E0', borderColor: '#EF9847', borderWidth: 1,
     borderRadius: 12, padding: 14, marginTop: 16,
   },
-  stockWarningTitle: { color: '#A85B16', fontSize: 16, fontWeight: '900', textAlign: 'right' },
+  stockWarningTitle: { color: '#A85B16', fontSize: 14, fontWeight: '900', textAlign: 'right' },
   stockWarningText: { color: '#7A4A12', textAlign: 'right', marginTop: 6, lineHeight: 21 },
   label: { color: '#263853', fontWeight: '700', textAlign: 'right', marginTop: 16, marginBottom: 8 },
   chips: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 8 },
@@ -1754,35 +1777,35 @@ const styles = StyleSheet.create({
     gap: 12, borderTopColor: '#E8ECF3', borderTopWidth: 1, paddingVertical: 12,
   },
   productInfo: { flex: 1 },
-  productName: { color: '#14213D', fontSize: 16, fontWeight: '700', textAlign: 'right' },
+  productName: { color: '#14213D', fontSize: 14, fontWeight: '700', textAlign: 'right' },
   detail: { color: '#43516A', textAlign: 'right', marginTop: 5, lineHeight: 20 },
   stepper: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   stepButton: {
     width: 40, height: 44, borderRadius: 10, backgroundColor: '#246BFD',
     alignItems: 'center', justifyContent: 'center',
   },
-  stepText: { color: '#fff', fontSize: 22, fontWeight: '900' },
+  stepText: { color: '#fff', fontSize: 19, fontWeight: '900' },
   quantityInput: {
     width: 58, borderWidth: 1, borderColor: '#D8E0EB', borderRadius: 10,
-    padding: 11, color: '#14213D', textAlign: 'center', fontSize: 17, fontWeight: '700',
+    padding: 11, color: '#14213D', textAlign: 'center', fontSize: 15, fontWeight: '700',
     backgroundColor: '#F6F8FC',
   },
   searchRow: { flexDirection: 'row-reverse', alignItems: 'center', gap: 8 },
   clearSearch: { width: 42, height: 42, borderRadius: 10, backgroundColor: '#FDECEA', alignItems: 'center', justifyContent: 'center' },
-  clearSearchText: { color: '#C0394B', fontSize: 22, fontWeight: '900' },
+  clearSearchText: { color: '#C0394B', fontSize: 19, fontWeight: '900' },
   scanRow: { flexDirection: 'row-reverse', gap: 8, marginTop: 10, flexWrap: 'wrap' },
   input: { flex: 1,
     borderWidth: 1, borderColor: '#D8E0EB', borderRadius: 10, padding: 12,
-    color: '#14213D', textAlign: 'right', fontSize: 16, backgroundColor: '#F6F8FC',
+    color: '#14213D', textAlign: 'right', fontSize: 14, backgroundColor: '#F6F8FC',
   },
   primaryButton: { backgroundColor: '#246BFD', borderRadius: 12, padding: 14, marginTop: 16, alignItems: 'center' },
-  primaryText: { color: '#fff', fontWeight: '800', fontSize: 16 },
+  primaryText: { color: '#fff', fontWeight: '800', fontSize: 14 },
   secondaryButton: { backgroundColor: '#EEF4FF', borderRadius: 12, padding: 12, marginTop: 10, alignItems: 'center' },
   secondaryText: { color: '#246BFD', fontWeight: '700' },
   disabled: { opacity: 0.5 },
   totals: { backgroundColor: '#F6F8FC', borderRadius: 12, padding: 14, marginTop: 16 },
   totalLine: { color: '#43516A', textAlign: 'right', marginTop: 4 },
-  totalStrong: { color: '#14213D', fontSize: 18, fontWeight: '800', textAlign: 'right', marginTop: 6 },
+  totalStrong: { color: '#14213D', fontSize: 16, fontWeight: '800', textAlign: 'right', marginTop: 6 },
   notice: {
     color: '#806018', backgroundColor: '#FFF8E7', borderRadius: 10,
     padding: 12, textAlign: 'right', marginTop: 12, lineHeight: 21,
@@ -1801,8 +1824,8 @@ const styles = StyleSheet.create({
     backgroundColor: '#EEF4FF', borderRadius: 14, padding: 12,
   },
   summaryCell: { flex: 1, alignItems: 'center' },
-  summaryLabel: { color: '#43516A', fontSize: 13, fontWeight: '700', textAlign: 'center' },
-  summaryValue: { color: '#14213D', fontSize: 18, fontWeight: '900', textAlign: 'center', marginTop: 4 },
+  summaryLabel: { color: '#43516A', fontSize: 12, fontWeight: '700', textAlign: 'center' },
+  summaryValue: { color: '#14213D', fontSize: 16, fontWeight: '900', textAlign: 'center', marginTop: 4 },
   summaryPaid: { color: '#12805C' },
   summaryRemaining: { color: '#C0394B' },
   invoiceSearch: { marginTop: 12, flexGrow: 0 },
@@ -1812,7 +1835,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#F0F3F9', borderRadius: 10,
     paddingHorizontal: 10, paddingVertical: 9, marginTop: 14,
   },
-  tableHeadText: { color: '#43516A', fontSize: 13, fontWeight: '900', textAlign: 'right' },
+  tableHeadText: { color: '#43516A', fontSize: 12, fontWeight: '900', textAlign: 'right' },
   colInvoice: { flex: 1.05, minWidth: 0 },
   colCustomer: { flex: 1.5, minWidth: 0 },
   colTotal: { flex: 1.25, minWidth: 0 },
@@ -1823,12 +1846,12 @@ const styles = StyleSheet.create({
   },
   saleRowAlt: { backgroundColor: '#F8FAFE' },
   saleMainRow: { flexDirection: 'row-reverse', alignItems: 'center', gap: 8 },
-  saleInvoiceNumber: { color: '#246BFD', fontSize: 16, fontWeight: '900', textAlign: 'right' },
-  saleDate: { color: '#718096', fontSize: 12, fontWeight: '700', textAlign: 'right', marginTop: 3 },
-  saleCustomer: { color: '#14213D', fontSize: 16, fontWeight: '800', textAlign: 'right', lineHeight: 22 },
-  saleTotal: { color: '#14213D', fontSize: 17, fontWeight: '900', textAlign: 'right' },
+  saleInvoiceNumber: { color: '#246BFD', fontSize: 14, fontWeight: '900', textAlign: 'right' },
+  saleDate: { color: '#718096', fontSize: 11, fontWeight: '700', textAlign: 'right', marginTop: 3 },
+  saleCustomer: { color: '#14213D', fontSize: 14, fontWeight: '800', textAlign: 'right', lineHeight: 22 },
+  saleTotal: { color: '#14213D', fontSize: 15, fontWeight: '900', textAlign: 'right' },
   statusBadge: {
-    fontSize: 11, fontWeight: '900', textAlign: 'center', overflow: 'hidden',
+    fontSize: 10, fontWeight: '900', textAlign: 'center', overflow: 'hidden',
     borderRadius: 999, paddingHorizontal: 8, paddingVertical: 5,
   },
   statusPaid: { color: '#12805C', backgroundColor: '#E4F8F1' },
@@ -1836,7 +1859,7 @@ const styles = StyleSheet.create({
   statusUnpaid: { color: '#B3261E', backgroundColor: '#FDECEA' },
   statusReturned: { color: '#43516A', backgroundColor: '#E8ECF3' },
   salePaidLine: {
-    color: '#43516A', fontSize: 14, fontWeight: '700',
+    color: '#43516A', fontSize: 13, fontWeight: '700',
     textAlign: 'right', marginTop: 8, lineHeight: 21,
   },
 
@@ -1868,8 +1891,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row-reverse', justifyContent: 'space-between', alignItems: 'center',
     backgroundColor: '#14213D', paddingHorizontal: 16, paddingVertical: 12, gap: 12,
   },
-  stickyTotal: { color: '#FFFFFF', fontSize: 20, fontWeight: '900', textAlign: 'right' },
-  stickyMeta: { color: '#C7D2E8', fontSize: 11, marginTop: 2, textAlign: 'right' },
+  stickyTotal: { color: '#FFFFFF', fontSize: 18, fontWeight: '900', textAlign: 'right' },
+  stickyMeta: { color: '#C7D2E8', fontSize: 10, marginTop: 2, textAlign: 'right' },
   stickySave: { backgroundColor: '#16A878', borderRadius: 12, paddingHorizontal: 18, paddingVertical: 13 },
   stickySaveText: { color: '#FFFFFF', fontWeight: '900' },
 });

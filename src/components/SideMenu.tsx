@@ -397,9 +397,9 @@ export function AppShell({ children }: { children: ReactNode }) {
 
 const styles = StyleSheet.create({
   bannerOnline: { backgroundColor: '#E4F8F1', paddingVertical: 5, paddingHorizontal: 12 },
-  bannerOnlineText: { color: '#12805C', fontSize: 12, fontWeight: '800', textAlign: 'center', writingDirection: 'rtl' },
+  bannerOnlineText: { color: '#12805C', fontSize: 11, fontWeight: '800', textAlign: 'center', writingDirection: 'rtl' },
   bannerOffline: { backgroundColor: '#FFF4E0', paddingVertical: 7, paddingHorizontal: 12 },
-  bannerOfflineText: { color: '#A85B16', fontSize: 12, fontWeight: '800', textAlign: 'center', writingDirection: 'rtl' },
+  bannerOfflineText: { color: '#A85B16', fontSize: 11, fontWeight: '800', textAlign: 'center', writingDirection: 'rtl' },
   rootRow: { flex: 1, flexDirection: 'row', height: '100%' },
   rootCol: { flex: 1, height: '100%' },
   content: { flex: 1, minHeight: 0, minWidth: 0 },
@@ -418,14 +418,14 @@ const styles = StyleSheet.create({
     paddingTop: 14,
     paddingBottom: 12,
   },
-  topTitle: { color: '#FFFFFF', fontSize: 18, fontWeight: '900' },
+  topTitle: { color: '#FFFFFF', fontSize: 16, fontWeight: '900' },
   burger: {
     backgroundColor: 'rgba(255,255,255,0.16)',
     borderRadius: 10,
     paddingHorizontal: 13,
     paddingVertical: 6,
   },
-  burgerText: { color: '#FFFFFF', fontSize: 20, fontWeight: '900' },
+  burgerText: { color: '#FFFFFF', fontSize: 18, fontWeight: '900' },
   backdrop: {
     position: 'absolute', top: 0, bottom: 0, left: 0, right: 0,
     backgroundColor: 'rgba(10,20,40,0.45)', zIndex: 9998, elevation: 15,
@@ -442,7 +442,7 @@ const styles = StyleSheet.create({
     alignItems: 'center', justifyContent: 'center', zIndex: 10000, elevation: 30,
     backgroundColor: '#EEF2F8', borderRadius: 28,
   },
-  closeText: { color: '#43516A', fontSize: 18, fontWeight: '900' },
+  closeText: { color: '#43516A', fontSize: 16, fontWeight: '900' },
   menu: { flex: 1, backgroundColor: '#FFFFFF', paddingHorizontal: 14, paddingTop: 72 },
   brand: {
     flexDirection: 'row-reverse', alignItems: 'center', gap: 10,
@@ -452,14 +452,14 @@ const styles = StyleSheet.create({
     width: 42, height: 42, borderRadius: 12, backgroundColor: '#0B3FA0',
     alignItems: 'center', justifyContent: 'center',
   },
-  brandMarkText: { color: '#FFFFFF', fontSize: 20, fontWeight: '900' },
+  brandMarkText: { color: '#FFFFFF', fontSize: 18, fontWeight: '900' },
   brandLogo: { width: 44, height: 44, borderRadius: 12, backgroundColor: '#EEF2F8' },
-  brandTitle: { color: '#14213D', fontSize: 19, fontWeight: '900', textAlign: 'right' },
-  brandSub: { color: '#718096', fontSize: 12, textAlign: 'right', marginTop: 1 },
+  brandTitle: { color: '#14213D', fontSize: 17, fontWeight: '900', textAlign: 'right' },
+  brandSub: { color: '#718096', fontSize: 11, textAlign: 'right', marginTop: 1 },
   search: {
     borderWidth: 1, borderColor: '#DDE4EF', borderRadius: 10,
     paddingHorizontal: 12, paddingVertical: 9, marginTop: 12,
-    color: '#14213D', textAlign: 'right', fontSize: 14, backgroundColor: '#F8FAFD',
+    color: '#14213D', textAlign: 'right', fontSize: 13, backgroundColor: '#F8FAFD',
   },
   scroll: { flex: 1 },
   scrollContent: { paddingVertical: 10, paddingBottom: 28 },
@@ -475,12 +475,12 @@ const styles = StyleSheet.create({
     shadowColor: '#14213D', shadowOpacity: 0.12, shadowRadius: 4,
     shadowOffset: { width: 0, height: 2 }, elevation: 2,
   },
-  itemIcon: { fontSize: 20, textAlign: 'center' },
+  itemIcon: { fontSize: 18, textAlign: 'center' },
   itemLabel: {
-    flex: 1, color: '#26324A', fontSize: 15, fontWeight: '700',
+    flex: 1, color: '#26324A', fontSize: 13, fontWeight: '700',
     textAlign: 'right', writingDirection: 'rtl',
   },
-  chevron: { color: '#8A94A6', fontSize: 15, width: 16, textAlign: 'center' },
+  chevron: { color: '#8A94A6', fontSize: 13, width: 16, textAlign: 'center' },
   textActive: { color: '#0B3FA0' },
   child: {
     flexDirection: 'row', alignItems: 'center', gap: 6,
@@ -488,21 +488,21 @@ const styles = StyleSheet.create({
     marginRight: 26, marginTop: 1,
   },
   childLabel: {
-    flex: 1, color: '#4A5568', fontSize: 14,
+    flex: 1, color: '#4A5568', fontSize: 13,
     textAlign: 'right', writingDirection: 'rtl',
   },
-  childDot: { color: '#B6C2D6', fontSize: 12 },
+  childDot: { color: '#B6C2D6', fontSize: 11 },
   empty: { color: '#718096', textAlign: 'right', marginTop: 14 },
   footer: {
     borderTopColor: '#E8ECF3', borderTopWidth: 1,
     paddingTop: 12, paddingBottom: 16,
   },
   footerUser: {
-    color: '#718096', fontSize: 12, textAlign: 'right',
+    color: '#718096', fontSize: 11, textAlign: 'right',
     writingDirection: 'rtl', marginBottom: 8,
   },
   signOutError: {
-    color: '#C0394B', fontSize: 13, textAlign: 'right',
+    color: '#C0394B', fontSize: 12, textAlign: 'right',
     writingDirection: 'rtl', marginBottom: 8,
   },
   signOutButton: {
@@ -510,5 +510,5 @@ const styles = StyleSheet.create({
     borderRadius: 12, paddingVertical: 13, alignItems: 'center',
   },
   signOutButtonDisabled: { opacity: 0.6 },
-  signOutText: { color: '#B3261E', fontSize: 16, fontWeight: '900' },
+  signOutText: { color: '#B3261E', fontSize: 14, fontWeight: '900' },
 });

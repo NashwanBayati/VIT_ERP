@@ -746,20 +746,20 @@ const styles = StyleSheet.create({
   },
   loginLogo: {
     color: colors.primary,
-    fontSize: 36,
+    fontSize: 30,
     fontWeight: '800',
     textAlign: 'center',
   },
   loginTitle: {
     color: colors.ink,
-    fontSize: 22,
+    fontSize: 19,
     fontWeight: '700',
     marginTop: 16,
     textAlign: 'center',
   },
   loginCaption: {
     color: colors.muted,
-    fontSize: 14,
+    fontSize: 13,
     marginTop: 8,
     textAlign: 'center',
   },
@@ -783,7 +783,7 @@ const styles = StyleSheet.create({
   },
   authModeText: {
     color: colors.muted,
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '600',
   },
   authModeTextActive: {
@@ -795,20 +795,20 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     borderWidth: 1,
     color: colors.ink,
-    fontSize: 16,
+    fontSize: 14,
     marginTop: 16,
     paddingHorizontal: 14,
     paddingVertical: 13,
   },
   loginError: {
     color: '#C0394B',
-    fontSize: 13,
+    fontSize: 12,
     marginTop: 12,
     textAlign: 'right',
   },
   loginNotice: {
     color: colors.green,
-    fontSize: 13,
+    fontSize: 12,
     marginTop: 12,
     textAlign: 'right',
   },
@@ -825,7 +825,7 @@ const styles = StyleSheet.create({
   },
   loginButtonText: {
     color: colors.card,
-    fontSize: 16,
+    fontSize: 14,
     fontWeight: '700',
   },
   changePhoneButton: {
@@ -834,11 +834,11 @@ const styles = StyleSheet.create({
   },
   changePhoneText: {
     color: colors.primary,
-    fontSize: 13,
+    fontSize: 12,
   },
   forgotText: {
     color: colors.primary,
-    fontSize: 15,
+    fontSize: 13,
     fontWeight: '800',
   },
   recoveryBox: {
@@ -849,7 +849,7 @@ const styles = StyleSheet.create({
   },
   loadingText: {
     color: colors.muted,
-    fontSize: 14,
+    fontSize: 13,
     marginTop: 12,
   },
   safeArea: {
@@ -872,12 +872,12 @@ const styles = StyleSheet.create({
   },
   greeting: {
     color: colors.muted,
-    fontSize: 14,
+    fontSize: 13,
     writingDirection: 'rtl',
   },
   userName: {
     color: colors.ink,
-    fontSize: 22,
+    fontSize: 19,
     fontWeight: '700',
     marginTop: 3,
     writingDirection: 'rtl',
@@ -893,7 +893,7 @@ const styles = StyleSheet.create({
     width: 46,
   },
   notificationIcon: {
-    fontSize: 20,
+    fontSize: 18,
   },
   notificationDot: {
     backgroundColor: '#EF5B65',
@@ -914,12 +914,12 @@ const styles = StyleSheet.create({
   },
   date: {
     color: colors.muted,
-    fontSize: 12,
+    fontSize: 11,
     writingDirection: 'rtl',
   },
   logo: {
     color: colors.primary,
-    fontSize: 24,
+    fontSize: 21,
     fontWeight: '800',
     letterSpacing: 1,
   },
@@ -946,7 +946,7 @@ const styles = StyleSheet.create({
     width: 42,
   },
   licenseIconText: {
-    fontSize: 20,
+    fontSize: 18,
   },
   licenseInfo: {
     flex: 1,
@@ -954,19 +954,19 @@ const styles = StyleSheet.create({
   },
   licenseTitle: {
     color: colors.ink,
-    fontSize: 15,
+    fontSize: 13,
     fontWeight: '700',
     writingDirection: 'rtl',
   },
   licenseCaption: {
     color: colors.muted,
-    fontSize: 12,
+    fontSize: 11,
     marginTop: 3,
     writingDirection: 'rtl',
   },
   licenseArrow: {
     color: '#138A4A',
-    fontSize: 26,
+    fontSize: 22,
   },
   summaryTop: {
     alignItems: 'flex-start',
@@ -975,18 +975,18 @@ const styles = StyleSheet.create({
   },
   summaryLabel: {
     color: '#D9E5FF',
-    fontSize: 13,
+    fontSize: 12,
     writingDirection: 'rtl',
   },
   summaryValue: {
     color: colors.card,
-    fontSize: 28,
+    fontSize: 24,
     fontWeight: '800',
     marginTop: 8,
     writingDirection: 'rtl',
   },
   currency: {
-    fontSize: 15,
+    fontSize: 13,
     fontWeight: '500',
   },
   trend: {
@@ -997,7 +997,7 @@ const styles = StyleSheet.create({
   },
   trendText: {
     color: colors.card,
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: '700',
   },
   summaryDivider: {
@@ -1011,7 +1011,7 @@ const styles = StyleSheet.create({
   },
   summaryFootText: {
     color: '#D9E5FF',
-    fontSize: 12,
+    fontSize: 11,
     writingDirection: 'rtl',
   },
   sectionHeader: {
@@ -1023,13 +1023,13 @@ const styles = StyleSheet.create({
   },
   sectionTitle: {
     color: colors.ink,
-    fontSize: 17,
+    fontSize: 15,
     fontWeight: '700',
     writingDirection: 'rtl',
   },
   sectionLink: {
     color: colors.primary,
-    fontSize: 12,
+    fontSize: 11,
     writingDirection: 'rtl',
   },
   moduleGrid: {
@@ -1054,18 +1054,18 @@ const styles = StyleSheet.create({
     width: 38,
   },
   moduleEmoji: {
-    fontSize: 18,
+    fontSize: 16,
   },
   moduleLabel: {
     color: colors.ink,
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: '700',
     marginTop: 12,
     writingDirection: 'rtl',
   },
   moduleCaption: {
     color: colors.muted,
-    fontSize: 11,
+    fontSize: 10,
     marginTop: 4,
     writingDirection: 'rtl',
   },
@@ -1099,7 +1099,7 @@ const styles = StyleSheet.create({
   },
   saleCustomer: {
     color: colors.ink,
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '700',
     writingDirection: 'rtl',
   },
@@ -1111,7 +1111,7 @@ const styles = StyleSheet.create({
   },
   saleAmount: {
     color: colors.green,
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: '700',
     writingDirection: 'rtl',
   },
@@ -1124,7 +1124,7 @@ const styles = StyleSheet.create({
     padding: 14,
   },
   alertIcon: {
-    fontSize: 20,
+    fontSize: 18,
     marginLeft: 10,
   },
   alertText: {
@@ -1132,19 +1132,19 @@ const styles = StyleSheet.create({
   },
   alertTitle: {
     color: '#A85B16',
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '700',
     writingDirection: 'rtl',
   },
   alertCaption: {
     color: '#B77942',
-    fontSize: 11,
+    fontSize: 10,
     marginTop: 3,
     writingDirection: 'rtl',
   },
   alertArrow: {
     color: '#B77942',
-    fontSize: 25,
+    fontSize: 22,
   },
   bottomNav: {
     alignItems: 'center',
@@ -1163,7 +1163,7 @@ const styles = StyleSheet.create({
   },
   navIcon: {
     color: colors.muted,
-    fontSize: 20,
+    fontSize: 18,
   },
   navLabel: {
     color: colors.muted,

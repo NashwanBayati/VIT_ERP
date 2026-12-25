@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import {
-  ActivityIndicator, Image, Pressable, SafeAreaView, ScrollView,
+  ActivityIndicator, Platform, Image, Pressable, SafeAreaView, ScrollView,
   StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import { router } from 'expo-router';
+import { ErpMaskHeader } from '../components/ErpMask';
 import * as ImagePicker from 'expo-image-picker';
 import { uploadCompanyLogo } from './logoImage';
 import { isCompanyAdmin, useCompanySession } from '../session/CompanySession';
@@ -85,13 +86,20 @@ export function ProfileScreen() {
   return (
     <SafeAreaView style={styles.safe}>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <View style={styles.top}>
-          <Pressable accessibilityRole="button" style={styles.back}
-            onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))}>
-            <Text style={styles.backText}>الرئيسية ‹</Text>
-          </Pressable>
-          <Text style={styles.title}>ملف الشركة Profile</Text>
-        </View>
+        <ErpMaskHeader
+          title="🏢 ملف الشركة Profile"
+          actions={[
+            { key: 'save', disabled: !admin || busy, onPress: () => void save() },
+            { key: 'edit', label: 'تعديل اللوجو', disabled: !admin || busy, onPress: () => void pickLogo() },
+            { key: 'print', onPress: () => { if (Platform.OS === 'web') globalThis.print?.(); } },
+          ]}
+          tabs={[
+            { label: 'البيانات الأساسية', active: true },
+            { label: 'العمال والصلاحيات', href: '/workers' },
+            { label: 'المبيعات', href: '/sales?view=invoices' },
+            { label: 'الدعم', href: '/support' },
+          ]}
+        />
 
         {!admin && (
           <View style={styles.card}>
@@ -167,15 +175,15 @@ const styles = StyleSheet.create({
   content: { width: '100%', maxWidth: 720, alignSelf: 'center', paddingHorizontal: 20, paddingTop: 24, paddingBottom: 40 },
   top: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 },
   back: { paddingVertical: 8, paddingRight: 8 },
-  backText: { color: '#246BFD', fontWeight: '700', fontSize: 15 },
-  title: { color: '#14213D', fontSize: 23, fontWeight: '900', textAlign: 'right', writingDirection: 'rtl' },
+  backText: { color: '#246BFD', fontWeight: '700', fontSize: 13 },
+  title: { color: '#14213D', fontSize: 20, fontWeight: '900', textAlign: 'right', writingDirection: 'rtl' },
   card: { backgroundColor: '#FFFFFF', borderRadius: 18, borderColor: '#E8ECF3', borderWidth: 1, padding: 18 },
   logo: { width: 96, height: 96, borderRadius: 16, alignSelf: 'center', marginBottom: 8, backgroundColor: '#EEF2F8' },
   field: { marginTop: 14 },
   label: { color: '#14213D', fontWeight: '700', textAlign: 'right', writingDirection: 'rtl', marginBottom: 6 },
   input: {
     borderWidth: 1, borderColor: '#DDE4EF', borderRadius: 12, paddingHorizontal: 12,
-    paddingVertical: 11, color: '#14213D', textAlign: 'right', fontSize: 16, minHeight: 48,
+    paddingVertical: 11, color: '#14213D', textAlign: 'right', fontSize: 14, minHeight: 48,
   },
   hint: { color: '#718096', textAlign: 'right', writingDirection: 'rtl', lineHeight: 21, marginTop: 16 },
   notice: { color: '#43516A', textAlign: 'right', writingDirection: 'rtl', lineHeight: 22 },
@@ -187,7 +195,7 @@ const styles = StyleSheet.create({
   },
   secondaryText: { color: '#246BFD', fontWeight: '800' },
   primary: { backgroundColor: '#246BFD', borderRadius: 13, padding: 15, alignItems: 'center', marginTop: 18 },
-  primaryText: { color: '#FFFFFF', fontWeight: '900', fontSize: 16 },
+  primaryText: { color: '#FFFFFF', fontWeight: '900', fontSize: 14 },
   disabled: { opacity: 0.55 },
   loading: { marginTop: 30 },
 });

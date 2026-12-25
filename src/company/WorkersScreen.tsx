@@ -4,6 +4,7 @@ import {
   StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import { router } from 'expo-router';
+import { ErpMaskHeader } from '../components/ErpMask';
 import { isCompanyAdmin, useCompanySession } from '../session/CompanySession';
 import {
   NO_PERMISSIONS, PERMISSION_LABELS, ROLE_LABELS,
@@ -133,13 +134,20 @@ export function WorkersScreen() {
   return (
     <SafeAreaView style={styles.safe}>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <View style={styles.top}>
-          <Pressable accessibilityRole="button" style={styles.back}
-            onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))}>
-            <Text style={styles.backText}>الرئيسية ‹</Text>
-          </Pressable>
-          <Text style={styles.title}>العمال والصلاحيات</Text>
-        </View>
+        <ErpMaskHeader
+          title="👷 العمال والصلاحيات"
+          actions={[
+            { key: 'new', label: 'جديد (دعوة)', disabled: !admin, onPress: () => void createInvite() },
+            { key: 'search', label: 'بحث (تحديث)', onPress: () => setAttempt((v) => v + 1) },
+            { key: 'print', onPress: () => { if (Platform.OS === 'web') globalThis.print?.(); } },
+          ]}
+          tabs={[
+            { label: 'العمال', active: true },
+            { label: 'ملف الشركة', href: '/profile' },
+            { label: 'المبيعات', href: '/sales?view=invoices' },
+            { label: 'الدعم', href: '/support' },
+          ]}
+        />
 
         {!admin && (
           <View style={styles.card}>
@@ -347,35 +355,35 @@ const styles = StyleSheet.create({
   content: { width: '100%', maxWidth: 720, alignSelf: 'center', paddingHorizontal: 20, paddingTop: 24, paddingBottom: 40 },
   top: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 },
   back: { paddingVertical: 8, paddingRight: 8 },
-  backText: { color: '#246BFD', fontWeight: '700', fontSize: 15 },
-  title: { color: '#14213D', fontSize: 23, fontWeight: '900', textAlign: 'right', writingDirection: 'rtl' },
-  section: { color: '#14213D', fontSize: 18, fontWeight: '900', textAlign: 'right', writingDirection: 'rtl', marginTop: 22, marginBottom: 10 },
+  backText: { color: '#246BFD', fontWeight: '700', fontSize: 13 },
+  title: { color: '#14213D', fontSize: 20, fontWeight: '900', textAlign: 'right', writingDirection: 'rtl' },
+  section: { color: '#14213D', fontSize: 16, fontWeight: '900', textAlign: 'right', writingDirection: 'rtl', marginTop: 22, marginBottom: 10 },
   card: { backgroundColor: '#FFFFFF', borderRadius: 18, borderColor: '#E8ECF3', borderWidth: 1, padding: 18, marginBottom: 12 },
-  cardTitle: { color: '#14213D', fontSize: 18, fontWeight: '900', textAlign: 'right', writingDirection: 'rtl' },
+  cardTitle: { color: '#14213D', fontSize: 16, fontWeight: '900', textAlign: 'right', writingDirection: 'rtl' },
   hint: { color: '#718096', textAlign: 'right', writingDirection: 'rtl', lineHeight: 21, marginTop: 8 },
   label: { color: '#14213D', fontWeight: '700', textAlign: 'right', writingDirection: 'rtl', marginTop: 16, marginBottom: 6 },
   input: {
     borderWidth: 1, borderColor: '#DDE4EF', borderRadius: 12, paddingHorizontal: 12,
-    paddingVertical: 11, color: '#14213D', textAlign: 'right', fontSize: 16, minHeight: 48,
+    paddingVertical: 11, color: '#14213D', textAlign: 'right', fontSize: 14, minHeight: 48,
   },
-  linkInput: { textAlign: 'left', fontSize: 12 },
+  linkInput: { textAlign: 'left', fontSize: 11 },
   checkRow: { flexDirection: 'row-reverse', alignItems: 'center', gap: 12, paddingVertical: 9 },
   checkBox: {
     width: 28, height: 28, borderRadius: 8, borderWidth: 2, borderColor: '#B6C2D6',
     alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFFFFF',
   },
   checkBoxOn: { backgroundColor: '#246BFD', borderColor: '#246BFD' },
-  checkMark: { color: '#FFFFFF', fontWeight: '900', fontSize: 16 },
+  checkMark: { color: '#FFFFFF', fontWeight: '900', fontSize: 14 },
   checkText: { flex: 1 },
   checkLabel: { color: '#14213D', fontWeight: '800', textAlign: 'right', writingDirection: 'rtl' },
-  checkCaption: { color: '#718096', fontSize: 12, textAlign: 'right', writingDirection: 'rtl', marginTop: 2 },
-  memberName: { color: '#14213D', fontSize: 16, fontWeight: '900', textAlign: 'right', writingDirection: 'rtl' },
+  checkCaption: { color: '#718096', fontSize: 11, textAlign: 'right', writingDirection: 'rtl', marginTop: 2 },
+  memberName: { color: '#14213D', fontSize: 14, fontWeight: '900', textAlign: 'right', writingDirection: 'rtl' },
   meta: { color: '#4A5568', textAlign: 'right', writingDirection: 'rtl', marginTop: 6, lineHeight: 20 },
   notice: { color: '#43516A', textAlign: 'right', writingDirection: 'rtl', lineHeight: 22 },
   error: { color: '#B3261E', textAlign: 'right', writingDirection: 'rtl', marginBottom: 12, lineHeight: 21 },
   success: { color: '#12805C', fontWeight: '700', textAlign: 'right', writingDirection: 'rtl', marginBottom: 12, lineHeight: 21 },
   primary: { backgroundColor: '#246BFD', borderRadius: 13, padding: 15, alignItems: 'center', marginTop: 16 },
-  primaryText: { color: '#FFFFFF', fontWeight: '900', fontSize: 16 },
+  primaryText: { color: '#FFFFFF', fontWeight: '900', fontSize: 14 },
   secondary: { backgroundColor: '#E8F0FF', borderRadius: 12, padding: 13, alignItems: 'center', marginTop: 10 },
   secondaryText: { color: '#246BFD', fontWeight: '800' },
   danger: { backgroundColor: '#FDECEA', borderRadius: 12, padding: 13, alignItems: 'center', marginTop: 10 },

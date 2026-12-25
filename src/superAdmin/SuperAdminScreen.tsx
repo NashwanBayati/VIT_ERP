@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import {
-  ActivityIndicator, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View,
+  ActivityIndicator, Platform, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import { router } from 'expo-router';
+import { ErpMaskHeader } from '../components/ErpMask';
 import { useCompanySession } from '../session/CompanySession';
 import {
   superAdminRepository, type CompanyLicense, type Pricing,
@@ -107,13 +108,18 @@ export function SuperAdminScreen() {
   return (
     <SafeAreaView style={styles.safe}>
       <ScrollView contentContainerStyle={styles.content}>
-        <View style={styles.top}>
-          <Pressable accessibilityRole="button" style={styles.back}
-            onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))}>
-            <Text style={styles.backText}>الرئيسية ‹</Text>
-          </Pressable>
-          <Text style={styles.title}>👑 Super Admin — تراخيص VIT</Text>
-        </View>
+        <ErpMaskHeader
+          title="👑 Super Admin — تراخيص VIT"
+          actions={[
+            { key: 'search', label: 'بحث (تحديث)', onPress: () => setAttempt((v) => v + 1) },
+            { key: 'print', onPress: () => { if (Platform.OS === 'web') globalThis.print?.(); } },
+          ]}
+          tabs={[
+            { label: 'الشركات والتراخيص', active: true },
+            { label: 'رسائل الدعم', href: '/support' },
+            { label: 'المبيعات', href: '/sales?view=invoices' },
+          ]}
+        />
         {allowed === null && <ActivityIndicator color="#246BFD" style={styles.loading} />}
         {allowed === false && (
           <View style={styles.card}>
@@ -253,26 +259,26 @@ const styles = StyleSheet.create({
   content: { width: '100%', maxWidth: 760, alignSelf: 'center', paddingHorizontal: 18, paddingTop: 24, paddingBottom: 40 },
   top: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 },
   back: { paddingVertical: 8, paddingRight: 8 },
-  backText: { color: '#246BFD', fontWeight: '700', fontSize: 15 },
-  title: { color: '#14213D', fontSize: 21, fontWeight: '900', textAlign: 'right', writingDirection: 'rtl' },
+  backText: { color: '#246BFD', fontWeight: '700', fontSize: 13 },
+  title: { color: '#14213D', fontSize: 19, fontWeight: '900', textAlign: 'right', writingDirection: 'rtl' },
   card: { backgroundColor: '#FFFFFF', borderRadius: 18, borderColor: '#E8ECF3', borderWidth: 1, padding: 16, marginBottom: 12 },
   supportThread: { borderTopColor: '#E8ECF3', borderTopWidth: 1, paddingTop: 12, marginTop: 12 },
-  companyName: { color: '#14213D', fontSize: 16, fontWeight: '900', textAlign: 'right' },
+  companyName: { color: '#14213D', fontSize: 14, fontWeight: '900', textAlign: 'right' },
   supportInput: {
     borderWidth: 1, borderColor: '#DDE4EF', borderRadius: 12, padding: 12,
-    color: '#14213D', textAlign: 'right', fontSize: 16, minHeight: 64,
+    color: '#14213D', textAlign: 'right', fontSize: 14, minHeight: 64,
     textAlignVertical: 'top', marginTop: 10, marginBottom: 10,
   },
-  cardTitle: { color: '#14213D', fontSize: 16, fontWeight: '900', textAlign: 'right', writingDirection: 'rtl', marginBottom: 8 },
+  cardTitle: { color: '#14213D', fontSize: 14, fontWeight: '900', textAlign: 'right', writingDirection: 'rtl', marginBottom: 8 },
   line: { color: '#43516A', textAlign: 'right', writingDirection: 'rtl', lineHeight: 22 },
-  note: { color: '#8A94A6', fontSize: 12, textAlign: 'right', writingDirection: 'rtl', lineHeight: 18, marginBottom: 12 },
+  note: { color: '#8A94A6', fontSize: 11, textAlign: 'right', writingDirection: 'rtl', lineHeight: 18, marginBottom: 12 },
   notice: { color: '#43516A', textAlign: 'right', writingDirection: 'rtl', lineHeight: 22 },
   success: { color: '#12805C', fontWeight: '700', textAlign: 'right', writingDirection: 'rtl', marginBottom: 12 },
   row: { flexDirection: 'row-reverse', gap: 10, marginTop: 12, alignItems: 'flex-end' },
   field: { alignItems: 'stretch' },
-  fieldLabel: { color: '#43516A', fontSize: 12, fontWeight: '700', textAlign: 'right', writingDirection: 'rtl', marginBottom: 5 },
+  fieldLabel: { color: '#43516A', fontSize: 11, fontWeight: '700', textAlign: 'right', writingDirection: 'rtl', marginBottom: 5 },
   priceLine: { color: '#12805C', fontWeight: '800', textAlign: 'right', writingDirection: 'rtl', lineHeight: 22, marginTop: 10 },
-  input: { width: 90, borderWidth: 1, borderColor: '#DDE4EF', borderRadius: 12, paddingHorizontal: 10, paddingVertical: 11, color: '#14213D', textAlign: 'center', fontSize: 16 },
+  input: { width: 90, borderWidth: 1, borderColor: '#DDE4EF', borderRadius: 12, paddingHorizontal: 10, paddingVertical: 11, color: '#14213D', textAlign: 'center', fontSize: 14 },
   primary: { flex: 1, backgroundColor: '#246BFD', borderRadius: 12, alignItems: 'center', justifyContent: 'center', padding: 13 },
   primaryText: { color: '#FFFFFF', fontWeight: '900' },
   loading: { marginTop: 30 },

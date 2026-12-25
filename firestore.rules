@@ -314,7 +314,7 @@ service cloud.firestore {
           'warehouseName', 'status', 'items', 'subtotal', 'discount', 'total',
           'paidAmount', 'remainingAmount', 'cashAmount', 'creditAmount', 'createdBy',
           'soldAt', 'createdAt', 'updatedAt', 'dueDate', 'tipAmount', 'servedByName',
-          'stockOverrideApproved', 'stockOverrideBy'
+          'stockOverrideApproved', 'stockOverrideBy', 'invoiceDate', 'paymentMethod', 'note'
         ])
         && data.keys().hasAll([
           'companyId', 'invoiceNumber', 'customerName', 'warehouseId', 'warehouseName',
@@ -348,6 +348,11 @@ service cloud.firestore {
         && (data.remainingAmount == 0 || 'customerId' in data)
         && data.createdBy == request.auth.uid
         && (!('dueDate' in data) || (data.dueDate is timestamp && data.remainingAmount > 0))
+        && (!('invoiceDate' in data) || data.invoiceDate is timestamp)
+        && (!('paymentMethod' in data)
+            || data.paymentMethod in ['cash', 'transfer', 'debt'])
+        && (data.get('paymentMethod', 'cash') != 'debt' || data.paidAmount == 0)
+        && optionalText(data, 'note', 500)
         && (!('tipAmount' in data) || amount(data, 'tipAmount'))
         && optionalText(data, 'servedByName', 120)
         && (!('stockOverrideApproved' in data) || (
@@ -655,7 +660,7 @@ service cloud.firestore {
           && request.resource.data.keys().hasOnly([
             'status', 'tempNumber', 'warehouseId', 'warehouseName', 'customerId',
             'customerName', 'items', 'itemsSnapshot', 'discount', 'paidAmount',
-            'total', 'dueDateMs', 'allowStockOverride', 'createdBy', 'createdByName', 'clientCreatedAt',
+            'total', 'dueDateMs', 'invoiceDateMs', 'allowStockOverride', 'paymentMethod', 'note', 'createdBy', 'createdByName', 'clientCreatedAt',
             'createdAt', 'updatedAt'])
           && request.resource.data.status == 'pending'
           && request.resource.data.tempNumber is string
@@ -667,6 +672,9 @@ service cloud.firestore {
           && request.resource.data.discount >= 0
           && request.resource.data.paidAmount is int
           && request.resource.data.paidAmount >= 0
+          && (!('paymentMethod' in request.resource.data)
+              || request.resource.data.paymentMethod in ['cash', 'transfer', 'debt'])
+          && optionalText(request.resource.data, 'note', 500)
           && request.resource.data.createdBy == request.auth.uid
           && request.resource.data.clientCreatedAt is int;
         allow update: if (canSell(companyId) || isCompanyAdmin(companyId))
@@ -701,8 +709,18 @@ service cloud.firestore {
         allow create: if hasPerm(companyId, 'expenses')
           && request.resource.data.keys().hasOnly([
             'title', 'amount', 'category', 'note', 'createdBy',
-            'createdAt', 'updatedAt'
+            'createdAt', 'updatedAt', 'recurrence', 'intervalDays',
+            'startDate', 'occurrenceDate', 'recurringFrom'
           ])
+          && (!('recurrence' in request.resource.data)
+            || request.resource.data.recurrence in ['once', 'weekly', 'monthly', 'custom'])
+          && (!('intervalDays' in request.resource.data)
+            || (request.resource.data.intervalDays is int
+              && request.resource.data.intervalDays >= 1
+              && request.resource.data.intervalDays <= 3650))
+          && (!('startDate' in request.resource.data) || request.resource.data.startDate is timestamp)
+          && (!('occurrenceDate' in request.resource.data) || request.resource.data.occurrenceDate is timestamp)
+          && optionalText(request.resource.data, 'recurringFrom', 150)
           && requiredText(request.resource.data, 'title', 160)
           && amount(request.resource.data, 'amount')
           && request.resource.data.amount > 0
@@ -759,7 +777,7 @@ service cloud.firestore {
 
       match /sequences/{sequenceId} {
         allow read: if sequenceId in ['products', 'sales'] && isMember(companyId);
-        allow create: if (sequenceId == 'products' && hasPerm(companyId, 'products')
+        allow create: if (sequenceId == 'products' && (hasPerm(companyId, 'products') || canSell(companyId))
             && request.resource.data.keys().hasOnly(['lastNumber', 'productId'])
             && request.resource.data.lastNumber == 100 && validSequenceWrite(companyId))
           || (sequenceId == 'sales' && canSell(companyId)
@@ -767,7 +785,7 @@ service cloud.firestore {
             && request.resource.data.lastNumber == 1000
             && request.resource.data.saleId is string
             && existsAfter(/databases/$(database)/documents/companies/$(companyId)/sales/$(request.resource.data.saleId)));
-        allow update: if (sequenceId == 'products' && hasPerm(companyId, 'products')
+        allow update: if (sequenceId == 'products' && (hasPerm(companyId, 'products') || canSell(companyId))
             && request.resource.data.keys().hasOnly(['lastNumber', 'productId'])
             && request.resource.data.lastNumber == resource.data.lastNumber + 1 && validSequenceWrite(companyId))
           || (sequenceId == 'sales' && canSell(companyId)
@@ -780,7 +798,8 @@ service cloud.firestore {
 
       match /products/{productId} {
         allow read: if isMember(companyId) || isSuperAdmin();
-        allow create: if hasPerm(companyId, 'products')
+        // A seller may add a new product from the invoice screen.
+        allow create: if (hasPerm(companyId, 'products') || canSell(companyId))
           && request.resource.data.keys().hasOnly([
             'name', 'itemType', 'unit', 'barcode', 'description', 'notes', 'categoryId',
             'purchasePrice', 'salePrice', 'minimumStock', 'status', 'sku',
@@ -808,7 +827,9 @@ service cloud.firestore {
         allow read: if kind in ['customers', 'suppliers', 'warehouses']
           && isMember(companyId);
         allow create: if kind in ['customers', 'suppliers', 'warehouses']
-          && hasPerm(companyId, kind == 'warehouses' ? 'inventory' : kind)
+          && (hasPerm(companyId, kind == 'warehouses' ? 'inventory' : kind)
+            // A seller may add a new customer by name from the invoice screen.
+            || (kind == 'customers' && canSell(companyId)))
           && request.resource.data.keys().hasOnly(masterKeys(kind).concat(
             kind == 'customers' ? ['createdAt', 'updatedAt', 'createdBy'] : ['createdAt', 'updatedAt']
           ))

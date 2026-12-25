@@ -58,7 +58,7 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   itemActive: { backgroundColor: '#E8F0FF' },
-  icon: { fontSize: 21 },
-  label: { color: '#718096', fontSize: 11, fontWeight: '700' },
+  icon: { fontSize: 19 },
+  label: { color: '#718096', fontSize: 10, fontWeight: '700' },
   labelActive: { color: '#246BFD' },
 });

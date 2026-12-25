@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, Image, Pressable, SafeAreaView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, FlatList, Image, Platform, Pressable, SafeAreaView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { router } from 'expo-router';
 import * as ImagePicker from 'expo-image-picker';
 import { useCompanySession } from '../session/CompanySession';
@@ -8,6 +8,7 @@ import { emptyProduct, ProductValidationError, validateProduct, type ProductInpu
 import { deleteProductImage, loadProductImage, uploadProductImage } from './productImages';
 import { productRepository, type CategoryRecord, type ProductRecord } from './repository';
 import { matchesSearch } from '../searchText';
+import { ErpMaskHeader, ErpRecordNav, ErpTabs } from '../components/ErpMask';
 
 // Keep in sync with the deployed Firestore and Storage rules.
 const PRODUCT_WRITES_ENABLED = true;
@@ -76,6 +77,8 @@ export function ProductScreen() {
   const generation = useRef(0);
   const mounted = useRef(false);
   const listRef = useRef<FlatList<ProductRecord>>(null);
+  const searchRef = useRef<TextInput>(null);
+  const [tab, setTab] = useState<'basic' | 'stock' | 'movements' | 'sales'>('basic');
 
   useEffect(() => {
     let active = true;
@@ -201,10 +204,37 @@ export function ProductScreen() {
   const currentRecord = visibleRecords[safeIndex];
   const header = (
     <>
-      <View style={styles.top}>
-        <Button label="الرئيسية ‹" onPress={() => router.canGoBack() ? router.back() : router.replace('/')} secondary />
-        <Text style={styles.title}>المنتجات</Text>
-      </View>
+      <ErpMaskHeader
+        title="📦 المنتجات"
+        actions={[
+          { key: 'new', disabled: !canEdit || state !== 'ready' || !PRODUCT_WRITES_ENABLED,
+            onPress: () => startEditing() },
+          { key: 'save', disabled: !form || saving, onPress: () => void save() },
+          { key: 'edit', disabled: !canEdit || !currentRecord,
+            onPress: () => { if (currentRecord) startEditing(currentRecord); } },
+          { key: 'delete', label: 'حذف (تعطيل)', disabled: !canEdit || !currentRecord,
+            onPress: () => {
+              if (!currentRecord) return;
+              startEditing(currentRecord);
+              setForm({ ...currentRecord.input, status: 'inactive' });
+              setMessage('الحذف النهائي ممنوع لحماية الفواتير. راجع الحالة «غير نشط» واضغط حفظ للتعطيل.');
+            } },
+          { key: 'search', onPress: () => {
+              listRef.current?.scrollToOffset({ offset: 0, animated: true });
+              searchRef.current?.focus();
+            } },
+          { key: 'print', onPress: () => {
+              if (Platform.OS === 'web') globalThis.print?.();
+              else Alert.alert('طباعة', 'الطباعة من نسخة الويب، أو شارك الفاتورة PDF من خانة المبيعات.');
+            } },
+        ]}
+        tabs={[
+          { label: 'البيانات الأساسية', active: tab === 'basic', onPress: () => setTab('basic') },
+          { label: 'المخزون', active: tab === 'stock', onPress: () => setTab('stock') },
+          { label: 'حركات المنتج', active: tab === 'movements', onPress: () => setTab('movements') },
+          { label: 'المبيعات', active: tab === 'sales', onPress: () => setTab('sales') },
+        ]}
+      />
       <Text style={styles.muted}>بيانات الشركة الحالية فقط. رقم الصنف يُنشأ تلقائياً، والمخزون سيُربط لاحقاً.</Text>
       {!PRODUCT_WRITES_ENABLED && <Text style={styles.notice}>الحفظ والصور غير مفعّلين حتى مراجعة ونشر قواعد الحماية.</Text>}
       {state === 'ready' && !canEdit && <Text style={styles.notice}>صلاحيتك تتيح عرض البيانات فقط.</Text>}
@@ -255,7 +285,7 @@ export function ProductScreen() {
       {state === 'loading' && <ActivityIndicator style={styles.loading} color="#246BFD" />}
       {state === 'error' && <View style={styles.card}><Text style={styles.error}>تعذر تحميل المنتجات أو التصنيفات. تحقق من الاتصال والصلاحيات.</Text><Button label="إعادة المحاولة" onPress={refresh} secondary /></View>}
       {state === 'ready' && records.length > 0 && (
-        <TextInput accessibilityLabel="بحث عن منتج" value={search}
+        <TextInput ref={searchRef} accessibilityLabel="بحث عن منتج" value={search}
           onChangeText={(text) => { setSearch(text); setIndex(0); }}
           placeholder="🔎 ابحث بالاسم أو SKU أو الباركود أو ID أو المخزن"
           placeholderTextColor="#718096" style={styles.searchInput} />
@@ -290,27 +320,17 @@ export function ProductScreen() {
           ];
           return (
           <View style={styles.bigCard} accessibilityLabel="بطاقة منتج موحدة">
-            <View style={styles.navRow}>
-              <Pressable accessibilityRole="button" accessibilityLabel="المنتج التالي"
-                disabled={safeIndex >= visibleRecords.length - 1 && !nextId}
-                onPress={() => {
-                  if (safeIndex < visibleRecords.length - 1) setIndex(safeIndex + 1);
-                  else void loadMore().then(() => setIndex(safeIndex + 1));
-                }}
-                style={[styles.nextButton,
-                  safeIndex >= visibleRecords.length - 1 && !nextId && styles.disabled]}>
-                <Text style={styles.nextButtonText}>التالي Next ›</Text>
-              </Pressable>
-              <Text style={styles.counter}>
-                {visibleRecords.length > 0 ? `${safeIndex + 1} من ${visibleRecords.length}` : '0'}
-              </Text>
-              <Pressable accessibilityRole="button" accessibilityLabel="المنتج السابق"
-                disabled={safeIndex <= 0}
-                onPress={() => setIndex(Math.max(0, safeIndex - 1))}
-                style={[styles.prevButton, safeIndex <= 0 && styles.disabled]}>
-                <Text style={styles.secondaryText}>‹ السابق</Text>
-              </Pressable>
-            </View>
+            <ErpRecordNav
+              index={safeIndex}
+              total={visibleRecords.length}
+              recordId={`${item.id} · SKU ${item.sku}`}
+              hasMore={!!nextId}
+              onPrev={() => setIndex(Math.max(0, safeIndex - 1))}
+              onNext={() => {
+                if (safeIndex < visibleRecords.length - 1) setIndex(safeIndex + 1);
+                else void loadMore().then(() => setIndex(safeIndex + 1));
+              }}
+            />
             <View style={styles.idRow}>
               <Text style={[styles.statusPill, item.input.status === 'active' ? styles.statusActive : styles.statusInactive]}>
                 {item.input.status === 'active' ? '● متاح' : '● غير نشط'}
@@ -363,6 +383,47 @@ export function ProductScreen() {
                 </View>
               ))}
             </View>
+            {tab === 'stock' && (
+              <View style={styles.warehouseBox}>
+                <Text style={styles.warehouseTitle}>🏬 المخزون حسب المخزن</Text>
+                {isService
+                  ? <Text style={styles.muted}>خدمة بدون مخزون.</Text>
+                  : stockEntries.map((entry) => (
+                    <View key={entry.name} style={styles.warehouseRow}>
+                      <Text style={styles.warehouseQty}>{formatNumber(entry.quantity)} {item.input.unit}</Text>
+                      <Text style={styles.warehouseName}>{entry.name}</Text>
+                    </View>
+                  ))}
+                <ErpTabs tabs={[
+                  { label: 'إدخال كمية مخزون', href: '/sales?view=stock' },
+                  { label: 'المخازن', href: '/master-data/warehouses' },
+                ]} />
+              </View>
+            )}
+            {tab === 'movements' && (
+              <View style={styles.warehouseBox}>
+                <Text style={styles.warehouseTitle}>🔁 حركات المنتج</Text>
+                <Text style={styles.muted}>
+                  الحركات تُسجّل تلقائياً عند البيع وإدخال المخزون والإرجاع، وتظهر أثرها
+                  بالمخزون حسب المخزن. افتح إدخال المخزون أو الفواتير لمتابعتها.
+                </Text>
+                <ErpTabs tabs={[
+                  { label: 'إدخال مخزون', href: '/sales?view=stock' },
+                  { label: 'الفواتير', href: '/sales?view=invoices' },
+                ]} />
+              </View>
+            )}
+            {tab === 'sales' && (
+              <View style={styles.warehouseBox}>
+                <Text style={styles.warehouseTitle}>🧾 مبيعات المنتج</Text>
+                <Text style={styles.muted}>بيع هذا المنتج من فاتورة جديدة، أو راجع الفواتير الأخيرة.</Text>
+                <ErpTabs tabs={[
+                  { label: 'فاتورة بيع جديدة', href: '/sales?view=new' },
+                  { label: 'الفواتير الأخيرة', href: '/sales?view=invoices' },
+                  { label: 'ديون الزبائن', href: '/debts' },
+                ]} />
+              </View>
+            )}
             {canEdit && <Button label="✏️ تعديل المنتج" onPress={() => startEditing(item)} disabled={!PRODUCT_WRITES_ENABLED} />}
           </View>
           );
@@ -377,9 +438,9 @@ const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: '#F6F8FC' },
   content: { width: '100%', maxWidth: 720, alignSelf: 'center', paddingHorizontal: 20, paddingTop: 24, paddingBottom: 36 },
   top: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  title: { color: '#14213D', fontSize: 23, fontWeight: '800', textAlign: 'right', writingDirection: 'rtl' },
+  title: { color: '#14213D', fontSize: 20, fontWeight: '800', textAlign: 'right', writingDirection: 'rtl' },
   card: { backgroundColor: '#fff', borderRadius: 16, padding: 16, marginTop: 14 },
-  cardTitle: { color: '#14213D', fontSize: 19, fontWeight: '700', textAlign: 'right' },
+  cardTitle: { color: '#14213D', fontSize: 17, fontWeight: '700', textAlign: 'right' },
   label: { color: '#263853', fontWeight: '600', textAlign: 'right', marginTop: 12, marginBottom: 5 },
   input: { borderWidth: 1, borderColor: '#D8E0EB', borderRadius: 10, padding: 10, color: '#14213D', textAlign: 'right' },
   options: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 6 },
@@ -396,7 +457,7 @@ const styles = StyleSheet.create({
   image: { width: 120, height: 120, borderRadius: 10, alignSelf: 'flex-end', marginTop: 10 },
   searchInput: {
     borderWidth: 1, borderColor: '#D8E0EB', borderRadius: 12, padding: 13,
-    color: '#14213D', textAlign: 'right', fontSize: 16,
+    color: '#14213D', textAlign: 'right', fontSize: 14,
     backgroundColor: '#FFFFFF', marginTop: 14,
   },
   navRow: {
@@ -407,43 +468,43 @@ const styles = StyleSheet.create({
     backgroundColor: '#246BFD', borderRadius: 12,
     paddingHorizontal: 20, paddingVertical: 13,
   },
-  nextButtonText: { color: '#FFFFFF', fontWeight: '900', fontSize: 16 },
+  nextButtonText: { color: '#FFFFFF', fontWeight: '900', fontSize: 14 },
   prevButton: {
     backgroundColor: '#EEF4FF', borderRadius: 12,
     paddingHorizontal: 16, paddingVertical: 13,
   },
-  counter: { color: '#43516A', fontWeight: '800', fontSize: 15 },
+  counter: { color: '#43516A', fontWeight: '800', fontSize: 13 },
 
   bigCard: { backgroundColor: '#fff', borderRadius: 22, padding: 16, marginTop: 14, borderWidth: 1, borderColor: '#E3EBF7', shadowColor: '#246BFD', shadowOpacity: 0.08, shadowRadius: 14, shadowOffset: { width: 0, height: 6 }, elevation: 3 },
   idRow: { flexDirection: 'row-reverse', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 12 },
-  statusPill: { fontWeight: '800', fontSize: 14, overflow: 'hidden', borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6 },
+  statusPill: { fontWeight: '800', fontSize: 13, overflow: 'hidden', borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6 },
   statusActive: { color: '#0B7A43', backgroundColor: '#E4F7EC' },
   statusInactive: { color: '#B3261E', backgroundColor: '#FDECEA' },
-  idPill: { color: '#43516A', backgroundColor: '#EEF4FF', fontWeight: '700', fontSize: 12, overflow: 'hidden', borderRadius: 999, paddingHorizontal: 10, paddingVertical: 6 },
+  idPill: { color: '#43516A', backgroundColor: '#EEF4FF', fontWeight: '700', fontSize: 11, overflow: 'hidden', borderRadius: 999, paddingHorizontal: 10, paddingVertical: 6 },
   hero: { flexDirection: 'row-reverse', gap: 12 },
   heroImage: { flex: 1.25, minHeight: 190, backgroundColor: '#EEF5FF', borderRadius: 18, alignItems: 'center', justifyContent: 'center', padding: 10 },
-  heroEmoji: { fontSize: 92 },
+  heroEmoji: { fontSize: 64 },
   imageLarge: { width: '100%', height: 190, borderRadius: 14 },
   heroSide: { flex: 1, gap: 12 },
   priceBox: { backgroundColor: '#246BFD', borderRadius: 18, padding: 14, flex: 1, justifyContent: 'center' },
-  priceLabel: { color: '#DCE9FF', fontWeight: '800', fontSize: 15, textAlign: 'right' },
-  priceValue: { color: '#FFFFFF', fontWeight: '900', fontSize: 27, textAlign: 'right', marginTop: 4 },
+  priceLabel: { color: '#DCE9FF', fontWeight: '800', fontSize: 13, textAlign: 'right' },
+  priceValue: { color: '#FFFFFF', fontWeight: '900', fontSize: 23, textAlign: 'right', marginTop: 4 },
   stockBox: { backgroundColor: '#F4F8FF', borderWidth: 1, borderColor: '#DCE9FF', borderRadius: 18, padding: 14, flex: 1, justifyContent: 'center' },
-  stockLabel: { color: '#43516A', fontWeight: '800', fontSize: 15, textAlign: 'right' },
-  stockValue: { color: '#14213D', fontWeight: '900', fontSize: 24, textAlign: 'right', marginTop: 4 },
-  stockState: { fontWeight: '800', fontSize: 14, textAlign: 'right', marginTop: 4 },
+  stockLabel: { color: '#43516A', fontWeight: '800', fontSize: 13, textAlign: 'right' },
+  stockValue: { color: '#14213D', fontWeight: '900', fontSize: 21, textAlign: 'right', marginTop: 4 },
+  stockState: { fontWeight: '800', fontSize: 13, textAlign: 'right', marginTop: 4 },
   stockOk: { color: '#0B7A43' },
   stockLow: { color: '#B3261E' },
-  bigName: { color: '#14213D', fontSize: 25, fontWeight: '900', textAlign: 'right', marginTop: 16 },
-  bigSubtitle: { color: '#718096', fontSize: 16, fontWeight: '700', textAlign: 'right', marginTop: 4 },
+  bigName: { color: '#14213D', fontSize: 22, fontWeight: '900', textAlign: 'right', marginTop: 16 },
+  bigSubtitle: { color: '#718096', fontSize: 14, fontWeight: '700', textAlign: 'right', marginTop: 4 },
   warehouseBox: { backgroundColor: '#F8FAFF', borderRadius: 16, padding: 14, marginTop: 14 },
-  warehouseTitle: { color: '#14213D', fontWeight: '900', fontSize: 16, textAlign: 'right', marginBottom: 8 },
+  warehouseTitle: { color: '#14213D', fontWeight: '900', fontSize: 14, textAlign: 'right', marginBottom: 8 },
   warehouseRow: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 5, borderTopWidth: 1, borderTopColor: '#E8EEF7' },
-  warehouseName: { color: '#43516A', fontSize: 15, fontWeight: '700', textAlign: 'right', flex: 1 },
-  warehouseQty: { color: '#14213D', fontSize: 15, fontWeight: '900' },
+  warehouseName: { color: '#43516A', fontSize: 13, fontWeight: '700', textAlign: 'right', flex: 1 },
+  warehouseQty: { color: '#14213D', fontSize: 13, fontWeight: '900' },
   tileGrid: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 10, marginTop: 14 },
   tile: { width: '48%', flexGrow: 1, backgroundColor: '#F8FAFF', borderWidth: 1, borderColor: '#E8EEF7', borderRadius: 16, padding: 14, alignItems: 'flex-end' },
-  tileIcon: { fontSize: 26, marginBottom: 6 },
-  tileLabel: { color: '#718096', fontSize: 13, fontWeight: '800', textAlign: 'right' },
-  tileValue: { color: '#14213D', fontSize: 17, fontWeight: '900', textAlign: 'right', marginTop: 3 },
+  tileIcon: { fontSize: 22, marginBottom: 6 },
+  tileLabel: { color: '#718096', fontSize: 12, fontWeight: '800', textAlign: 'right' },
+  tileValue: { color: '#14213D', fontSize: 15, fontWeight: '900', textAlign: 'right', marginTop: 3 },
 });

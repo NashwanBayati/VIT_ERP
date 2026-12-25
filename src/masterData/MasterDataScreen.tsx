@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, Pressable, SafeAreaView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, FlatList, Platform, Pressable, SafeAreaView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useCompanySession } from '../session/CompanySession';
 import { definitions, emptyForm, MasterValidationError, type FormValues, type MasterKind } from './definitions';
 import { MASTER_DATA_WRITES_ENABLED, masterDataRepository, type MasterRecord } from './repository';
 import { matchesSearch } from '../searchText';
+import { ErpMaskHeader, ErpRecordNav } from '../components/ErpMask';
 
 type LoadState = 'loading' | 'ready' | 'error';
 
@@ -44,6 +45,7 @@ export function MasterDataScreen({ kind }: { kind: MasterKind }) {
   const mounted = useRef(false);
   const generation = useRef(0);
   const listRef = useRef<FlatList<MasterRecord>>(null);
+  const searchRef = useRef<TextInput>(null);
 
   useEffect(() => {
     let active = true;
@@ -145,12 +147,56 @@ export function MasterDataScreen({ kind }: { kind: MasterKind }) {
 
   const header = (
     <>
-      <View style={styles.top}>
-        <Pressable accessibilityRole="button" onPress={() => router.canGoBack() ? router.back() : router.replace('/')} style={styles.back}>
-          <Text style={styles.backText}>الرئيسية ‹</Text>
-        </Pressable>
-        <Text style={styles.pageTitle}>{definition.icon} {definition.title}</Text>
-      </View>
+      <ErpMaskHeader
+        title={`${definition.icon} ${definition.title}`}
+        actions={[
+          { key: 'new', disabled: !canEdit || loadState !== 'ready',
+            onPress: () => { setEditingId(undefined); setForm(emptyForm(kind)); setMessage(null); } },
+          { key: 'save', disabled: !form || saving, onPress: () => void save() },
+          { key: 'edit', disabled: !canEdit || !currentRecord || currentRecord.incomplete,
+            onPress: () => {
+              if (!currentRecord) return;
+              setEditingId(currentRecord.id);
+              setForm({ ...currentRecord.values });
+              setMessage(null);
+            } },
+          { key: 'delete', label: 'حذف (تعطيل)', disabled: !canEdit || !currentRecord || currentRecord.incomplete,
+            onPress: () => {
+              if (!currentRecord) return;
+              setEditingId(currentRecord.id);
+              setForm({ ...currentRecord.values, status: 'inactive' });
+              setMessage('الحذف النهائي ممنوع لحماية الفواتير. راجع الحالة «غير نشط» واضغط حفظ للتعطيل.');
+            } },
+          { key: 'search', onPress: () => {
+              listRef.current?.scrollToOffset({ offset: 0, animated: true });
+              searchRef.current?.focus();
+            } },
+          { key: 'print', onPress: () => {
+              if (Platform.OS === 'web') globalThis.print?.();
+              else Alert.alert('طباعة', 'الطباعة من نسخة الويب، أو شارك الفاتورة PDF من خانة المبيعات.');
+            } },
+        ]}
+        tabs={kind === 'customers'
+          ? [
+            { label: 'البيانات الأساسية', active: true },
+            { label: 'الديون', href: '/debts' },
+            { label: 'المبيعات', href: '/sales?view=invoices' },
+            { label: 'فاتورة جديدة', href: '/sales?view=new' },
+          ]
+          : kind === 'warehouses'
+            ? [
+              { label: 'البيانات الأساسية', active: true },
+              { label: 'المخزون', href: '/sales?view=stock' },
+              { label: 'المنتجات', href: '/master-data/products' },
+              { label: 'المبيعات', href: '/sales?view=invoices' },
+            ]
+            : [
+              { label: 'البيانات الأساسية', active: true },
+              { label: 'المنتجات', href: '/master-data/products' },
+              { label: 'المصروفات', href: '/expenses' },
+              { label: 'المخزون', href: '/sales?view=stock' },
+            ]}
+      />
       <Text style={styles.intro}>بيانات الشركة الحالية فقط</Text>
       {kind === 'warehouses' && (
         <Text style={styles.notice}>المخازن معرّفة بشكل مستقل؛ كميات المخزون وحركات البيع والشراء ستُربط في المرحلة التالية.</Text>
@@ -217,6 +263,7 @@ export function MasterDataScreen({ kind }: { kind: MasterKind }) {
       )}
       {loadState === 'ready' && records.length > 0 && (
         <TextInput
+          ref={searchRef}
           accessibilityLabel="بحث في السجلات"
           value={search}
           onChangeText={(text) => { setSearch(text); setIndex(0); }}
@@ -258,27 +305,17 @@ export function MasterDataScreen({ kind }: { kind: MasterKind }) {
           }
           return (
           <View style={styles.bigCard} accessibilityLabel="بطاقة سجل موحدة">
-            <View style={styles.navRow}>
-              <Pressable accessibilityRole="button" accessibilityLabel="السجل التالي"
-                disabled={safeIndex >= visibleRecords.length - 1 && !nextId}
-                onPress={() => {
-                  if (safeIndex < visibleRecords.length - 1) setIndex(safeIndex + 1);
-                  else void loadMore().then(() => setIndex(safeIndex + 1));
-                }}
-                style={[styles.nextButton,
-                  safeIndex >= visibleRecords.length - 1 && !nextId && styles.disabled]}>
-                <Text style={styles.nextButtonText}>التالي Next ›</Text>
-              </Pressable>
-              <Text style={styles.counter}>
-                {visibleRecords.length > 0 ? `${safeIndex + 1} من ${visibleRecords.length}` : '0'}
-              </Text>
-              <Pressable accessibilityRole="button" accessibilityLabel="السجل السابق"
-                disabled={safeIndex <= 0}
-                onPress={() => setIndex(Math.max(0, safeIndex - 1))}
-                style={[styles.prevButton, safeIndex <= 0 && styles.disabled]}>
-                <Text style={styles.secondaryText}>‹ السابق</Text>
-              </Pressable>
-            </View>
+            <ErpRecordNav
+              index={safeIndex}
+              total={visibleRecords.length}
+              recordId={item.id}
+              hasMore={!!nextId}
+              onPrev={() => setIndex(Math.max(0, safeIndex - 1))}
+              onNext={() => {
+                if (safeIndex < visibleRecords.length - 1) setIndex(safeIndex + 1);
+                else void loadMore().then(() => setIndex(safeIndex + 1));
+              }}
+            />
             <View style={styles.idRow}>
               <Text style={[styles.statusPill, item.values.status === 'active' ? styles.statusActive : styles.statusInactive]}>
                 {item.values.status === 'active' ? '● نشط' : '● غير نشط'}
@@ -338,12 +375,12 @@ const styles = StyleSheet.create({
   content: { width: '100%', maxWidth: 720, alignSelf: 'center', paddingHorizontal: 20, paddingTop: 24, paddingBottom: 36 },
   top: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   back: { paddingVertical: 8, paddingRight: 8 },
-  backText: { color: '#246BFD', fontWeight: '700', fontSize: 15 },
-  pageTitle: { color: '#14213D', fontSize: 23, fontWeight: '800', textAlign: 'right', writingDirection: 'rtl' },
+  backText: { color: '#246BFD', fontWeight: '700', fontSize: 13 },
+  pageTitle: { color: '#14213D', fontSize: 20, fontWeight: '800', textAlign: 'right', writingDirection: 'rtl' },
   intro: { color: '#718096', textAlign: 'right', marginTop: 8 },
   notice: { color: '#6E5B2C', backgroundColor: '#FFF6E5', borderRadius: 12, padding: 12, lineHeight: 21, textAlign: 'right', writingDirection: 'rtl', marginTop: 14 },
   card: { backgroundColor: '#FFFFFF', borderRadius: 16, borderColor: '#E8ECF3', borderWidth: 1, padding: 16, marginTop: 14 },
-  cardTitle: { fontWeight: '700', color: '#14213D', fontSize: 17, textAlign: 'right', writingDirection: 'rtl' },
+  cardTitle: { fontWeight: '700', color: '#14213D', fontSize: 15, textAlign: 'right', writingDirection: 'rtl' },
   muted: { color: '#718096', textAlign: 'right', marginTop: 6 },
   detail: { color: '#4A5568', textAlign: 'right', writingDirection: 'rtl', marginTop: 6 },
   field: { marginTop: 13 },
@@ -365,35 +402,35 @@ const styles = StyleSheet.create({
     backgroundColor: '#246BFD', borderRadius: 12,
     paddingHorizontal: 20, paddingVertical: 13,
   },
-  nextButtonText: { color: '#FFFFFF', fontWeight: '900', fontSize: 16 },
+  nextButtonText: { color: '#FFFFFF', fontWeight: '900', fontSize: 14 },
   prevButton: {
     backgroundColor: '#E8F0FF', borderRadius: 12,
     paddingHorizontal: 16, paddingVertical: 13,
   },
-  counter: { color: '#43516A', fontWeight: '800', fontSize: 15 },
+  counter: { color: '#43516A', fontWeight: '800', fontSize: 13 },
   searchInput: {
     borderWidth: 1, borderColor: '#D8E0EB', borderRadius: 12, padding: 13,
-    color: '#14213D', textAlign: 'right', fontSize: 16,
+    color: '#14213D', textAlign: 'right', fontSize: 14,
     backgroundColor: '#FFFFFF', marginTop: 14,
   },
 
   bigCard: { backgroundColor: '#FFFFFF', borderRadius: 22, padding: 16, marginTop: 14, borderWidth: 1, borderColor: '#E3EBF7', shadowColor: '#246BFD', shadowOpacity: 0.08, shadowRadius: 14, shadowOffset: { width: 0, height: 6 }, elevation: 3 },
   idRow: { flexDirection: 'row-reverse', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 12 },
-  statusPill: { fontWeight: '800', fontSize: 14, overflow: 'hidden', borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6 },
+  statusPill: { fontWeight: '800', fontSize: 13, overflow: 'hidden', borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6 },
   statusActive: { color: '#0B7A43', backgroundColor: '#E4F7EC' },
   statusInactive: { color: '#B3261E', backgroundColor: '#FDECEA' },
-  idPill: { color: '#43516A', backgroundColor: '#EEF4FF', fontWeight: '700', fontSize: 12, overflow: 'hidden', borderRadius: 999, paddingHorizontal: 10, paddingVertical: 6 },
+  idPill: { color: '#43516A', backgroundColor: '#EEF4FF', fontWeight: '700', fontSize: 11, overflow: 'hidden', borderRadius: 999, paddingHorizontal: 10, paddingVertical: 6 },
   hero: { flexDirection: 'row-reverse', gap: 12 },
   heroIconBox: { flex: 1.1, minHeight: 150, backgroundColor: '#EEF5FF', borderRadius: 18, alignItems: 'center', justifyContent: 'center', padding: 10 },
-  heroEmoji: { fontSize: 78 },
+  heroEmoji: { fontSize: 56 },
   primaryBox: { flex: 1, backgroundColor: '#246BFD', borderRadius: 18, padding: 14, justifyContent: 'center' },
-  primaryLabel: { color: '#DCE9FF', fontWeight: '800', fontSize: 15, textAlign: 'right' },
-  primaryValue: { color: '#FFFFFF', fontWeight: '900', fontSize: 24, textAlign: 'right', marginTop: 5 },
-  bigName: { color: '#14213D', fontSize: 25, fontWeight: '900', textAlign: 'right', marginTop: 16 },
-  bigSubtitle: { color: '#718096', fontSize: 16, fontWeight: '700', textAlign: 'right', marginTop: 4 },
+  primaryLabel: { color: '#DCE9FF', fontWeight: '800', fontSize: 13, textAlign: 'right' },
+  primaryValue: { color: '#FFFFFF', fontWeight: '900', fontSize: 21, textAlign: 'right', marginTop: 5 },
+  bigName: { color: '#14213D', fontSize: 22, fontWeight: '900', textAlign: 'right', marginTop: 16 },
+  bigSubtitle: { color: '#718096', fontSize: 14, fontWeight: '700', textAlign: 'right', marginTop: 4 },
   tileGrid: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 10, marginTop: 14 },
   tile: { width: '48%', flexGrow: 1, backgroundColor: '#F8FAFF', borderWidth: 1, borderColor: '#E8EEF7', borderRadius: 16, padding: 14, alignItems: 'flex-end' },
-  tileIcon: { fontSize: 26, marginBottom: 6 },
-  tileLabel: { color: '#718096', fontSize: 13, fontWeight: '800', textAlign: 'right' },
-  tileValue: { color: '#14213D', fontSize: 17, fontWeight: '900', textAlign: 'right', marginTop: 3 },
+  tileIcon: { fontSize: 22, marginBottom: 6 },
+  tileLabel: { color: '#718096', fontSize: 12, fontWeight: '800', textAlign: 'right' },
+  tileValue: { color: '#14213D', fontSize: 15, fontWeight: '900', textAlign: 'right', marginTop: 3 },
 });

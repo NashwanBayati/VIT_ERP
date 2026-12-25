@@ -30,8 +30,8 @@ const styles = StyleSheet.create({
     flex: 1, backgroundColor: '#EEF2F8', alignItems: 'center',
     justifyContent: 'center', padding: 24, gap: 14,
   },
-  errorTitle: { color: '#B3261E', fontSize: 22, fontWeight: '900', textAlign: 'center' },
-  errorText: { color: '#43516A', fontSize: 14, textAlign: 'center' },
+  errorTitle: { color: '#B3261E', fontSize: 19, fontWeight: '900', textAlign: 'center' },
+  errorText: { color: '#43516A', fontSize: 13, textAlign: 'center' },
   retry: { backgroundColor: '#246BFD', borderRadius: 12, paddingHorizontal: 22, paddingVertical: 13 },
   retryText: { color: '#FFFFFF', fontWeight: '900' },
 });

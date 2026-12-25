@@ -11,14 +11,19 @@ import { companyRepository } from '../company/repository';
 import type { Permissions } from '../company/permissions';
 import {
   canManageStock, canSell, salesRepository, SalesValidationError,
-  type PendingSale, type RecentSale, type SalesRole, type SavedInvoice, type StockBalance,
+  type PaymentMethod, type PendingSale, type RecentSale, type SalesRole, type SavedInvoice, type StockBalance,
 } from './repository';
-import type { MasterRecord } from '../masterData/repository';
-import type { ProductRecord } from '../products/repository';
+import { masterDataRepository, type MasterRecord } from '../masterData/repository';
+import { productRepository, type ProductRecord } from '../products/repository';
 import { loadProductImage } from '../products/productImages';
 import { matchesSearch } from '../searchText';
+import { ErpMaskHeader } from '../components/ErpMask';
 
 const numberFormat = new Intl.NumberFormat('en-US');
+
+export function paymentMethodLabel(method?: PaymentMethod): string {
+  return method === 'transfer' ? 'تحويل' : method === 'debt' ? 'دين' : 'نقدي';
+}
 
 function parseAmount(text: string): number {
   const normalized = text.replace(/[٠-٩۰-۹]/g, (digit) => {
@@ -28,6 +33,20 @@ function parseAmount(text: string): number {
   if (!normalized) return 0;
   if (!/^\d+$/.test(normalized)) return Number.NaN;
   return Number(normalized);
+}
+
+function todayText(offsetDays = 0): string {
+  const date = new Date(Date.now() + offsetDays * 24 * 60 * 60 * 1000);
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+function parseInvoiceDate(text: string): Date | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text.trim());
+  if (!match) return null;
+  const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 12, 0, 0);
+  return date.getFullYear() === Number(match[1]) && date.getMonth() === Number(match[2]) - 1
+    && date.getDate() === Number(match[3]) ? date : null;
 }
 
 function Chip({ label, active, onPress }: { label: string; active: boolean; onPress: () => void }) {
@@ -88,8 +107,8 @@ function invoiceText(invoice: SavedInvoice, branding?: Branding): string {
     `رقم الفاتورة: ${invoice.invoiceNumber}`,
     `العميل: ${invoice.customerName}`,
     ...(invoice.warehouseName ? [`المخزن: ${invoice.warehouseName}`] : []),
-    ...(invoice.createdAt
-      ? [`التاريخ: ${invoice.createdAt.toLocaleString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium', timeStyle: 'short' })}`]
+    ...((invoice.invoiceDate ?? invoice.createdAt)
+      ? [`التاريخ: ${(invoice.invoiceDate ?? invoice.createdAt)!.toLocaleString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium', timeStyle: 'short' })}`]
       : []),
     '------------------------------',
     ...invoice.items.map((item, index) =>
@@ -101,6 +120,10 @@ function invoiceText(invoice: SavedInvoice, branding?: Branding): string {
     `المدفوع: ${numberFormat.format(invoice.paidAmount)} د.ع`,
     `المتبقي: ${numberFormat.format(invoice.remainingAmount)} د.ع`,
     ...(invoice.tipAmount ? [`بخشيش: ${numberFormat.format(invoice.tipAmount)} د.ع`] : []),
+    `طريقة الدفع: ${paymentMethodLabel(invoice.paymentMethod)}`,
+    ...(invoice.remainingAmount > 0 && invoice.dueDate
+      ? [`تاريخ استحقاق المتبقي: ${invoice.dueDate.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad' })}`] : []),
+    ...(invoice.note ? [`ملاحظة: ${invoice.note}`] : []),
     'شكراً لتعاملكم معنا',
   ];
   return lines.join('\n');
@@ -155,7 +178,7 @@ ${branding?.logoUrl?.startsWith('https://') ? `<div style="text-align:center"><i
 <div class="meta">
   العميل: ${escapeHtml(invoice.customerName)}<br>
   ${invoice.warehouseName ? `المخزن: ${escapeHtml(invoice.warehouseName)}<br>` : ''}
-  ${invoice.createdAt ? `التاريخ: ${escapeHtml(invoice.createdAt.toLocaleString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium', timeStyle: 'short' }))}` : ''}
+  ${(invoice.invoiceDate ?? invoice.createdAt) ? `التاريخ: ${escapeHtml((invoice.invoiceDate ?? invoice.createdAt)!.toLocaleString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium', timeStyle: 'short' }))}` : ''}
 </div>
 <table><thead><tr><th>#</th><th>المنتج</th><th>الكمية</th><th>السعر</th><th>المجموع</th></tr></thead>
 <tbody>${rows}</tbody></table>
@@ -164,7 +187,10 @@ ${branding?.logoUrl?.startsWith('https://') ? `<div style="text-align:center"><i
   ${invoice.discount > 0 ? `الخصم: ${numberFormat.format(invoice.discount)} د.ع<br>` : ''}
   إجمالي الفاتورة: ${numberFormat.format(invoice.total)} د.ع<br>
   المدفوع: ${numberFormat.format(invoice.paidAmount)} د.ع<br>
-  المتبقي: ${numberFormat.format(invoice.remainingAmount)} د.ع${invoice.tipAmount ? `<br>بخشيش: ${numberFormat.format(invoice.tipAmount)} د.ع` : ''}
+  المتبقي: ${numberFormat.format(invoice.remainingAmount)} د.ع${invoice.tipAmount ? `<br>بخشيش: ${numberFormat.format(invoice.tipAmount)} د.ع` : ''}<br>
+  طريقة الدفع: ${paymentMethodLabel(invoice.paymentMethod)}
+  ${invoice.remainingAmount > 0 && invoice.dueDate ? `<br>تاريخ استحقاق المتبقي: ${escapeHtml(invoice.dueDate.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad' }))}` : ''}
+  ${invoice.note ? `<br>ملاحظة: ${escapeHtml(invoice.note)}` : ''}
 </div>
 <p style="text-align:center">شكراً لتعاملكم معنا</p>
 </body></html>`;
@@ -278,6 +304,19 @@ export function SalesScreen() {
   const [stockProductId, setStockProductId] = useState('');
   const [productSearch, setProductSearch] = useState('');
   const [customerSearch, setCustomerSearch] = useState('');
+  const [invoiceDate, setInvoiceDate] = useState(() => todayText());
+  const [addingCustomer, setAddingCustomer] = useState(false);
+  const [linePrices, setLinePrices] = useState<Record<string, string>>({});
+  const [lineDiscounts, setLineDiscounts] = useState<Record<string, string>>({});
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
+  const [invoiceNote, setInvoiceNote] = useState('');
+  const [quickCash, setQuickCash] = useState(false);
+  const [showNewProduct, setShowNewProduct] = useState(false);
+  const [newProductName, setNewProductName] = useState('');
+  const [newProductPrice, setNewProductPrice] = useState('');
+  const [newProductUnit, setNewProductUnit] = useState('قطعة');
+  const [newProductBarcode, setNewProductBarcode] = useState('');
+  const [addingProduct, setAddingProduct] = useState(false);
   const [picker, setPicker] = useState<'customers' | 'products' | null>(null);
   const [pickerSearch, setPickerSearch] = useState('');
   const [lineWarehouseOverride, setLineWarehouseOverride] = useState<Record<string, string>>({});
@@ -361,24 +400,36 @@ export function SalesScreen() {
       ?? balances[0]?.warehouseId ?? warehouseId;
   };
 
+  const linePriceOf = (product: ProductRecord) => {
+    const edited = linePrices[product.id];
+    return edited === undefined ? parseAmount(product.input.salePrice) : parseAmount(edited);
+  };
+  const lineDiscountOf = (product: ProductRecord) => parseAmount(lineDiscounts[product.id] ?? '');
   const totals = useMemo(() => {
     let subtotal = 0;
+    let lineDiscountTotal = 0;
     let itemCount = 0;
     for (const product of products) {
       const quantity = parseAmount(quantities[product.id] ?? '');
-      const price = parseAmount(product.input.salePrice);
+      const edited = linePrices[product.id];
+      const price = edited === undefined
+        ? parseAmount(product.input.salePrice) : parseAmount(edited);
+      const lineDiscount = parseAmount(lineDiscounts[product.id] ?? '');
       if (Number.isSafeInteger(quantity) && quantity > 0 && Number.isSafeInteger(price)) {
         subtotal += quantity * price;
+        if (Number.isSafeInteger(lineDiscount)) lineDiscountTotal += lineDiscount;
         itemCount += 1;
       }
     }
     const discountValue = parseAmount(discount);
-    const paidValue = parseAmount(paid);
-    const total = Number.isSafeInteger(discountValue) ? Math.max(0, subtotal - discountValue) : subtotal;
+    const allDiscounts = lineDiscountTotal
+      + (Number.isSafeInteger(discountValue) ? discountValue : 0);
+    const total = Math.max(0, subtotal - allDiscounts);
+    const paidValue = quickCash ? total : parseAmount(paid);
     const remaining = Number.isSafeInteger(paidValue) ? Math.max(0, total - paidValue) : total;
     const tip = Number.isSafeInteger(paidValue) ? Math.max(0, paidValue - total) : 0;
-    return { subtotal, total, remaining, itemCount, tip };
-  }, [products, quantities, discount, paid]);
+    return { subtotal, total, remaining, itemCount, tip, lineDiscountTotal, allDiscounts };
+  }, [products, quantities, discount, paid, linePrices, lineDiscounts, quickCash]);
 
 
   // Proposal 2 list: table-like rows with status filter + search.
@@ -458,10 +509,99 @@ export function SalesScreen() {
 
   const clearInvoice = () => {
     setQuantities({});
+    setLinePrices({});
+    setLineDiscounts({});
     setDiscount('');
     setPaid('');
+    setPaymentMethod('cash');
+    setInvoiceNote('');
+    setQuickCash(false);
+    setDueDays(0);
     setProductSearch('');
+    setCustomerSearch('');
+    setCustomerId('');
+    setInvoiceDate(todayText());
     setMessage(null);
+  };
+
+  // Quick cash sale: no customer, paid in full in cash, amount follows total.
+  const toggleQuickCash = () => {
+    setQuickCash((current) => {
+      if (!current) {
+        setCustomerId('');
+        setCustomerSearch('');
+        setPaymentMethod('cash');
+      }
+      return !current;
+    });
+  };
+
+  // Add a brand-new product from the invoice screen and put it on the invoice.
+  const addNewProduct = async () => {
+    const name = newProductName.trim() || productSearch.trim();
+    const price = parseAmount(newProductPrice);
+    if (!name) { setMessage('اكتب اسم المنتج الجديد.'); return; }
+    if (!Number.isSafeInteger(price)) { setMessage('أدخل سعر بيع صحيحاً للمنتج الجديد.'); return; }
+    if (addingProduct) return;
+    setAddingProduct(true);
+    setMessage(null);
+    try {
+      const id = await productRepository().create(companyId, {
+        name, unit: newProductUnit.trim() || 'قطعة', barcode: newProductBarcode.trim(),
+        description: '', notes: '', categoryId: '', purchasePrice: '',
+        salePrice: String(price), minimumStock: '', status: 'active', itemType: 'product',
+      }, user.uid);
+      setProducts((current) => [...current, {
+        id, sku: 'جديد',
+        input: {
+          name, unit: newProductUnit.trim() || 'قطعة', barcode: newProductBarcode.trim(),
+          description: '', notes: '', categoryId: '', purchasePrice: '',
+          salePrice: String(price), minimumStock: '', status: 'active', itemType: 'product',
+        },
+      }]);
+      addProductLine(id);
+      setShowNewProduct(false);
+      setNewProductName(''); setNewProductPrice(''); setNewProductBarcode('');
+      setProductSearch('');
+      setSuccess(`أُضيف المنتج «${name}» وانضاف للفاتورة. أدخل كميته بالمخزون لاحقاً من خانة المخزون.`);
+    } catch {
+      setMessage('تعذر إضافة المنتج الجديد. تحقق من الاتصال والصلاحيات وقواعد Firebase.');
+    } finally {
+      setAddingProduct(false);
+    }
+  };
+
+  // First field of the invoice is the customer name: an existing customer is
+  // picked from the matches, a new name is added as a new customer.
+  const typedCustomerName = customerSearch.trim();
+  const exactCustomer = customers.find(
+    (c) => (c.values.name ?? '').trim().toLowerCase() === typedCustomerName.toLowerCase(),
+  );
+  const addTypedCustomer = async (): Promise<string> => {
+    if (exactCustomer) return exactCustomer.id;
+    const id = await masterDataRepository().save(
+      companyId, 'customers', { name: typedCustomerName, status: 'active' }, undefined, user.uid,
+    );
+    setCustomers((current) => [...current, {
+      id, incomplete: false,
+      values: { name: typedCustomerName, status: 'active' },
+    }]);
+    return id;
+  };
+  const addCustomerAndContinue = async () => {
+    if (!typedCustomerName || addingCustomer) return;
+    setAddingCustomer(true);
+    setMessage(null);
+    try {
+      const id = await addTypedCustomer();
+      setCustomerId(id);
+      setCustomerSearch('');
+      setSuccess(`أُضيف «${typedCustomerName}» كعميل جديد. أكمل الفاتورة.`);
+    } catch {
+      setMessage('تعذر إضافة العميل الجديد. تحقق من الاتصال والصلاحيات.');
+    } finally {
+      setAddingCustomer(false);
+    }
   };
 
   const scanBarcode = async () => {
@@ -520,25 +660,50 @@ export function SalesScreen() {
     setMessage(null);
     setSuccess(null);
     try {
+      const parsedInvoiceDate = parseInvoiceDate(invoiceDate);
+      if (!parsedInvoiceDate) {
+        setMessage('أدخل تاريخ الفاتورة بصيغة سنة-شهر-يوم، مثال: 2026-12-25.');
+        return;
+      }
+      // A typed name with no chosen customer becomes a new customer
+      // automatically, so the remaining amount lands on their debts.
+      let effectiveCustomerId = quickCash ? '' : customerId;
+      let effectiveCustomerName = quickCash
+        ? 'زبون نقدي'
+        : customers.find((c) => c.id === customerId)?.values.name;
+      if (!quickCash && !effectiveCustomerId && typedCustomerName) {
+        effectiveCustomerId = await addTypedCustomer();
+        effectiveCustomerName = typedCustomerName;
+        setCustomerId(effectiveCustomerId);
+        setCustomerSearch('');
+      }
       const lineItems = products
         .map((product) => ({
           productId: product.id,
           quantity: parseAmount(quantities[product.id] ?? ''),
           warehouseId: chosenWarehouseFor(product),
+          unitPrice: linePriceOf(product),
+          discount: lineDiscountOf(product),
         }))
         .filter((item) => item.quantity > 0);
       const firstProductLine = lineItems.find((item) => products.find((p) => p.id === item.productId)?.input.itemType !== 'service');
       const result = await salesRepository().createSale(companyId, user.uid, {
         warehouseId: firstProductLine?.warehouseId || warehouseId,
-        customerId: customerId || undefined,
+        customerId: effectiveCustomerId || undefined,
         items: lineItems,
         discount: parseAmount(discount),
-        paidAmount: parseAmount(paid),
+        paidAmount: quickCash ? totals.total : parseAmount(paid),
         allowStockOverride: isOwnerOrAdmin && stockOverrideApproved,
-        dueDate: dueDays > 0 ? new Date(Date.now() + dueDays * 24 * 60 * 60 * 1000) : undefined,
+        // Due date counts from the invoice date the user picked.
+        dueDate: dueDays > 0 && totals.remaining > 0
+          ? new Date(parsedInvoiceDate.getTime() + dueDays * 24 * 60 * 60 * 1000)
+          : undefined,
+        invoiceDate: parsedInvoiceDate,
+        paymentMethod: quickCash ? 'cash' : paymentMethod,
+        note: invoiceNote.trim() || undefined,
       }, {
         createdByName: displayName,
-        customerName: customers.find((c) => c.id === customerId)?.values.name,
+        customerName: effectiveCustomerName,
         warehouseName: warehouses.find((w) => w.id === (firstProductLine?.warehouseId || warehouseId))?.values.name,
         total: totals.total,
         itemsSnapshot: products
@@ -546,16 +711,23 @@ export function SalesScreen() {
             productId: product.id, productName: product.input.name,
             unit: product.input.unit ?? '',
             quantity: parseAmount(quantities[product.id] ?? ''),
-            unitPrice: parseAmount(product.input.salePrice) || 0, discount: 0,
-            total: (parseAmount(product.input.salePrice) || 0) * parseAmount(quantities[product.id] ?? ''),
+            unitPrice: linePriceOf(product) || 0, discount: lineDiscountOf(product) || 0,
+            total: Math.max(0, (linePriceOf(product) || 0)
+              * parseAmount(quantities[product.id] ?? '') - (lineDiscountOf(product) || 0)),
           }))
           .filter((item) => item.quantity > 0),
       });
       if (!mounted.current) return;
       setQuantities({});
+      setLinePrices({});
+      setLineDiscounts({});
       setDiscount('');
       setPaid('');
+      setPaymentMethod('cash');
+      setInvoiceNote('');
+      setQuickCash(false);
       setDueDays(0);
+      setInvoiceDate(todayText());
       setStockOverrideApproved(false);
       setLineWarehouseOverride({});
       setLastInvoice(result);
@@ -564,7 +736,10 @@ export function SalesScreen() {
           'وستُرحَّل إلى Firebase برقم نهائي وخصم مخزون عند عودة النت.'
         : `تم حفظ الفاتورة ${result.invoiceNumber} في قاعدة البيانات بمبلغ ${numberFormat.format(result.total)} د.ع` +
         (result.remainingAmount > 0
-          ? `، والمتبقي على العميل ${numberFormat.format(result.remainingAmount)} د.ع.`
+          ? `، والباقي ${numberFormat.format(result.remainingAmount)} د.ع أُضيف ديناً على ${result.customerName} تلقائياً.`
+            + (result.dueDate
+              ? ` تنبيه الاستحقاق ${result.dueDate.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad' })} يظهر بخانة الديون قبل الموعد وعند التأخير.`
+              : '')
           : '، مدفوعة بالكامل.'),
       );
       refresh();
@@ -685,9 +860,31 @@ export function SalesScreen() {
               : '🧾 المبيعات'}
           </Text>
         </View>
+        <ErpMaskHeader
+          title="🧾 المبيعات"
+          actions={[
+            { key: 'new', onPress: () => router.push('/sales?view=new') },
+            { key: 'save', disabled: view !== 'new' || busy !== null || totals.itemCount === 0 || saveBlockedByStock,
+              onPress: () => void saveSale() },
+            { key: 'edit', label: 'تعديل (الفواتير)', onPress: () => router.push('/sales?view=invoices') },
+            { key: 'delete', label: 'حذف (إفراغ)', disabled: view !== 'new' || totals.itemCount === 0,
+              onPress: clearInvoice },
+            { key: 'search', onPress: () => router.push('/sales?view=invoices') },
+            { key: 'print', disabled: !lastInvoice,
+              onPress: () => { if (lastInvoice) void printInvoice(lastInvoice, 'a4', branding); } },
+          ]}
+          tabs={[
+            { label: 'فاتورة جديدة', href: '/sales?view=new', active: view === 'new' },
+            { label: 'الفواتير والدفعات', href: '/sales?view=invoices', active: view === 'invoices' },
+            { label: 'المخزون', href: '/sales?view=stock', active: view === 'stock' },
+            { label: 'المنتجات', href: '/master-data/products' },
+            { label: 'العملاء', href: '/master-data/customers' },
+            { label: 'الديون', href: '/debts' },
+          ]}
+        />
         <Text style={styles.intro}>
           {view === 'new'
-            ? 'اختر العميل ثم أضف المنتجات واحداً واحداً، وسيُخصم المخزون تلقائياً عند الحفظ.'
+            ? 'اكتب اسم العميل أولاً، ثم أضف المنتجات واحداً واحداً، وسيُخصم المخزون تلقائياً عند الحفظ.'
             : view === 'invoices'
             ? 'الفواتير المحفوظة ودفعاتها وإرجاعها، كلها هنا بعيداً عن شاشة الفاتورة.'
             : view === 'stock'
@@ -746,7 +943,7 @@ export function SalesScreen() {
                 </Text>
               </View>
 
-              <Text style={styles.label}>العميل</Text>
+              <Text style={styles.label}>اسم العميل</Text>
               {selectedCustomer ? (
                 <View style={styles.selectedRow}>
                   <View style={styles.productInfo}>
@@ -764,10 +961,10 @@ export function SalesScreen() {
                 <>
                   <View style={styles.searchRow}>
                     <TextInput
-                      accessibilityLabel="بحث عن عميل"
+                      accessibilityLabel="اسم العميل"
                       value={customerSearch}
                       onChangeText={setCustomerSearch}
-                      placeholder="🔎 ابحث بالاسم أو رقم الهاتف أو ID"
+                      placeholder="اكتب اسم العميل (أو رقم الهاتف أو ID للبحث)"
                       placeholderTextColor="#718096"
                       style={styles.input}
                     />
@@ -788,16 +985,47 @@ export function SalesScreen() {
                       </Text>
                     </Pressable>
                   ))}
-                  {customerSearch.trim() && customerMatches.length === 0 && (
-                    <Text style={styles.detail}>لا يوجد عميل مطابق. جرّب «كل العملاء» أو زبون نقدي.</Text>
+                  {typedCustomerName && !exactCustomer && (
+                    <>
+                      <Text style={styles.detail}>
+                        لا يوجد عميل بهذا الاسم. سيُضاف كعميل جديد وتكمل الفاتورة.
+                      </Text>
+                      <ActionButton
+                        label={addingCustomer ? 'جارٍ إضافة العميل...' : `➕ إضافة «${typedCustomerName}» كعميل جديد`}
+                        disabled={addingCustomer}
+                        onPress={() => void addCustomerAndContinue()}
+                      />
+                    </>
                   )}
                   <View style={styles.scanRow}>
                     <ActionButton label="👥 كل العملاء" secondary
                       onPress={() => { setPickerSearch(''); setPicker('customers'); }} />
-                    <Chip label="زبون نقدي" active={!customerId} onPress={() => setCustomerId('')} />
+                    <Chip label="زبون نقدي" active={!customerId && !quickCash}
+                      onPress={() => { setCustomerId(''); setQuickCash(false); }} />
+                    <Chip label="⚡ بيع سريع نقدي بدون عميل" active={quickCash}
+                      onPress={toggleQuickCash} />
                   </View>
                 </>
               )}
+
+              <Text style={styles.label}>تاريخ الفاتورة</Text>
+              <View style={styles.searchRow}>
+                <TextInput
+                  accessibilityLabel="تاريخ الفاتورة"
+                  value={invoiceDate}
+                  onChangeText={setInvoiceDate}
+                  placeholder="2026-12-25"
+                  placeholderTextColor="#718096"
+                  keyboardType="numbers-and-punctuation"
+                  style={styles.input}
+                />
+              </View>
+              <View style={styles.chips}>
+                <Chip label="اليوم" active={invoiceDate === todayText()}
+                  onPress={() => setInvoiceDate(todayText())} />
+                <Chip label="أمس" active={invoiceDate === todayText(-1)}
+                  onPress={() => setInvoiceDate(todayText(-1))} />
+              </View>
 
               <Text style={styles.label}>المنتجات والخدمات</Text>
               <View style={styles.searchRow}>
@@ -831,16 +1059,48 @@ export function SalesScreen() {
                 </Pressable>
               ))}
               {productSearch.trim() && productMatches.length === 0 && (
-                <Text style={styles.detail}>لا يوجد منتج مطابق. جرّب «كل المنتجات».</Text>
+                <Text style={styles.detail}>
+                  لا يوجد منتج مطابق. أضفه كمنتج جديد من نفس الشاشة أو جرّب «كل المنتجات».
+                </Text>
               )}
               <View style={styles.scanRow}>
                 <ActionButton label="📦 كل المنتجات" secondary
                   onPress={() => { setPickerSearch(''); setPicker('products'); }} />
                 <ActionButton label="▦ مسح باركود بالكاميرا" secondary onPress={() => void scanBarcode()} />
+                <ActionButton label="➕ منتج جديد" secondary
+                  onPress={() => {
+                    setNewProductName(productSearch.trim());
+                    setShowNewProduct((v) => !v);
+                  }} />
                 {invoiceLines.length > 0 && (
                   <ActionButton label="إفراغ الفاتورة" secondary onPress={clearInvoice} />
                 )}
               </View>
+
+              {showNewProduct && (
+                <View style={styles.stockWarning}>
+                  <Text style={styles.stockWarningTitle}>➕ منتج جديد من نفس الشاشة</Text>
+                  <Text style={styles.label}>اسم المنتج</Text>
+                  <TextInput accessibilityLabel="اسم المنتج الجديد" value={newProductName}
+                    onChangeText={setNewProductName} placeholder="اسم المنتج"
+                    placeholderTextColor="#718096" style={styles.input} />
+                  <Text style={styles.label}>سعر البيع (د.ع)</Text>
+                  <TextInput accessibilityLabel="سعر المنتج الجديد" value={newProductPrice}
+                    onChangeText={setNewProductPrice} keyboardType="number-pad" placeholder="0"
+                    placeholderTextColor="#718096" style={styles.input} />
+                  <Text style={styles.label}>الوحدة</Text>
+                  <TextInput accessibilityLabel="وحدة المنتج الجديد" value={newProductUnit}
+                    onChangeText={setNewProductUnit} placeholder="قطعة"
+                    placeholderTextColor="#718096" style={styles.input} />
+                  <Text style={styles.label}>الباركود (اختياري)</Text>
+                  <TextInput accessibilityLabel="باركود المنتج الجديد" value={newProductBarcode}
+                    onChangeText={setNewProductBarcode} placeholder="الباركود"
+                    placeholderTextColor="#718096" style={styles.input} />
+                  <ActionButton
+                    label={addingProduct ? 'جارٍ إضافة المنتج...' : 'حفظ المنتج وإضافته للفاتورة'}
+                    disabled={addingProduct} onPress={() => void addNewProduct()} />
+                </View>
+              )}
 
               {invoiceLines.length === 0
                 ? <Text style={styles.detail}>لم تُضف منتجات بعد. ابحث أو افتح «كل المنتجات» واختر واحداً، ثم الثاني والثالث.</Text>
@@ -852,9 +1112,27 @@ export function SalesScreen() {
                       {product.input.itemType === 'service' ? '🛎️' : '📦'} {product.input.name}
                     </Text>
                     <Text style={styles.detail}>
-                      {numberFormat.format(parseAmount(product.input.salePrice) || 0)} د.ع
-                      {' · '}المجموع {numberFormat.format((parseAmount(product.input.salePrice) || 0) * (parseAmount(quantities[product.id] ?? '') || 0))} د.ع
+                      مجموع السطر {numberFormat.format(Math.max(0,
+                        (linePriceOf(product) || 0) * (parseAmount(quantities[product.id] ?? '') || 0)
+                        - (lineDiscountOf(product) || 0)))} د.ع
                     </Text>
+                    <View style={styles.searchRow}>
+                      <TextInput
+                        accessibilityLabel={`سعر سطر ${product.input.name}`}
+                        value={linePrices[product.id] ?? product.input.salePrice}
+                        onChangeText={(text) => setLinePrices(
+                          (current) => ({ ...current, [product.id]: text }))}
+                        keyboardType="number-pad" placeholder="سعر السطر"
+                        placeholderTextColor="#718096" style={styles.input} />
+                      <TextInput
+                        accessibilityLabel={`خصم سطر ${product.input.name}`}
+                        value={lineDiscounts[product.id] ?? ''}
+                        onChangeText={(text) => setLineDiscounts(
+                          (current) => ({ ...current, [product.id]: text }))}
+                        keyboardType="number-pad" placeholder="خصم السطر"
+                        placeholderTextColor="#718096" style={styles.input} />
+                    </View>
+                    <Text style={styles.detail}>السعر قابل للتعديل لهذه الفاتورة فقط، وخصم السطر اختياري.</Text>
                     <Text style={styles.detail}>{stockSummary(product)}</Text>
                     {product.input.itemType !== 'service' && (
                       <View style={styles.warehouseLine}>
@@ -937,11 +1215,11 @@ export function SalesScreen() {
                 placeholderTextColor="#718096"
                 style={styles.input}
               />
-              <Text style={styles.label}>المبلغ المدفوع (د.ع)</Text>
+              <Text style={styles.label}>الواصل (د.ع)</Text>
               <TextInput
-                accessibilityLabel="المبلغ المدفوع"
-                value={paid}
-                onChangeText={setPaid}
+                accessibilityLabel="الواصل"
+                value={quickCash ? String(totals.total) : paid}
+                onChangeText={(text) => { setQuickCash(false); setPaid(text); }}
                 keyboardType="number-pad"
                 placeholder="0"
                 placeholderTextColor="#718096"
@@ -951,7 +1229,37 @@ export function SalesScreen() {
                 label="دفع كامل"
                 secondary
                 disabled={totals.total <= 0}
-                onPress={() => setPaid(String(totals.total))}
+                onPress={() => { setQuickCash(false); setPaid(String(totals.total)); }}
+              />
+              <Text style={styles.label}>طريقة الدفع</Text>
+              <View style={styles.chips}>
+                {([
+                  { key: 'cash', label: '💵 نقدي' },
+                  { key: 'transfer', label: '🏦 تحويل' },
+                  { key: 'debt', label: '📒 دين' },
+                ] as Array<{ key: PaymentMethod; label: string }>).map((option) => (
+                  <Chip key={option.key} label={option.label}
+                    active={(quickCash ? 'cash' : paymentMethod) === option.key}
+                    onPress={() => {
+                      setQuickCash(false);
+                      setPaymentMethod(option.key);
+                      if (option.key === 'debt') setPaid('');
+                    }} />
+                ))}
+              </View>
+              {paymentMethod === 'debt' && !quickCash && (
+                <Text style={styles.detail}>
+                  الدين يحتاج عميلاً، والباقي كله ينضاف بديونه. للواصل الجزئي اختر نقدي أو تحويل.
+                </Text>
+              )}
+              <Text style={styles.label}>ملاحظة على الفاتورة (اختياري)</Text>
+              <TextInput
+                accessibilityLabel="ملاحظة الفاتورة"
+                value={invoiceNote}
+                onChangeText={setInvoiceNote}
+                placeholder="مثال: توصيل غداً"
+                placeholderTextColor="#718096"
+                style={styles.input}
               />
 
               {totals.remaining > 0 && (
@@ -973,6 +1281,13 @@ export function SalesScreen() {
                     ))}
                   </View>
                 </>
+              )}
+
+              {totals.remaining > 0 && dueDays > 0 && (
+                <Text style={styles.detail}>
+                  🔔 تنبيه: الاستحقاق بعد {numberFormat.format(dueDays)} يوم من تاريخ الفاتورة،
+                  ويظهر بخانة الديون قبل الموعد بـ3 أيام وعند التأخير.
+                </Text>
               )}
 
               {shortages.length > 0 && (
@@ -1015,8 +1330,19 @@ export function SalesScreen() {
 
               <View style={styles.totals}>
                 <Text style={styles.totalLine}>المجموع قبل الخصم: {numberFormat.format(totals.subtotal)} د.ع</Text>
-                <Text style={styles.totalStrong}>إجمالي الفاتورة: {numberFormat.format(totals.total)} د.ع</Text>
-                <Text style={styles.totalLine}>المتبقي: {numberFormat.format(totals.remaining)} د.ع</Text>
+                {totals.allDiscounts > 0 && (
+                  <Text style={styles.totalLine}>
+                    الخصم الكلي: {numberFormat.format(totals.allDiscounts)} د.ع
+                    {totals.lineDiscountTotal > 0
+                      ? ` (منه خصم أسطر ${numberFormat.format(totals.lineDiscountTotal)})` : ''}
+                  </Text>
+                )}
+                <Text style={styles.totalStrong}>المبلغ الكلي: {numberFormat.format(totals.total)} د.ع</Text>
+                <Text style={styles.totalLine}>الواصل ({paymentMethodLabel(quickCash ? 'cash' : paymentMethod)}): {numberFormat.format(Math.min(quickCash ? totals.total : parseAmount(paid) || 0, totals.total))} د.ع</Text>
+                <Text style={styles.totalLine}>
+                  الباقي: {numberFormat.format(totals.remaining)} د.ع
+                  {totals.remaining > 0 ? ' — ينضاف ديناً على العميل تلقائياً' : ''}
+                </Text>
                 {totals.tip > 0 && (
                   <Text style={styles.totalStrong}>بخشيش: {numberFormat.format(totals.tip)} د.ع</Text>
                 )}
@@ -1202,8 +1528,8 @@ export function SalesScreen() {
                               <View style={styles.colInvoice}>
                                 <Text style={styles.saleInvoiceNumber}>{sale.invoiceNumber}</Text>
                                 <Text style={styles.saleDate}>
-                                  {sale.createdAt
-                                    ? sale.createdAt.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', day: '2-digit', month: '2-digit', year: 'numeric' })
+                                  {(sale.invoiceDate ?? sale.createdAt)
+                                    ? (sale.invoiceDate ?? sale.createdAt)!.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', day: '2-digit', month: '2-digit', year: 'numeric' })
                                     : '—'}
                                 </Text>
                               </View>
@@ -1235,9 +1561,16 @@ export function SalesScreen() {
                                 <Text style={styles.detail}>
                                   {sale.warehouseName} · {numberFormat.format(sale.itemCount)} صنف
                                   {sale.servedByName ? ` · العامل: ${sale.servedByName}` : ''}
-                                  {sale.createdAt
-                                    ? ` · ${sale.createdAt.toLocaleString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium', timeStyle: 'short' })}`
+                                  {(sale.invoiceDate ?? sale.createdAt)
+                                    ? ` · ${(sale.invoiceDate ?? sale.createdAt)!.toLocaleString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium', timeStyle: 'short' })}`
                                     : ''}
+                                </Text>
+                                <Text style={styles.detail}>
+                                  طريقة الدفع: {paymentMethodLabel(sale.paymentMethod)}
+                                  {sale.remainingAmount > 0 && sale.dueDate
+                                    ? ` · 🔔 الاستحقاق ${sale.dueDate.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad' })}${sale.dueDate.getTime() < Date.now() ? ' (متأخر)' : sale.dueDate.getTime() <= Date.now() + 3 * 24 * 60 * 60 * 1000 ? ' (يستحق خلال 3 أيام)' : ''}`
+                                    : ''}
+                                  {sale.note ? ` · ملاحظة: ${sale.note}` : ''}
                                 </Text>
                                 {sale.status === 'returned' && (
                                   <Text style={styles.returnedText}>هذه الفاتورة مرتجعة ورجعت كمياتها للمخزون.</Text>
@@ -1373,13 +1706,13 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20, paddingTop: 24, paddingBottom: 36,
   },
   top: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 12 },
-  title: { color: '#14213D', fontSize: 23, fontWeight: '800', textAlign: 'right', writingDirection: 'rtl' },
+  title: { color: '#14213D', fontSize: 20, fontWeight: '800', textAlign: 'right', writingDirection: 'rtl' },
   intro: { color: '#718096', textAlign: 'right', marginTop: 8, lineHeight: 21 },
   card: { backgroundColor: '#fff', borderRadius: 16, padding: 16, marginTop: 14 },
   pendingRow: { borderTopColor: '#E8ECF3', borderTopWidth: 1, paddingTop: 12, marginTop: 12 },
   pendingTitle: { color: '#A85B16', fontWeight: '900', textAlign: 'right', writingDirection: 'rtl' },
   pendingConflict: { color: '#B3261E', fontWeight: '900', textAlign: 'right', writingDirection: 'rtl' },
-  cardTitle: { color: '#14213D', fontSize: 19, fontWeight: '700', textAlign: 'right' },
+  cardTitle: { color: '#14213D', fontSize: 17, fontWeight: '700', textAlign: 'right' },
   hubCard: {
     flexDirection: 'row-reverse', alignItems: 'center', gap: 14,
     backgroundColor: '#fff', borderRadius: 18, padding: 18, marginTop: 14,
@@ -1390,10 +1723,10 @@ const styles = StyleSheet.create({
     width: 56, height: 56, borderRadius: 16, backgroundColor: '#EEF4FF',
     alignItems: 'center', justifyContent: 'center',
   },
-  hubIconText: { fontSize: 30 },
+  hubIconText: { fontSize: 26 },
   hubText: { flex: 1 },
-  hubLabel: { color: '#14213D', fontSize: 18, fontWeight: '800', textAlign: 'right' },
-  hubArrow: { color: '#246BFD', fontSize: 26, fontWeight: '900' },
+  hubLabel: { color: '#14213D', fontSize: 16, fontWeight: '800', textAlign: 'right' },
+  hubArrow: { color: '#246BFD', fontSize: 22, fontWeight: '900' },
   invoiceHead: {
     flexDirection: 'row-reverse', justifyContent: 'space-between',
     alignItems: 'center', gap: 10, flexWrap: 'wrap',
@@ -1405,8 +1738,8 @@ const styles = StyleSheet.create({
   warehouseLine: {
     flexDirection: 'row-reverse', alignItems: 'center', gap: 10, marginTop: 8,
   },
-  warehouseInfo: { color: '#718096', fontSize: 13, textAlign: 'right' },
-  changeWarehouse: { color: '#246BFD', fontSize: 13, fontWeight: '800' },
+  warehouseInfo: { color: '#718096', fontSize: 12, textAlign: 'right' },
+  changeWarehouse: { color: '#246BFD', fontSize: 12, fontWeight: '800' },
   selectedRow: {
     flexDirection: 'row-reverse', alignItems: 'center', gap: 12,
     backgroundColor: '#E4F8F1', borderRadius: 12, padding: 12,
@@ -1428,7 +1761,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFF3E0', borderColor: '#EF9847', borderWidth: 1,
     borderRadius: 12, padding: 14, marginTop: 16,
   },
-  stockWarningTitle: { color: '#A85B16', fontSize: 16, fontWeight: '900', textAlign: 'right' },
+  stockWarningTitle: { color: '#A85B16', fontSize: 14, fontWeight: '900', textAlign: 'right' },
   stockWarningText: { color: '#7A4A12', textAlign: 'right', marginTop: 6, lineHeight: 21 },
   label: { color: '#263853', fontWeight: '700', textAlign: 'right', marginTop: 16, marginBottom: 8 },
   chips: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 8 },
@@ -1444,35 +1777,35 @@ const styles = StyleSheet.create({
     gap: 12, borderTopColor: '#E8ECF3', borderTopWidth: 1, paddingVertical: 12,
   },
   productInfo: { flex: 1 },
-  productName: { color: '#14213D', fontSize: 16, fontWeight: '700', textAlign: 'right' },
+  productName: { color: '#14213D', fontSize: 14, fontWeight: '700', textAlign: 'right' },
   detail: { color: '#43516A', textAlign: 'right', marginTop: 5, lineHeight: 20 },
   stepper: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   stepButton: {
     width: 40, height: 44, borderRadius: 10, backgroundColor: '#246BFD',
     alignItems: 'center', justifyContent: 'center',
   },
-  stepText: { color: '#fff', fontSize: 22, fontWeight: '900' },
+  stepText: { color: '#fff', fontSize: 19, fontWeight: '900' },
   quantityInput: {
     width: 58, borderWidth: 1, borderColor: '#D8E0EB', borderRadius: 10,
-    padding: 11, color: '#14213D', textAlign: 'center', fontSize: 17, fontWeight: '700',
+    padding: 11, color: '#14213D', textAlign: 'center', fontSize: 15, fontWeight: '700',
     backgroundColor: '#F6F8FC',
   },
   searchRow: { flexDirection: 'row-reverse', alignItems: 'center', gap: 8 },
   clearSearch: { width: 42, height: 42, borderRadius: 10, backgroundColor: '#FDECEA', alignItems: 'center', justifyContent: 'center' },
-  clearSearchText: { color: '#C0394B', fontSize: 22, fontWeight: '900' },
+  clearSearchText: { color: '#C0394B', fontSize: 19, fontWeight: '900' },
   scanRow: { flexDirection: 'row-reverse', gap: 8, marginTop: 10, flexWrap: 'wrap' },
   input: { flex: 1,
     borderWidth: 1, borderColor: '#D8E0EB', borderRadius: 10, padding: 12,
-    color: '#14213D', textAlign: 'right', fontSize: 16, backgroundColor: '#F6F8FC',
+    color: '#14213D', textAlign: 'right', fontSize: 14, backgroundColor: '#F6F8FC',
   },
   primaryButton: { backgroundColor: '#246BFD', borderRadius: 12, padding: 14, marginTop: 16, alignItems: 'center' },
-  primaryText: { color: '#fff', fontWeight: '800', fontSize: 16 },
+  primaryText: { color: '#fff', fontWeight: '800', fontSize: 14 },
   secondaryButton: { backgroundColor: '#EEF4FF', borderRadius: 12, padding: 12, marginTop: 10, alignItems: 'center' },
   secondaryText: { color: '#246BFD', fontWeight: '700' },
   disabled: { opacity: 0.5 },
   totals: { backgroundColor: '#F6F8FC', borderRadius: 12, padding: 14, marginTop: 16 },
   totalLine: { color: '#43516A', textAlign: 'right', marginTop: 4 },
-  totalStrong: { color: '#14213D', fontSize: 18, fontWeight: '800', textAlign: 'right', marginTop: 6 },
+  totalStrong: { color: '#14213D', fontSize: 16, fontWeight: '800', textAlign: 'right', marginTop: 6 },
   notice: {
     color: '#806018', backgroundColor: '#FFF8E7', borderRadius: 10,
     padding: 12, textAlign: 'right', marginTop: 12, lineHeight: 21,
@@ -1491,8 +1824,8 @@ const styles = StyleSheet.create({
     backgroundColor: '#EEF4FF', borderRadius: 14, padding: 12,
   },
   summaryCell: { flex: 1, alignItems: 'center' },
-  summaryLabel: { color: '#43516A', fontSize: 13, fontWeight: '700', textAlign: 'center' },
-  summaryValue: { color: '#14213D', fontSize: 18, fontWeight: '900', textAlign: 'center', marginTop: 4 },
+  summaryLabel: { color: '#43516A', fontSize: 12, fontWeight: '700', textAlign: 'center' },
+  summaryValue: { color: '#14213D', fontSize: 16, fontWeight: '900', textAlign: 'center', marginTop: 4 },
   summaryPaid: { color: '#12805C' },
   summaryRemaining: { color: '#C0394B' },
   invoiceSearch: { marginTop: 12, flexGrow: 0 },
@@ -1502,7 +1835,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#F0F3F9', borderRadius: 10,
     paddingHorizontal: 10, paddingVertical: 9, marginTop: 14,
   },
-  tableHeadText: { color: '#43516A', fontSize: 13, fontWeight: '900', textAlign: 'right' },
+  tableHeadText: { color: '#43516A', fontSize: 12, fontWeight: '900', textAlign: 'right' },
   colInvoice: { flex: 1.05, minWidth: 0 },
   colCustomer: { flex: 1.5, minWidth: 0 },
   colTotal: { flex: 1.25, minWidth: 0 },
@@ -1513,12 +1846,12 @@ const styles = StyleSheet.create({
   },
   saleRowAlt: { backgroundColor: '#F8FAFE' },
   saleMainRow: { flexDirection: 'row-reverse', alignItems: 'center', gap: 8 },
-  saleInvoiceNumber: { color: '#246BFD', fontSize: 16, fontWeight: '900', textAlign: 'right' },
-  saleDate: { color: '#718096', fontSize: 12, fontWeight: '700', textAlign: 'right', marginTop: 3 },
-  saleCustomer: { color: '#14213D', fontSize: 16, fontWeight: '800', textAlign: 'right', lineHeight: 22 },
-  saleTotal: { color: '#14213D', fontSize: 17, fontWeight: '900', textAlign: 'right' },
+  saleInvoiceNumber: { color: '#246BFD', fontSize: 14, fontWeight: '900', textAlign: 'right' },
+  saleDate: { color: '#718096', fontSize: 11, fontWeight: '700', textAlign: 'right', marginTop: 3 },
+  saleCustomer: { color: '#14213D', fontSize: 14, fontWeight: '800', textAlign: 'right', lineHeight: 22 },
+  saleTotal: { color: '#14213D', fontSize: 15, fontWeight: '900', textAlign: 'right' },
   statusBadge: {
-    fontSize: 11, fontWeight: '900', textAlign: 'center', overflow: 'hidden',
+    fontSize: 10, fontWeight: '900', textAlign: 'center', overflow: 'hidden',
     borderRadius: 999, paddingHorizontal: 8, paddingVertical: 5,
   },
   statusPaid: { color: '#12805C', backgroundColor: '#E4F8F1' },
@@ -1526,7 +1859,7 @@ const styles = StyleSheet.create({
   statusUnpaid: { color: '#B3261E', backgroundColor: '#FDECEA' },
   statusReturned: { color: '#43516A', backgroundColor: '#E8ECF3' },
   salePaidLine: {
-    color: '#43516A', fontSize: 14, fontWeight: '700',
+    color: '#43516A', fontSize: 13, fontWeight: '700',
     textAlign: 'right', marginTop: 8, lineHeight: 21,
   },
 
@@ -1558,8 +1891,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row-reverse', justifyContent: 'space-between', alignItems: 'center',
     backgroundColor: '#14213D', paddingHorizontal: 16, paddingVertical: 12, gap: 12,
   },
-  stickyTotal: { color: '#FFFFFF', fontSize: 20, fontWeight: '900', textAlign: 'right' },
-  stickyMeta: { color: '#C7D2E8', fontSize: 11, marginTop: 2, textAlign: 'right' },
+  stickyTotal: { color: '#FFFFFF', fontSize: 18, fontWeight: '900', textAlign: 'right' },
+  stickyMeta: { color: '#C7D2E8', fontSize: 10, marginTop: 2, textAlign: 'right' },
   stickySave: { backgroundColor: '#16A878', borderRadius: 12, paddingHorizontal: 18, paddingVertical: 13 },
   stickySaveText: { color: '#FFFFFF', fontWeight: '900' },
 });

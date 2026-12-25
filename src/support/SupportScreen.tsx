@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import {
-  ActivityIndicator, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View,
+  ActivityIndicator, Platform, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import { router } from 'expo-router';
+import { ErpMaskHeader } from '../components/ErpMask';
 import { useCompanySession } from '../session/CompanySession';
 import { companyRepository } from '../company/repository';
 import { supportRepository, type SupportMessage } from './repository';
@@ -51,13 +52,19 @@ export function SupportScreen() {
   return (
     <SafeAreaView style={styles.safe}>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <View style={styles.top}>
-          <Pressable accessibilityRole="button" style={styles.back}
-            onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))}>
-            <Text style={styles.backText}>الرئيسية ‹</Text>
-          </Pressable>
-          <Text style={styles.title}>🛟 تواصل مع الدعم</Text>
-        </View>
+        <ErpMaskHeader
+          title="🛟 تواصل مع الدعم"
+          actions={[
+            { key: 'new', label: 'جديد (رسالة)', onPress: () => setDraft('') },
+            { key: 'save', label: 'حفظ (إرسال)', disabled: busy || !draft.trim(), onPress: () => void send() },
+            { key: 'search', label: 'بحث (تحديث)', onPress: () => setAttempt((v) => v + 1) },
+          ]}
+          tabs={[
+            { label: 'رسائل الدعم', active: true },
+            { label: 'ملف الشركة', href: '/profile' },
+            { label: 'المبيعات', href: '/sales?view=invoices' },
+          ]}
+        />
         <Text style={styles.intro}>
           اكتب رسالتك لفريق VIT هنا داخل البرنامج، وسيصلك الرد بنفس المكان.
         </Text>
@@ -125,8 +132,8 @@ const styles = StyleSheet.create({
   },
   top: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   back: { paddingVertical: 8, paddingRight: 8 },
-  backText: { color: '#246BFD', fontWeight: '700', fontSize: 15 },
-  title: { color: '#14213D', fontSize: 23, fontWeight: '900', textAlign: 'right' },
+  backText: { color: '#246BFD', fontWeight: '700', fontSize: 13 },
+  title: { color: '#14213D', fontSize: 20, fontWeight: '900', textAlign: 'right' },
   intro: { color: '#718096', textAlign: 'right', marginTop: 8, lineHeight: 21 },
   card: {
     backgroundColor: '#FFFFFF', borderRadius: 16, borderColor: '#E8ECF3',
@@ -139,20 +146,20 @@ const styles = StyleSheet.create({
   bubble: { borderRadius: 16, padding: 14, marginTop: 12, maxWidth: '92%' },
   bubbleCompany: { backgroundColor: '#EEF4FF', alignSelf: 'flex-end' },
   bubbleSupport: { backgroundColor: '#E4F8F1', alignSelf: 'flex-start' },
-  bubbleAuthor: { color: '#43516A', fontWeight: '800', textAlign: 'right', fontSize: 12, lineHeight: 18, writingDirection: 'rtl', flexShrink: 1 },
-  bubbleDate: { color: '#718096', textAlign: 'right', fontSize: 11, lineHeight: 16, writingDirection: 'rtl', flexShrink: 1 },
-  bubbleText: { color: '#14213D', textAlign: 'right', marginTop: 6, lineHeight: 22, fontSize: 16 },
+  bubbleAuthor: { color: '#43516A', fontWeight: '800', textAlign: 'right', fontSize: 11, lineHeight: 18, writingDirection: 'rtl', flexShrink: 1 },
+  bubbleDate: { color: '#718096', textAlign: 'right', fontSize: 10, lineHeight: 16, writingDirection: 'rtl', flexShrink: 1 },
+  bubbleText: { color: '#14213D', textAlign: 'right', marginTop: 6, lineHeight: 22, fontSize: 14 },
   label: { color: '#14213D', fontWeight: '700', textAlign: 'right', marginBottom: 8 },
   input: {
     borderWidth: 1, borderColor: '#DDE4EF', borderRadius: 12, padding: 12,
-    color: '#14213D', textAlign: 'right', fontSize: 16, minHeight: 90,
+    color: '#14213D', textAlign: 'right', fontSize: 14, minHeight: 90,
     textAlignVertical: 'top',
   },
   primary: {
     backgroundColor: '#246BFD', borderRadius: 12, padding: 14,
     alignItems: 'center', marginTop: 14,
   },
-  primaryText: { color: '#FFFFFF', fontWeight: '900', fontSize: 16 },
+  primaryText: { color: '#FFFFFF', fontWeight: '900', fontSize: 14 },
   secondary: {
     backgroundColor: '#EEF4FF', borderRadius: 12, padding: 12,
     alignItems: 'center', marginTop: 12,

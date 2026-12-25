@@ -31,6 +31,8 @@ export type InvoiceItem = {
   total: number;
 };
 
+export type PaymentMethod = 'cash' | 'transfer' | 'debt';
+
 export type RecentSale = {
   id: string;
   invoiceNumber: string;
@@ -38,6 +40,7 @@ export type RecentSale = {
   customerName: string;
   customerPhone?: string;
   dueDate?: Date;
+  invoiceDate?: Date;
   warehouseName: string;
   items: InvoiceItem[];
   subtotal: number;
@@ -46,6 +49,8 @@ export type RecentSale = {
   paidAmount: number;
   remainingAmount: number;
   tipAmount?: number;
+  paymentMethod?: PaymentMethod;
+  note?: string;
   servedByName?: string;
   itemCount: number;
   status: 'posted' | 'returned' | 'cancelled' | 'draft';
@@ -79,7 +84,29 @@ export function browserOffline(): boolean {
   return typeof navigator !== 'undefined' && navigator.onLine === false;
 }
 
-export type SaleItemInput = { productId: string; quantity: number; warehouseId?: string };
+export type SaleItemInput = {
+  productId: string; quantity: number; warehouseId?: string;
+  // Editable per-line price/discount on the invoice; defaults to product price.
+  unitPrice?: number; discount?: number;
+};
+
+export type ExpenseRecurrence = 'once' | 'weekly' | 'monthly' | 'custom';
+export type ExpenseRecord = {
+  id: string; title: string; amount: number; category: string; note: string;
+  createdAt?: Date; recurrence: ExpenseRecurrence; intervalDays?: number;
+  startDate?: Date; occurrenceDate?: Date; recurringFrom?: string;
+};
+
+export function nextExpenseDue(start: Date, recurrence: ExpenseRecurrence, intervalDays: number, steps: number): Date {
+  if (recurrence === 'monthly') {
+    const date = new Date(start.getFullYear(), start.getMonth() + steps, 1, 12);
+    const lastDay = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
+    date.setDate(Math.min(start.getDate(), lastDay));
+    return date;
+  }
+  const days = recurrence === 'weekly' ? 7 : Math.max(1, intervalDays || 1);
+  return new Date(start.getTime() + steps * days * 24 * 60 * 60 * 1000);
+}
 
 export type CreateSaleInput = {
   warehouseId: string;
@@ -88,6 +115,9 @@ export type CreateSaleInput = {
   discount: number;
   paidAmount: number;
   dueDate?: Date;
+  invoiceDate?: Date;
+  paymentMethod?: PaymentMethod;
+  note?: string;
   // Owner/admin approved selling beyond available stock (negative stock).
   allowStockOverride?: boolean;
 };
@@ -200,6 +230,7 @@ export function createSalesRepository(db: Firestore) {
         ) continue;
         const createdAt = data.createdAt as { toDate?: () => Date } | undefined;
         const dueDate = data.dueDate as { toDate?: () => Date } | undefined;
+        const invoiceDate = data.invoiceDate as { toDate?: () => Date } | undefined;
         const items: InvoiceItem[] = Array.isArray(data.items)
           ? data.items.flatMap((entry) => {
             if (!entry || typeof entry !== 'object') return [];
@@ -230,6 +261,7 @@ export function createSalesRepository(db: Firestore) {
           customerId: typeof data.customerId === 'string' ? data.customerId : undefined,
           customerName: typeof data.customerName === 'string' ? data.customerName : 'بدون عميل',
           dueDate: typeof dueDate?.toDate === 'function' ? dueDate.toDate() : undefined,
+          invoiceDate: typeof invoiceDate?.toDate === 'function' ? invoiceDate.toDate() : undefined,
           customerPhone: typeof data.customerPhone === 'string' ? data.customerPhone : undefined,
           warehouseName: (() => { const names=[...new Set(items.filter(i=>i.itemType!=='service').map(i=>i.warehouseName || warehousesPage.records.find(w=>w.id===i.warehouseId)?.values.name).filter(Boolean))]; return names.length>1?'مخازن متعددة':names[0] || (typeof data.warehouseName==='string'?data.warehouseName:''); })(),
           items,
@@ -239,6 +271,9 @@ export function createSalesRepository(db: Firestore) {
           paidAmount: data.paidAmount,
           remainingAmount: data.remainingAmount,
           tipAmount: isNonNegativeInteger(data.tipAmount) ? data.tipAmount : 0,
+          paymentMethod: data.paymentMethod === 'transfer' || data.paymentMethod === 'debt'
+            ? data.paymentMethod : 'cash',
+          note: typeof data.note === 'string' ? data.note : undefined,
           servedByName: typeof data.servedByName === 'string' ? data.servedByName : undefined,
           itemCount: items.length,
           status: data.status === 'returned' || data.status === 'cancelled' || data.status === 'draft' ? data.status : 'posted',
@@ -367,6 +402,9 @@ export function createSalesRepository(db: Firestore) {
         ...(input.allowStockOverride ? { allowStockOverride: true } : {}),
         total: options?.total ?? 0,
         ...(input.dueDate ? { dueDateMs: input.dueDate.getTime() } : {}),
+        ...(input.invoiceDate ? { invoiceDateMs: input.invoiceDate.getTime() } : {}),
+        paymentMethod: input.paymentMethod ?? 'cash',
+        ...(input.note?.trim() ? { note: input.note.trim() } : {}),
         createdBy: userId,
         createdByName: options?.createdByName ?? '',
         clientCreatedAt: Date.now(),
@@ -379,9 +417,10 @@ export function createSalesRepository(db: Firestore) {
       return {
         id: ref.id, invoiceNumber: tempNumber, customerId: input.customerId,
         customerName: options?.customerName ?? 'زبون نقدي',
-        dueDate: input.dueDate, warehouseName: options?.warehouseName ?? '',
+        dueDate: input.dueDate, invoiceDate: input.invoiceDate, warehouseName: options?.warehouseName ?? '',
         items: snapshot, subtotal, discount: input.discount, total,
         paidAmount: input.paidAmount, remainingAmount: Math.max(0, total - input.paidAmount),
+        paymentMethod: input.paymentMethod ?? 'cash', note: input.note?.trim() || undefined,
         itemCount: items.length, status: 'draft', createdAt: new Date(), queuedOffline: true,
       };
     },
@@ -400,11 +439,19 @@ export function createSalesRepository(db: Firestore) {
         if (!item.productId || !Number.isSafeInteger(item.quantity) || item.quantity <= 0) {
           throw new SalesValidationError('كميات الفاتورة يجب أن تكون أعداداً صحيحة أكبر من صفر.');
         }
+        if (item.unitPrice !== undefined) requireAmount(item.unitPrice, 'سعر السطر');
+        if (item.discount !== undefined) requireAmount(item.discount, 'خصم السطر');
       }
       if (new Set(items.map((item) => item.productId)).size !== items.length) {
         throw new SalesValidationError('المنتج مكرر في الفاتورة.');
       }
-      const discount = requireAmount(input.discount, 'الخصم');
+      const invoiceDiscount = requireAmount(input.discount, 'الخصم');
+      const paymentMethod: PaymentMethod = input.paymentMethod ?? 'cash';
+      if (!['cash', 'transfer', 'debt'].includes(paymentMethod)) {
+        throw new SalesValidationError('طريقة الدفع غير صحيحة.');
+      }
+      const note = (input.note ?? '').trim();
+      if (note.length > 500) throw new SalesValidationError('ملاحظة الفاتورة طويلة جداً.');
       const paidAmount = requireAmount(input.paidAmount, 'المبلغ المدفوع');
 
       const memberRef = doc(db, ...company(companyId), 'members', userId);
@@ -469,8 +516,14 @@ export function createSalesRepository(db: Firestore) {
               String(data.name), item.quantity, available,
             );
           }
-          const total = data.salePrice * item.quantity;
-          if (!Number.isSafeInteger(total)) throw new SalesValidationError('إجمالي الفاتورة كبير جداً.');
+          const unitPrice = item.unitPrice ?? data.salePrice;
+          const gross = unitPrice * item.quantity;
+          const lineDiscount = item.discount ?? 0;
+          if (!Number.isSafeInteger(gross)) throw new SalesValidationError('إجمالي الفاتورة كبير جداً.');
+          if (lineDiscount > gross) {
+            throw new SalesValidationError(`خصم سطر «${data.name}» أكبر من مبلغ السطر.`);
+          }
+          const total = gross - lineDiscount;
           return {
             productId: item.productId,
             warehouseId: item.warehouseId || input.warehouseId,
@@ -478,8 +531,9 @@ export function createSalesRepository(db: Firestore) {
             productName: data.name,
             unit: typeof data.unit === 'string' ? data.unit : '',
             quantity: item.quantity,
-            unitPrice: data.salePrice,
-            discount: 0,
+            unitPrice,
+            discount: lineDiscount,
+            gross,
             total,
             available,
             isService,
@@ -487,8 +541,12 @@ export function createSalesRepository(db: Firestore) {
           };
         });
 
-        const subtotal = saleItems.reduce((sum, item) => sum + item.total, 0);
-        if (!Number.isSafeInteger(subtotal)) throw new SalesValidationError('إجمالي الفاتورة كبير جداً.');
+        const subtotal = saleItems.reduce((sum, item) => sum + item.gross, 0);
+        const discount = invoiceDiscount
+          + saleItems.reduce((sum, item) => sum + item.discount, 0);
+        if (!Number.isSafeInteger(subtotal) || !Number.isSafeInteger(discount)) {
+          throw new SalesValidationError('إجمالي الفاتورة كبير جداً.');
+        }
         if (discount > subtotal) throw new SalesValidationError('الخصم أكبر من إجمالي الفاتورة.');
         const total = subtotal - discount;
         // Overpayment is a tip (بخشيش), recorded separately, never lost.
@@ -497,6 +555,9 @@ export function createSalesRepository(db: Firestore) {
         const remainingAmount = total - paidPortion;
         if (remainingAmount > 0 && !input.customerId) {
           throw new SalesValidationError('البيع الآجل يحتاج اختيار عميل.');
+        }
+        if (paymentMethod === 'debt' && paidAmount > 0) {
+          throw new SalesValidationError('طريقة «دين» تعني الواصل صفراً. اختر نقدي أو تحويل للواصل الجزئي.');
         }
 
         const previous = sequence.exists() ? sequence.data().lastNumber : 999;
@@ -522,16 +583,19 @@ export function createSalesRepository(db: Firestore) {
           ...(customerPhone ? { customerPhone } : {}),
           ...(remainingAmount > 0 && input.dueDate
             ? { dueDate: Timestamp.fromDate(input.dueDate) } : {}),
+          ...(input.invoiceDate ? { invoiceDate: Timestamp.fromDate(input.invoiceDate) } : {}),
           warehouseId: input.warehouseId,
           warehouseName,
           status: 'posted',
-          items: saleItems.map(({ available: _a, isService: _s, ...item }) => item),
+          items: saleItems.map(({ available: _a, isService: _s, gross: _g, ...item }) => item),
           subtotal,
           discount,
           total,
           paidAmount: paidPortion,
           remainingAmount,
           tipAmount,
+          paymentMethod,
+          ...(note ? { note } : {}),
           ...(saleItems.some((item) => item.stockOverride)
             ? {
               stockOverrideApproved: true,
@@ -576,14 +640,17 @@ export function createSalesRepository(db: Firestore) {
           customerName,
           customerPhone,
           dueDate: remainingAmount > 0 ? input.dueDate : undefined,
+          invoiceDate: input.invoiceDate,
           warehouseName,
-          items: saleItems.map(({ available: _a, isService: _s, ...item }) => item),
+          items: saleItems.map(({ available: _a, isService: _s, gross: _g, ...item }) => item),
           subtotal,
           discount,
           total,
           paidAmount: paidPortion,
           remainingAmount,
           tipAmount,
+          paymentMethod,
+          note: note || undefined,
           servedByName: member.data()?.displayName ? String(member.data().displayName) : undefined,
           itemCount: saleItems.length,
           status: 'posted',
@@ -647,9 +714,11 @@ export function createSalesRepository(db: Firestore) {
             discount: isNonNegativeInteger(data.discount) ? data.discount : 0,
             paidAmount: isNonNegativeInteger(data.paidAmount) ? data.paidAmount : 0,
             allowStockOverride: data.allowStockOverride === true,
-          tipAmount: isNonNegativeInteger(data.tipAmount) ? data.tipAmount : 0,
-          servedByName: typeof data.servedByName === 'string' ? data.servedByName : undefined,
+            paymentMethod: data.paymentMethod === 'transfer' || data.paymentMethod === 'debt'
+              ? data.paymentMethod : 'cash',
+            note: typeof data.note === 'string' ? data.note : undefined,
             dueDate: typeof data.dueDateMs === 'number' ? new Date(data.dueDateMs) : undefined,
+            invoiceDate: typeof data.invoiceDateMs === 'number' ? new Date(data.invoiceDateMs) : undefined,
           }, entry.id);
           await updateDoc(pendingRef, {
             status: 'posted', invoiceNumber: posted.invoiceNumber,
@@ -717,7 +786,7 @@ export function createSalesRepository(db: Firestore) {
       });
     },
 
-    async loadExpenses(companyId: string) {
+    async loadExpenses(companyId: string): Promise<ExpenseRecord[]> {
       const snapshot = await getDocsFromServer(query(
         collection(db, ...company(companyId), 'expenses'),
         orderBy('createdAt', 'desc'), limit(100),
@@ -726,22 +795,32 @@ export function createSalesRepository(db: Firestore) {
         const data = item.data();
         if (typeof data.title !== 'string' || !isNonNegativeInteger(data.amount)) return [];
         const createdAt = data.createdAt as { toDate?: () => Date } | undefined;
-        const dueDate = data.dueDate as { toDate?: () => Date } | undefined;
+        const startDate = data.startDate as { toDate?: () => Date } | undefined;
+        const occurrenceDate = data.occurrenceDate as { toDate?: () => Date } | undefined;
+        const recurrence = data.recurrence === 'weekly' || data.recurrence === 'monthly'
+          || data.recurrence === 'custom' ? data.recurrence : 'once';
         return [{
           id: item.id,
           title: data.title,
           amount: data.amount,
           category: typeof data.category === 'string' ? data.category : 'عام',
           note: typeof data.note === 'string' ? data.note : '',
-          createdAt: typeof createdAt?.toDate === 'function' ? createdAt.toDate() : undefined,
+          createdAt: typeof occurrenceDate?.toDate === 'function' ? occurrenceDate.toDate()
+            : typeof createdAt?.toDate === 'function' ? createdAt.toDate() : undefined,
+          recurrence,
+          intervalDays: isNonNegativeInteger(data.intervalDays) ? data.intervalDays : undefined,
+          startDate: typeof startDate?.toDate === 'function' ? startDate.toDate() : undefined,
+          occurrenceDate: typeof occurrenceDate?.toDate === 'function' ? occurrenceDate.toDate() : undefined,
+          recurringFrom: typeof data.recurringFrom === 'string' ? data.recurringFrom : undefined,
         }];
       });
     },
 
     async addExpense(
       companyId: string, userId: string,
-      input: { title: string; amount: number; category: string; note?: string },
-    ): Promise<{ id: string; title: string; amount: number; category: string; note: string; createdAt: Date }> {
+      input: { title: string; amount: number; category: string; note?: string;
+        recurrence?: ExpenseRecurrence; intervalDays?: number; startDate?: Date },
+    ): Promise<ExpenseRecord> {
       const title = input.title.trim();
       if (!title) throw new SalesValidationError('أدخل عنوان المصروف.');
       if (!isNonNegativeInteger(input.amount) || input.amount <= 0) {
@@ -755,20 +834,34 @@ export function createSalesRepository(db: Firestore) {
         throw new SalesValidationError('صلاحيتك لا تتيح تسجيل المصروفات.');
       }
       // Plain setDoc queues in the offline cache and syncs on reconnect.
+      const recurrence = input.recurrence ?? 'once';
+      const intervalDays = recurrence === 'custom' ? input.intervalDays : undefined;
+      if (recurrence === 'custom' && (!intervalDays || !Number.isSafeInteger(intervalDays) || intervalDays < 1)) {
+        throw new SalesValidationError('أدخل عدد أيام التكرار المخصص (1 أو أكثر).');
+      }
+      const startDate = input.startDate ?? new Date();
       const expenseRef = doc(collection(db, ...company(companyId), 'expenses'));
-      const record = {
+      const record: ExpenseRecord = {
         id: expenseRef.id,
         title,
         amount: input.amount,
         category: input.category.trim() || 'عام',
         note: (input.note ?? '').trim(),
         createdAt: new Date(),
+        recurrence,
+        intervalDays,
+        startDate: recurrence === 'once' ? undefined : startDate,
+        occurrenceDate: startDate,
       };
       void setDoc(expenseRef, {
         title: record.title,
         amount: record.amount,
         category: record.category,
         note: record.note,
+        recurrence,
+        ...(intervalDays ? { intervalDays } : {}),
+        ...(recurrence !== 'once' ? { startDate: Timestamp.fromDate(startDate) } : {}),
+        occurrenceDate: Timestamp.fromDate(startDate),
         createdBy: userId,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -776,6 +869,34 @@ export function createSalesRepository(db: Firestore) {
       // Return the saved record so the screen updates totals immediately,
       // instead of lagging one reload behind the server query.
       return record;
+    },
+
+    // Generate due occurrences of recurring expenses (rent, AI subscription,
+    // owner-defined interval). Occurrence ids are deterministic, so opening
+    // the screen twice never duplicates an occurrence.
+    async processRecurringExpenses(companyId: string, userId: string, expenses: ExpenseRecord[]): Promise<number> {
+      const today = new Date(); today.setHours(23, 59, 59, 999);
+      const known = new Set(expenses.map((expense) => expense.id));
+      let created = 0;
+      for (const template of expenses) {
+        if (template.recurrence === 'once' || template.recurringFrom || !template.startDate) continue;
+        for (let step = 1; step <= 60; step += 1) {
+          const due = nextExpenseDue(template.startDate, template.recurrence, template.intervalDays ?? 0, step);
+          if (due > today) break;
+          const occurrenceId = `${template.id}_${due.getFullYear()}${String(due.getMonth() + 1).padStart(2, '0')}${String(due.getDate()).padStart(2, '0')}`;
+          if (known.has(occurrenceId)) continue;
+          try {
+            await setDoc(doc(db, ...company(companyId), 'expenses', occurrenceId), {
+              title: template.title, amount: template.amount, category: template.category,
+              note: template.note, recurrence: 'once', recurringFrom: template.id,
+              occurrenceDate: Timestamp.fromDate(due),
+              createdBy: userId, createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+            });
+            created += 1;
+          } catch { /* no expenses permission or already exists: skip */ }
+        }
+      }
+      return created;
     },
 
     async receivePayment(

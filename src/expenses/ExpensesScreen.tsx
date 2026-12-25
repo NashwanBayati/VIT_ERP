@@ -1,17 +1,29 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  ActivityIndicator, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View,
+  ActivityIndicator, Platform, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import { router } from 'expo-router';
+import { ErpMaskHeader } from '../components/ErpMask';
 import { useCompanySession } from '../session/CompanySession';
-import { salesRepository, SalesValidationError } from '../sales/repository';
+import {
+  nextExpenseDue, salesRepository, SalesValidationError,
+  type ExpenseRecord, type ExpenseRecurrence,
+} from '../sales/repository';
 
 const nf = new Intl.NumberFormat('en-US');
-const categories = ['إيجار', 'رواتب', 'نقل', 'كهرباء وماء', 'تسويق', 'صيانة', 'عام'];
+const categories = ['إيجار', 'رواتب', 'نقل', 'كهرباء وماء', 'اشتراكات', 'تسويق', 'صيانة', 'عام'];
+const recurrenceOptions: Array<{ key: ExpenseRecurrence; label: string }> = [
+  { key: 'once', label: 'مرة واحدة' },
+  { key: 'weekly', label: 'أسبوعي' },
+  { key: 'monthly', label: 'شهري' },
+  { key: 'custom', label: 'مخصص من صاحب الشركة' },
+];
+const recurrenceLabel = (expense: ExpenseRecord) => expense.recurrence === 'weekly' ? '🔁 أسبوعي'
+  : expense.recurrence === 'monthly' ? '🔁 شهري'
+  : expense.recurrence === 'custom' ? `🔁 كل ${expense.intervalDays ?? ''} يوم`
+  : expense.recurringFrom ? '🔁 تكرار تلقائي' : '';
 
-type Expense = {
-  id: string; title: string; amount: number; category: string; note: string; createdAt?: Date;
-};
+type Expense = ExpenseRecord;
 
 function parseAmount(text: string): number {
   const normalized = text.replace(/[٠-٩۰-۹]/g, (digit) => {
@@ -29,6 +41,8 @@ export function ExpensesScreen() {
   const [amount, setAmount] = useState('');
   const [category, setCategory] = useState('عام');
   const [note, setNote] = useState('');
+  const [recurrence, setRecurrence] = useState<ExpenseRecurrence>('once');
+  const [intervalDays, setIntervalDays] = useState('30');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -38,6 +52,11 @@ export function ExpensesScreen() {
     let active = true;
     setState('loading');
     salesRepository().loadExpenses(companyId)
+      .then(async (loaded) => {
+        const created = await salesRepository()
+          .processRecurringExpenses(companyId, user.uid, loaded).catch(() => 0);
+        return created > 0 ? salesRepository().loadExpenses(companyId) : loaded;
+      })
       .then((rows) => {
         if (!active) return;
         // Keep just-saved expenses that the server query has not caught up
@@ -76,12 +95,15 @@ export function ExpensesScreen() {
     try {
       const saved = await salesRepository().addExpense(companyId, user.uid, {
         title, amount: parseAmount(amount), category, note,
+        recurrence, intervalDays: parseAmount(intervalDays),
       });
       setExpenses((current) => [saved, ...current.filter((row) => row.id !== saved.id)]);
       setTitle('');
       setAmount('');
       setNote('');
-      setSuccess('تم حفظ المصروف في قاعدة البيانات.');
+      setSuccess(recurrence === 'once'
+        ? 'تم حفظ المصروف في قاعدة البيانات.'
+        : 'تم حفظ المصروف المتكرر، وسيُسجَّل تلقائياً كل مرة يحين موعده.');
     } catch (error) {
       setMessage(error instanceof SalesValidationError
         ? error.message
@@ -94,13 +116,21 @@ export function ExpensesScreen() {
   return (
     <SafeAreaView style={styles.safe}>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <View style={styles.top}>
-          <Pressable accessibilityRole="button" style={styles.back}
-            onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))}>
-            <Text style={styles.backText}>الرئيسية ‹</Text>
-          </Pressable>
-          <Text style={styles.title}>💸 المصروفات</Text>
-        </View>
+        <ErpMaskHeader
+          title="💸 المصروفات"
+          actions={[
+            { key: 'new', onPress: () => { setTitle(''); setAmount(''); setNote(''); setRecurrence('once'); } },
+            { key: 'save', disabled: busy, onPress: () => void save() },
+            { key: 'search', label: 'بحث (تحديث)', onPress: () => setAttempt((v) => v + 1) },
+            { key: 'print', onPress: () => { if (Platform.OS === 'web') globalThis.print?.(); } },
+          ]}
+          tabs={[
+            { label: 'البيانات الأساسية', active: true },
+            { label: 'المبيعات', href: '/sales?view=invoices' },
+            { label: 'المنتجات', href: '/master-data/products' },
+            { label: 'الموردون', href: '/master-data/suppliers' },
+          ]}
+        />
         <Text style={styles.intro}>سجّل مصروفات المشروع اليومية وتابع مجموعها الشهري.</Text>
 
         <View style={styles.summary}>
@@ -136,6 +166,33 @@ export function ExpensesScreen() {
               </Pressable>
             ))}
           </View>
+          <Text style={styles.label}>التكرار</Text>
+          <View style={styles.chips}>
+            {recurrenceOptions.map((option) => (
+              <Pressable key={option.key} accessibilityRole="button"
+                accessibilityState={{ selected: recurrence === option.key }}
+                onPress={() => setRecurrence(option.key)}
+                style={[styles.chip, recurrence === option.key && styles.chipActive]}>
+                <Text style={[styles.chipText, recurrence === option.key && styles.chipTextActive]}>
+                  {option.label}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+          {recurrence === 'custom' && (
+            <>
+              <Text style={styles.label}>يتكرر كل كم يوم؟ (يحدده صاحب الشركة)</Text>
+              <TextInput value={intervalDays} onChangeText={setIntervalDays} keyboardType="number-pad"
+                placeholder="مثال: 10" placeholderTextColor="#718096" style={styles.input} />
+            </>
+          )}
+          {recurrence !== 'once' && (
+            <Text style={styles.hint}>
+              مثال: إيجار المحل شهري، اشتراك ذكاء اصطناعي شهري. الموعد القادم:{' '}
+              {nextExpenseDue(new Date(), recurrence, parseAmount(intervalDays) || 0, 1)
+                .toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium' })}
+            </Text>
+          )}
           <Text style={styles.label}>ملاحظة</Text>
           <TextInput value={note} onChangeText={setNote}
             placeholder="ملاحظة اختيارية" placeholderTextColor="#718096" style={styles.input} />
@@ -166,6 +223,7 @@ export function ExpensesScreen() {
                 <Text style={styles.rowTitle}>{expense.title}</Text>
                 <Text style={styles.rowMeta}>
                   {expense.category}
+                  {recurrenceLabel(expense) ? ` · ${recurrenceLabel(expense)}` : ''}
                   {expense.createdAt
                     ? ` · ${expense.createdAt.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium' })}`
                     : ''}
@@ -187,23 +245,23 @@ const styles = StyleSheet.create({
   top: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   back: { backgroundColor: '#EEF4FF', borderRadius: 10, paddingHorizontal: 14, paddingVertical: 10 },
   backText: { color: '#246BFD', fontWeight: '800' },
-  title: { color: '#14213D', fontSize: 24, fontWeight: '900', textAlign: 'right' },
+  title: { color: '#14213D', fontSize: 21, fontWeight: '900', textAlign: 'right' },
   intro: { color: '#718096', textAlign: 'right', marginTop: 8 },
   summary: { flexDirection: 'row-reverse', gap: 12, marginTop: 18 },
   summaryBox: { flex: 1, backgroundColor: '#1D5FE0', borderRadius: 18, padding: 18, alignItems: 'center' },
-  summaryValue: { color: '#fff', fontSize: 22, fontWeight: '900' },
-  summaryLabel: { color: '#D9E5FF', fontSize: 12, marginTop: 4 },
+  summaryValue: { color: '#fff', fontSize: 19, fontWeight: '900' },
+  summaryLabel: { color: '#D9E5FF', fontSize: 11, marginTop: 4 },
   card: { backgroundColor: '#fff', borderRadius: 20, padding: 18, marginTop: 16, borderColor: '#E8ECF3', borderWidth: 1 },
-  cardTitle: { color: '#14213D', fontSize: 18, fontWeight: '900', textAlign: 'right' },
+  cardTitle: { color: '#14213D', fontSize: 16, fontWeight: '900', textAlign: 'right' },
   label: { color: '#263853', fontWeight: '700', textAlign: 'right', marginTop: 16, marginBottom: 8 },
-  input: { borderWidth: 1, borderColor: '#D8E0EB', borderRadius: 12, padding: 13, color: '#14213D', textAlign: 'right', fontSize: 16, backgroundColor: '#F6F8FC' },
+  input: { borderWidth: 1, borderColor: '#D8E0EB', borderRadius: 12, padding: 13, color: '#14213D', textAlign: 'right', fontSize: 14, backgroundColor: '#F6F8FC' },
   chips: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 8 },
   chip: { backgroundColor: '#EEF4FF', borderRadius: 999, paddingHorizontal: 14, paddingVertical: 9 },
   chipActive: { backgroundColor: '#246BFD' },
   chipText: { color: '#246BFD', fontWeight: '700' },
   chipTextActive: { color: '#fff' },
   save: { backgroundColor: '#246BFD', borderRadius: 12, padding: 15, marginTop: 18, alignItems: 'center' },
-  saveText: { color: '#fff', fontWeight: '900', fontSize: 16 },
+  saveText: { color: '#fff', fontWeight: '900', fontSize: 14 },
   disabled: { opacity: 0.5 },
   success: { color: '#0B6B4F', backgroundColor: '#E4F8F1', borderRadius: 10, padding: 12, textAlign: 'right', marginTop: 14, fontWeight: '700' },
   error: { color: '#B3261E', backgroundColor: '#FDECEA', borderRadius: 10, padding: 12, textAlign: 'right', marginTop: 14 },
@@ -211,10 +269,11 @@ const styles = StyleSheet.create({
   retry: { backgroundColor: '#EEF4FF', borderRadius: 10, padding: 12, marginTop: 12, alignItems: 'center' },
   retryText: { color: '#246BFD', fontWeight: '800' },
   empty: { color: '#718096', textAlign: 'right', marginTop: 12 },
+  hint: { color: '#43516A', textAlign: 'right', marginTop: 10, lineHeight: 20 },
   row: { flexDirection: 'row-reverse', justifyContent: 'space-between', alignItems: 'center', gap: 12, borderBottomColor: '#E8ECF3', borderBottomWidth: 1, paddingHorizontal: 10, paddingVertical: 14 },
   rowAlt: { backgroundColor: '#F8FAFE' },
   rowInfo: { flex: 1 },
-  rowTitle: { color: '#14213D', fontSize: 17, fontWeight: '800', textAlign: 'right' },
-  rowMeta: { color: '#43516A', fontSize: 13, fontWeight: '700', marginTop: 4, textAlign: 'right', lineHeight: 19 },
-  rowAmount: { color: '#C0394B', fontSize: 18, fontWeight: '900' },
+  rowTitle: { color: '#14213D', fontSize: 15, fontWeight: '800', textAlign: 'right' },
+  rowMeta: { color: '#43516A', fontSize: 12, fontWeight: '700', marginTop: 4, textAlign: 'right', lineHeight: 19 },
+  rowAmount: { color: '#C0394B', fontSize: 16, fontWeight: '900' },
 });

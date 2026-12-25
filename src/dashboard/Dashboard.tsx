@@ -365,7 +365,7 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
                 <Text style={styles.periodExpense}>{data && summary.costs !== null ? `${nf.format(summary.costs)} د.ع` : '—'}</Text>
               </View>
               <View style={styles.periodRow}>
-                <Text style={styles.periodLabel}>مجمل الربح</Text>
+                <Text style={styles.periodLabel}>مجمل الربح التقديري</Text>
                 <Text style={summary.gross !== null && summary.gross < 0 ? styles.periodExpense : styles.periodIncome}>
                   {data && summary.gross !== null ? `${nf.format(summary.gross)} د.ع` : '—'}
                 </Text>
@@ -375,7 +375,7 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
                 <Text style={styles.periodExpense}>{summary.expenses !== null ? `${nf.format(summary.expenses)} د.ع` : '—'}</Text>
               </View>
               <View style={[styles.periodRow, styles.periodNetRow]}>
-                <Text style={styles.periodLabel}>صافي الربح</Text>
+                <Text style={styles.periodLabel}>صافي الربح التقديري</Text>
                 <Text style={summary.net !== null && summary.net < 0 ? styles.periodExpense : styles.periodIncome}>
                   {data && summary.net !== null ? `${nf.format(summary.net)} د.ع` : '—'}
                 </Text>
@@ -387,7 +387,7 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
           ))}
         </View>
         <Text style={styles.periodNote}>
-          الملخص حسب تاريخ الفاتورة بتوقيت العراق ومن جميع السجلات المحمّلة. الربح يطرح التكلفة التاريخية للمواد والمصروفات، ولا يشمل البخشيش. المصروفات الدورية محسوبة بحصة الفترة.
+          الملخص حسب تاريخ الفاتورة بتوقيت العراق ومن جميع السجلات المحمّلة. الربح التقديري مبني على سعر الشراء المسجل عند ترحيل الفاتورة والمصروفات، ولا يشمل البخشيش. المصروفات الدورية محسوبة بحصة الفترة.
         </Text>
 
         <Text style={styles.section}>إجراءات سريعة</Text>

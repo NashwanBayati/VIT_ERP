@@ -7,7 +7,7 @@ import {
 
 const now = new Date('2026-12-25T21:15:00Z'); // Dec 26 in Baghdad
 const posted = (extra = {}) => ({
-  status: 'posted', total: 10_000, tipAmount: 500,
+  status: 'posted', total: 10_000,
   createdAt: new Date('2026-12-25T21:00:00Z'),
   items: [{ quantity: 2, unitCost: 3_000 }],
   ...extra,
@@ -37,13 +37,13 @@ test('backdated invoices use the selected accounting date; legacy uses creation 
   assert.equal(isAccountingPeriod(parseBaghdadDate('2026-12-27'), now, 'month'), false);
 });
 
-test('gross and net profit use historical cost, exclude tips and returned or future invoices', () => {
+test('gross and net profit use historical cost and exclude returned or future invoices', () => {
   const result = calculatePeriodProfit([
     posted(), posted({ status: 'returned' }),
     posted({ invoiceDate: parseBaghdadDate('2026-12-27') }),
   ], 1_000, now, 'month');
   assert.deepEqual(result, {
-    income: 10_000, tips: 500, costs: 6_000, missingCostInvoices: 0,
+    income: 10_000, costs: 6_000, missingCostInvoices: 0,
     gross: 4_000, expenses: 1_000, net: 3_000,
   });
   assert.equal(calculatePeriodProfit([], 2_000, now, 'month').net, -2_000);

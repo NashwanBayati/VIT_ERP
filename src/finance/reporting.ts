@@ -44,7 +44,7 @@ export function debtTiming(due: Date | undefined, now: Date): 'overdue' | 'soon'
 }
 
 type ReportSale = {
-  status: string; total: number; tipAmount?: number;
+  status: string; total: number;
   invoiceDate?: Date; createdAt?: Date;
   items: readonly { quantity: number; unitCost?: number }[];
   costComplete?: boolean;
@@ -60,11 +60,10 @@ export function snapshotUnitCost(value: unknown): number | undefined {
 export function calculatePeriodProfit(
   sales: readonly ReportSale[], expenses: number | null, now: Date, period: 'month' | 'year',
 ) {
-  let income = 0, tips = 0, knownCosts = 0, missingCostInvoices = 0;
+  let income = 0, knownCosts = 0, missingCostInvoices = 0;
   for (const sale of sales) {
     if (sale.status !== 'posted' || !isAccountingPeriod(accountingDate(sale), now, period)) continue;
     income += sale.total;
-    tips += sale.tipAmount ?? 0;
     let complete = sale.costComplete !== false && sale.items.length > 0;
     for (const item of sale.items) {
       if (!isAmount(item.unitCost) || !isAmount(item.quantity) || item.quantity === 0
@@ -76,11 +75,10 @@ export function calculatePeriodProfit(
     }
     if (!complete) missingCostInvoices += 1;
   }
-  // Tips are separately tracked for staff; never counted as business revenue.
   const costs = missingCostInvoices === 0 ? knownCosts : null;
   const gross = costs === null ? null : income - costs;
   return {
-    income, tips, costs, missingCostInvoices, gross, expenses,
+    income, costs, missingCostInvoices, gross, expenses,
     net: gross === null || expenses === null ? null : gross - expenses,
   };
 }

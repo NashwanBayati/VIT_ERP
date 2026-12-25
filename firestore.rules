@@ -313,7 +313,7 @@ service cloud.firestore {
           'companyId', 'invoiceNumber', 'customerId', 'customerName', 'customerPhone', 'warehouseId',
           'warehouseName', 'status', 'items', 'subtotal', 'discount', 'total',
           'paidAmount', 'remainingAmount', 'cashAmount', 'creditAmount', 'createdBy',
-          'soldAt', 'createdAt', 'updatedAt', 'dueDate', 'tipAmount', 'servedByName',
+          'soldAt', 'createdAt', 'updatedAt', 'dueDate',
           'stockOverrideApproved', 'stockOverrideBy', 'invoiceDate', 'paymentMethod', 'note'
         ])
         && data.keys().hasAll([
@@ -353,8 +353,6 @@ service cloud.firestore {
             || data.paymentMethod in ['cash', 'transfer', 'debt'])
         && (data.get('paymentMethod', 'cash') != 'debt' || data.paidAmount == 0)
         && optionalText(data, 'note', 500)
-        && (!('tipAmount' in data) || amount(data, 'tipAmount'))
-        && optionalText(data, 'servedByName', 120)
         && (!('stockOverrideApproved' in data) || (
           data.stockOverrideApproved == true
           && optionalText(data, 'stockOverrideBy', 150)

@@ -175,17 +175,7 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
     const openDebts = sales.filter((sale) => sale.remainingAmount > 0);
     const overdue = openDebts.filter((sale) => debtTiming(sale.dueDate, now) === 'overdue');
     const dueSoon = openDebts.filter((sale) => debtTiming(sale.dueDate, now) === 'soon');
-    const tipMap = new Map<string, number>();
-    for (const sale of sales) {
-      if (sale.tipAmount) {
-        const name = sale.servedByName || 'غير معروف';
-        tipMap.set(name, (tipMap.get(name) ?? 0) + sale.tipAmount);
-      }
-    }
     return {
-      tipsByWorker: [...tipMap.entries()]
-        .map(([name, tips]) => ({ name, tips }))
-        .sort((a, b) => b.tips - a.tips),
       debtAlert: {
         overdueTotal: overdue.reduce((sum, sale) => sum + sale.remainingAmount, 0),
         overdueCount: overdue.length,
@@ -196,7 +186,6 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
       year: periodSummary('year'),
       todayTotal: today.reduce((sum, s) => sum + s.total, 0),
       todayCash: today.reduce((sum, s) => sum + s.paidAmount, 0),
-      todayTips: today.reduce((sum, s) => sum + (s.tipAmount ?? 0), 0),
       todayCredit: today.reduce((sum, s) => sum + s.remainingAmount, 0),
       todayCount: today.length,
       receivables: sales.reduce((sum, s) => sum + s.remainingAmount, 0),
@@ -317,10 +306,6 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
               <Text style={styles.heroStatValue}>{data ? `${nf.format(stats.todayCredit)} د.ع` : '—'}</Text>
               <Text style={styles.heroStatLabel}>المتبقي</Text>
             </View>
-            <View style={styles.heroStat}>
-              <Text style={styles.heroStatValue}>{data ? `${nf.format(stats.todayTips)} د.ع` : '—'}</Text>
-              <Text style={styles.heroStatLabel}>بخشيش</Text>
-            </View>
           </View>
         </View>
 
@@ -357,10 +342,6 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
                 <Text style={styles.periodIncome}>{data ? `${nf.format(summary.income)} د.ع` : '—'}</Text>
               </View>
               <View style={styles.periodRow}>
-                <Text style={styles.periodLabel}>بخشيش منفصل</Text>
-                <Text style={styles.periodIncome}>{data ? `${nf.format(summary.tips)} د.ع` : '—'}</Text>
-              </View>
-              <View style={styles.periodRow}>
                 <Text style={styles.periodLabel}>تكلفة المبيعات</Text>
                 <Text style={styles.periodExpense}>{data && summary.costs !== null ? `${nf.format(summary.costs)} د.ع` : '—'}</Text>
               </View>
@@ -387,7 +368,7 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
           ))}
         </View>
         <Text style={styles.periodNote}>
-          الملخص حسب تاريخ الفاتورة بتوقيت العراق ومن جميع السجلات المحمّلة. الربح التقديري مبني على سعر الشراء المسجل عند ترحيل الفاتورة والمصروفات، ولا يشمل البخشيش. المصروفات الدورية محسوبة بحصة الفترة.
+          الملخص حسب تاريخ الفاتورة بتوقيت العراق ومن جميع السجلات المحمّلة. الربح التقديري مبني على سعر الشراء المسجل عند ترحيل الفاتورة والمصروفات. المصروفات الدورية محسوبة بحصة الفترة.
         </Text>
 
         <Text style={styles.section}>إجراءات سريعة</Text>
@@ -477,18 +458,6 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
               </>
             )}
         </View>
-
-        {data && stats.tipsByWorker.length > 0 && (
-          <View style={styles.card}>
-            <Text style={styles.cardTitle}>بخشيش كل عامل</Text>
-            {stats.tipsByWorker.map((entry) => (
-              <View key={entry.name} style={styles.invoiceRow}>
-                <Text style={styles.invoiceTitle}>🛎️ {entry.name}</Text>
-                <Text style={styles.invoiceTotal}>{nf.format(entry.tips)} د.ع</Text>
-              </View>
-            ))}
-          </View>
-        )}
 
         <View style={styles.card}>
           <Text style={styles.cardTitle}>آخر الفواتير</Text>

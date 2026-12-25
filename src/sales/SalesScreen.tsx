@@ -17,6 +17,8 @@ import type { MasterRecord } from '../masterData/repository';
 import type { ProductRecord } from '../products/repository';
 import { loadProductImage } from '../products/productImages';
 import { matchesSearch } from '../searchText';
+import { Toolbar } from '../ui/components';
+import { BarcodeScannerModal } from './BarcodeScannerModal';
 
 const numberFormat = new Intl.NumberFormat('en-US');
 
@@ -279,6 +281,7 @@ export function SalesScreen() {
   const [productSearch, setProductSearch] = useState('');
   const [customerSearch, setCustomerSearch] = useState('');
   const [picker, setPicker] = useState<'customers' | 'products' | null>(null);
+  const [scannerOpen, setScannerOpen] = useState(false);
   const [pickerSearch, setPickerSearch] = useState('');
   const [lineWarehouseOverride, setLineWarehouseOverride] = useState<Record<string, string>>({});
   const [changingLineWarehouse, setChangingLineWarehouse] = useState('');
@@ -464,9 +467,23 @@ export function SalesScreen() {
     setMessage(null);
   };
 
+  const handleScannedBarcode = (value: string) => {
+    const product = products.find((item) => item.input.barcode === value);
+    if (product) {
+      setQuantities((current) => ({
+        ...current,
+        [product.id]: String((parseAmount(current[product.id] ?? '') || 0) + 1),
+      }));
+      setSuccess(`تم مسح «${product.input.name}» وإضافته للفاتورة.`);
+    } else {
+      setProductSearch(value);
+      setMessage('لم يُعثر على منتج بهذا الباركود.');
+    }
+  };
+
   const scanBarcode = async () => {
     if (Platform.OS !== 'web') {
-      Alert.alert('مسح الباركود', 'مسح الكاميرا على Android وiPhone يحتاج بناءً جديداً للتطبيق. استخدم البحث بالباركود حالياً.');
+      setScannerOpen(true);
       return;
     }
     const detectorCtor = (globalThis as Record<string, unknown>).BarcodeDetector as
@@ -490,17 +507,7 @@ export function SalesScreen() {
         const codes = await detector.detect(video);
         const value = codes[0]?.rawValue?.trim();
         if (value) {
-          const product = products.find((item) => item.input.barcode === value);
-          if (product) {
-            setQuantities((current) => ({
-              ...current,
-              [product.id]: String((parseAmount(current[product.id] ?? '') || 0) + 1),
-            }));
-            setSuccess(`تم مسح «${product.input.name}» وإضافته للفاتورة.`);
-          } else {
-            setProductSearch(value);
-            setMessage('لم يُعثر على منتج بهذا الباركود.');
-          }
+          handleScannedBarcode(value);
           return;
         }
         await new Promise((resolve) => setTimeout(resolve, 350));
@@ -1242,6 +1249,14 @@ export function SalesScreen() {
                                 {sale.status === 'returned' && (
                                   <Text style={styles.returnedText}>هذه الفاتورة مرتجعة ورجعت كمياتها للمخزون.</Text>
                                 )}
+                                <Toolbar actions={[
+                                  { id: 'customer', label: 'بيانات العميل', icon: 'account-group',
+                                    onPress: () => router.push('/master-data/customers' as never) },
+                                  { id: 'products', label: 'المنتجات', icon: 'package-variant-closed',
+                                    onPress: () => router.push('/master-data/products' as never) },
+                                  { id: 'debts', label: 'ديون العميل', icon: 'hand-coin',
+                                    onPress: () => router.push('/debts' as never) },
+                                ]} />
                                 <InvoiceActions invoice={sale} branding={branding} />
                                 {sale.status === 'posted' && sale.remainingAmount > 0 && (
                                   <View style={styles.paymentRow}>
@@ -1294,6 +1309,15 @@ export function SalesScreen() {
           </Pressable>
         </View>
       )}
+
+      <BarcodeScannerModal
+        visible={scannerOpen}
+        onClose={() => setScannerOpen(false)}
+        onScanned={(value) => {
+          setScannerOpen(false);
+          handleScannedBarcode(value);
+        }}
+      />
 
       <Modal visible={picker !== null} animationType="slide"
         onRequestClose={() => setPicker(null)}>

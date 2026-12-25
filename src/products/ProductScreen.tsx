@@ -8,6 +8,10 @@ import { emptyProduct, ProductValidationError, validateProduct, type ProductInpu
 import { deleteProductImage, loadProductImage, uploadProductImage } from './productImages';
 import { productRepository, type CategoryRecord, type ProductRecord } from './repository';
 import { matchesSearch } from '../searchText';
+import {
+  DataTable, FormLayout, Icon, PageTabs, RecordNavigation, SearchBar, Toolbar,
+  type IconName,
+} from '../ui/components';
 
 // Keep in sync with the deployed Firestore and Storage rules.
 const PRODUCT_WRITES_ENABLED = true;
@@ -70,6 +74,7 @@ export function ProductScreen() {
   const [removeImage, setRemoveImage] = useState(false);
   const [categoryName, setCategoryName] = useState('');
   const [search, setSearch] = useState('');
+  const [tab, setTab] = useState('record');
   const [index, setIndex] = useState(0);
   const [warehouses, setWarehouses] = useState<{ id: string; name: string }[]>([]);
   const [stock, setStock] = useState<{ warehouseId: string; productId: string; quantity: number }[]>([]);
@@ -208,10 +213,24 @@ export function ProductScreen() {
       <Text style={styles.muted}>بيانات الشركة الحالية فقط. رقم الصنف يُنشأ تلقائياً، والمخزون سيُربط لاحقاً.</Text>
       {!PRODUCT_WRITES_ENABLED && <Text style={styles.notice}>الحفظ والصور غير مفعّلين حتى مراجعة ونشر قواعد الحماية.</Text>}
       {state === 'ready' && !canEdit && <Text style={styles.notice}>صلاحيتك تتيح عرض البيانات فقط.</Text>}
-      {state === 'ready' && canEdit && !form && <Button label="+ إضافة منتج / خدمة" onPress={() => startEditing()} disabled={!PRODUCT_WRITES_ENABLED} />}
+      {state === 'ready' && (
+        <Toolbar actions={[
+          ...(canEdit && !form ? [{
+            id: 'new', label: 'جديد منتج / خدمة', icon: 'plus' as IconName, primary: true,
+            disabled: !PRODUCT_WRITES_ENABLED, onPress: () => startEditing(),
+          }] : []),
+          ...(form ? [{
+            id: 'save', label: saving ? 'جارٍ الحفظ...' : 'حفظ', icon: 'content-save' as IconName,
+            primary: true, disabled: saving, onPress: () => void save(),
+          }] : []),
+          ...(canEdit && !form && currentRecord ? [{
+            id: 'edit', label: 'تعديل', icon: 'pencil' as IconName,
+            disabled: !PRODUCT_WRITES_ENABLED, onPress: () => startEditing(currentRecord),
+          }] : []),
+        ]} />
+      )}
       {form && (
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>{editing ? 'تعديل المنتج / الخدمة' : 'إضافة منتج / خدمة'}</Text>
+        <FormLayout title={editing ? 'تعديل المنتج / الخدمة' : 'إضافة منتج / خدمة'}>
           <Text style={styles.label}>النوع *</Text>
           <View style={styles.options}>
             <Button label="منتج يخصم مخزون" onPress={() => setForm({ ...form, itemType: 'product' })}
@@ -247,18 +266,31 @@ export function ProductScreen() {
           <Button label={`الحالة: ${form.status === 'active' ? 'نشط' : 'غير نشط'} (تغيير)`}
             onPress={() => setForm({ ...form, status: form.status === 'active' ? 'inactive' : 'active' })} disabled={saving} secondary />
           <Text style={styles.muted}>آخر محرر يُسجّل تلقائياً.</Text>
-          <Button label={saving ? 'جارٍ الحفظ...' : 'حفظ'} onPress={() => void save()} disabled={saving} />
           <Button label="إلغاء" onPress={() => { setForm(null); setMessage(null); refresh(); }} disabled={saving} secondary />
-        </View>
+        </FormLayout>
       )}
       {message && <Text accessibilityRole="alert" style={styles.error}>{message}</Text>}
       {state === 'loading' && <ActivityIndicator style={styles.loading} color="#246BFD" />}
       {state === 'error' && <View style={styles.card}><Text style={styles.error}>تعذر تحميل المنتجات أو التصنيفات. تحقق من الاتصال والصلاحيات.</Text><Button label="إعادة المحاولة" onPress={refresh} secondary /></View>}
       {state === 'ready' && records.length > 0 && (
-        <TextInput accessibilityLabel="بحث عن منتج" value={search}
-          onChangeText={(text) => { setSearch(text); setIndex(0); }}
-          placeholder="🔎 ابحث بالاسم أو SKU أو الباركود أو ID أو المخزن"
-          placeholderTextColor="#718096" style={styles.searchInput} />
+        <>
+          <SearchBar label="بحث عن منتج" value={search}
+            onChangeText={(text) => { setSearch(text); setIndex(0); }}
+            placeholder="ابحث بالاسم أو SKU أو الباركود أو ID أو المخزن" />
+          {visibleRecords.length > 0 && (
+            <DataTable
+              columns={[
+                { id: 'name', label: 'المنتج', flex: 2, render: (r) => r.input.name },
+                { id: 'sku', label: 'SKU', flex: 1, render: (r) => r.sku },
+                { id: 'price', label: 'سعر البيع', flex: 1,
+                  render: (r) => `${formatNumber(r.input.salePrice)} د.ع` },
+              ]}
+              rows={visibleRecords}
+              selectedId={currentRecord?.id}
+              onRowPress={(row) => setIndex(visibleRecords.findIndex((r) => r.id === row.id))}
+            />
+          )}
+        </>
       )}
       {state === 'ready' && records.length > 0 && visibleRecords.length === 0 && (
         <Text style={styles.notice}>لا توجد نتائج مطابقة للبحث.</Text>
@@ -277,40 +309,29 @@ export function ProductScreen() {
           const isService = item.input.itemType === 'service';
           const categoryName = categories.find((category) => category.id === item.input.categoryId)?.name
             ?? (item.input.categoryId ? 'غير متاح' : 'بدون تصنيف');
-          const tiles: { icon: string; label: string; value: string }[] = [
-            { icon: '🧾', label: 'الباركود', value: item.input.barcode || '—' },
-            { icon: '🗂️', label: 'التصنيف', value: categoryName },
-            { icon: '📐', label: 'الوحدة', value: item.input.unit || '—' },
-            { icon: '💰', label: 'سعر الشراء', value: item.input.purchasePrice ? `${formatNumber(item.input.purchasePrice)} د.ع` : '—' },
-            { icon: '⚠️', label: 'الحد الأدنى للمخزون', value: item.input.minimumStock ? `${formatNumber(item.input.minimumStock)} ${item.input.unit}` : '—' },
-            { icon: '🏷️', label: 'النوع', value: isService ? 'خدمة بدون مخزون' : 'منتج يخصم مخزون' },
-            ...(item.input.description ? [{ icon: '📝', label: 'الوصف', value: item.input.description }] : []),
-            ...(item.input.notes ? [{ icon: '🗒️', label: 'ملاحظات', value: item.input.notes }] : []),
-            { icon: '👤', label: 'آخر تعديل بواسطة', value: item.editorName ?? 'غير مسجل' },
+          const tiles: { icon: IconName; label: string; value: string }[] = [
+            { icon: 'barcode', label: 'الباركود', value: item.input.barcode || '—' },
+            { icon: 'shape', label: 'التصنيف', value: categoryName },
+            { icon: 'ruler', label: 'الوحدة', value: item.input.unit || '—' },
+            { icon: 'cash', label: 'سعر الشراء', value: item.input.purchasePrice ? `${formatNumber(item.input.purchasePrice)} د.ع` : '—' },
+            { icon: 'alert', label: 'الحد الأدنى للمخزون', value: item.input.minimumStock ? `${formatNumber(item.input.minimumStock)} ${item.input.unit}` : '—' },
+            { icon: 'tag', label: 'النوع', value: isService ? 'خدمة بدون مخزون' : 'منتج يخصم مخزون' },
+            ...(item.input.description ? [{ icon: 'note-text' as IconName, label: 'الوصف', value: item.input.description }] : []),
+            ...(item.input.notes ? [{ icon: 'note' as IconName, label: 'ملاحظات', value: item.input.notes }] : []),
+            { icon: 'account', label: 'آخر تعديل بواسطة', value: item.editorName ?? 'غير مسجل' },
           ];
           return (
           <View style={styles.bigCard} accessibilityLabel="بطاقة منتج موحدة">
-            <View style={styles.navRow}>
-              <Pressable accessibilityRole="button" accessibilityLabel="المنتج التالي"
-                disabled={safeIndex >= visibleRecords.length - 1 && !nextId}
-                onPress={() => {
-                  if (safeIndex < visibleRecords.length - 1) setIndex(safeIndex + 1);
-                  else void loadMore().then(() => setIndex(safeIndex + 1));
-                }}
-                style={[styles.nextButton,
-                  safeIndex >= visibleRecords.length - 1 && !nextId && styles.disabled]}>
-                <Text style={styles.nextButtonText}>التالي Next ›</Text>
-              </Pressable>
-              <Text style={styles.counter}>
-                {visibleRecords.length > 0 ? `${safeIndex + 1} من ${visibleRecords.length}` : '0'}
-              </Text>
-              <Pressable accessibilityRole="button" accessibilityLabel="المنتج السابق"
-                disabled={safeIndex <= 0}
-                onPress={() => setIndex(Math.max(0, safeIndex - 1))}
-                style={[styles.prevButton, safeIndex <= 0 && styles.disabled]}>
-                <Text style={styles.secondaryText}>‹ السابق</Text>
-              </Pressable>
-            </View>
+            <RecordNavigation
+              index={safeIndex}
+              total={visibleRecords.length}
+              canNext={safeIndex < visibleRecords.length - 1 || !!nextId}
+              onPrevious={() => setIndex(Math.max(0, safeIndex - 1))}
+              onNext={() => {
+                if (safeIndex < visibleRecords.length - 1) setIndex(safeIndex + 1);
+                else void loadMore().then(() => setIndex(safeIndex + 1));
+              }}
+            />
             <View style={styles.idRow}>
               <Text style={[styles.statusPill, item.input.status === 'active' ? styles.statusActive : styles.statusInactive]}>
                 {item.input.status === 'active' ? '● متاح' : '● غير نشط'}
@@ -321,15 +342,15 @@ export function ProductScreen() {
               <View style={styles.heroImage}>
                 {item.imageId
                   ? <ProductImage key={item.imageId} companyId={companyId} productId={item.id} imageId={item.imageId} large />
-                  : <Text style={styles.heroEmoji}>{isService ? '🛎️' : '📦'}</Text>}
+                  : <Icon name={isService ? 'bell-ring' : 'package-variant-closed'} size={84} />}
               </View>
               <View style={styles.heroSide}>
                 <View style={styles.priceBox}>
-                  <Text style={styles.priceLabel}>🏷️ سعر البيع</Text>
+                  <Text style={styles.priceLabel}>سعر البيع</Text>
                   <Text style={styles.priceValue}>{formatNumber(item.input.salePrice)} د.ع</Text>
                 </View>
                 <View style={styles.stockBox}>
-                  <Text style={styles.stockLabel}>📦 المخزون</Text>
+                  <Text style={styles.stockLabel}>المخزون</Text>
                   {isService
                     ? <Text style={styles.stockValue}>خدمة{'\n'}بدون مخزون</Text>
                     : <>
@@ -345,7 +366,7 @@ export function ProductScreen() {
             <Text style={styles.bigSubtitle}>{categoryName} · {isService ? 'خدمة' : 'منتج'}</Text>
             {!isService && stockEntries.length > 0 && (
               <View style={styles.warehouseBox}>
-                <Text style={styles.warehouseTitle}>🏬 المخزون حسب المخزن</Text>
+                <Text style={styles.warehouseTitle}>المخزون حسب المخزن</Text>
                 {stockEntries.map((entry) => (
                   <View key={entry.name} style={styles.warehouseRow}>
                     <Text style={styles.warehouseQty}>{formatNumber(entry.quantity)} {item.input.unit}</Text>
@@ -357,13 +378,31 @@ export function ProductScreen() {
             <View style={styles.tileGrid}>
               {tiles.map((tile) => (
                 <View key={tile.label} style={styles.tile}>
-                  <Text style={styles.tileIcon}>{tile.icon}</Text>
+                  <Icon name={tile.icon} size={26} />
                   <Text style={styles.tileLabel}>{tile.label}</Text>
                   <Text style={styles.tileValue}>{tile.value}</Text>
                 </View>
               ))}
             </View>
-            {canEdit && <Button label="✏️ تعديل المنتج" onPress={() => startEditing(item)} disabled={!PRODUCT_WRITES_ENABLED} />}
+            <PageTabs
+              activeId={tab}
+              onSelect={setTab}
+              tabs={[
+                { id: 'record', label: 'بيانات المنتج', icon: 'package-variant-closed' },
+                { id: 'stock', label: 'المخزون', icon: 'warehouse' },
+                { id: 'sales', label: 'حركات البيع', icon: 'receipt-text' },
+              ]}
+            />
+            {tab !== 'record' && (
+              <Toolbar actions={[{
+                id: 'open-related',
+                label: tab === 'stock' ? 'فتح أرصدة وإدخال المخزون' : 'فتح فواتير المبيعات',
+                icon: 'open-in-new',
+                onPress: () => router.push((tab === 'stock'
+                  ? '/sales?view=stock' : '/sales?view=invoices') as never),
+              }]} />
+            )}
+            {canEdit && <Button label="تعديل المنتج" onPress={() => startEditing(item)} disabled={!PRODUCT_WRITES_ENABLED} />}
           </View>
           );
         }}

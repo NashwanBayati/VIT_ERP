@@ -13,117 +13,36 @@ import {
 } from 'react-native';
 import { router, usePathname } from 'expo-router';
 import { isCompanyAdmin, useCompanySession } from '../session/CompanySession';
-import type { PermissionKey } from '../company/permissions';
 import { salesRepository } from '../sales/repository';
 import { superAdminRepository } from '../superAdmin/repository';
 import { companyRepository } from '../company/repository';
 import { signOut } from '../auth';
+import { Breadcrumb, Icon } from '../ui/components';
+import {
+  ADMIN_CHILDREN, CHILD_PERMISSIONS, MENU_SECTIONS, breadcrumbForPath, sectionForPath,
+  type MenuChild,
+} from '../ui/navigation';
+import { theme } from '../ui/theme';
 
-type MenuChild = { label: string; href: string; actionNew?: boolean };
-type MenuSection = {
-  id: string;
-  label: string;
-  icon: string;
-  href?: string;
-  children?: MenuChild[];
-  permission?: PermissionKey | PermissionKey[];
-  adminOnly?: boolean;
-  superOnly?: boolean;
-};
+const FAVOURITES_KEY = 'vit.menu.favourites';
 
-// Only modules that actually exist in VIT today.
-const SECTIONS: MenuSection[] = [
-  { id: 'home', permission: 'dashboard', label: 'الصفحة الرئيسية', icon: '🏠', href: '/' },
-  {
-    id: 'sales', permission: 'sales', label: 'المبيعات', icon: '🧾',
-    children: [
-      { label: 'فاتورة بيع جديدة', href: '/sales?view=new' },
-      { label: 'الفواتير الأخيرة والدفعات', href: '/sales?view=invoices' },
-      { label: 'إدخال كمية مخزون', href: '/sales?view=stock' },
-    ],
-  },
-  {
-    id: 'products', permission: 'products', label: 'المنتجات', icon: '📦',
-    children: [
-      { label: 'كل المنتجات / البحث', href: '/master-data/products' },
-      { label: 'إضافة منتج', href: '/master-data/products' },
-    ],
-  },
-  {
-    id: 'inventory', permission: 'inventory', label: 'المخزون والمستودعات', icon: '🏬',
-    children: [
-      { label: 'كل المخازن', href: '/master-data/warehouses' },
-      { label: 'إنشاء مخزن جديد', href: '/master-data/warehouses', actionNew: true },
-      { label: 'إدخال كمية مخزون', href: '/sales?view=stock' },
-    ],
-  },
-  {
-    id: 'customers', permission: 'customers', label: 'العملاء', icon: '👥',
-    children: [
-      { label: 'كل العملاء / البحث', href: '/master-data/customers' },
-      { label: 'إنشاء عميل جديد', href: '/master-data/customers', actionNew: true },
-    ],
-  },
-  {
-    id: 'debts', permission: ['sales', 'customers'], label: 'ديون الزبائن', icon: '💰',
-    children: [
-      { label: 'كل الديون والتنبيهات', href: '/debts' },
-      { label: 'الديون المتأخرة', href: '/debts' },
-    ],
-  },
-  {
-    id: 'suppliers', permission: 'suppliers', label: 'الموردون', icon: '🚚',
-    children: [
-      { label: 'كل الموردين / البحث', href: '/master-data/suppliers' },
-      { label: 'إنشاء مورد جديد', href: '/master-data/suppliers', actionNew: true },
-    ],
-  },
-  {
-    id: 'expenses', permission: 'expenses', label: 'المصروفات', icon: '💸',
-    children: [
-      { label: 'كل المصروفات', href: '/expenses' },
-      { label: 'إضافة مصروف', href: '/expenses' },
-    ],
-  },
-  {
-    id: 'workers', label: 'العمال والصلاحيات', icon: '👷', adminOnly: true,
-    children: [
-      { label: 'كل العمال', href: '/workers' },
-      { label: 'دعوة عامل جديد', href: '/workers' },
-    ],
-  },
-  {
-    id: 'superAdmin', label: 'Super Admin — التراخيص', icon: '👑', superOnly: true,
-    children: [{ label: 'الشركات والتراخيص والأسعار', href: '/super-admin' }],
-  },
-  {
-    id: 'support', label: 'تواصل مع الدعم', icon: '🛟',
-    children: [
-      { label: 'رسائل الدعم', href: '/support' },
-    ],
-  },
-  {
-    id: 'profile', label: 'ملف الشركة Profile', icon: '🏢', adminOnly: true,
-    children: [
-      { label: 'بيانات الشركة واللوغو', href: '/profile' },
-    ],
-  },
-];
+function loadFavourites(): string[] {
+  try {
+    if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(FAVOURITES_KEY);
+      const parsed: unknown = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+    }
+  } catch { /* favourites are optional */ }
+  return [];
+}
 
-function sectionForPath(pathname: string): string {
-  if (pathname === '/' || pathname === '') return 'home';
-  if (pathname.startsWith('/sales')) return 'sales';
-  if (pathname.startsWith('/expenses')) return 'expenses';
-  if (pathname.includes('/products')) return 'products';
-  if (pathname.includes('/warehouses')) return 'inventory';
-  if (pathname.includes('/customers')) return 'customers';
-  if (pathname.includes('/suppliers')) return 'suppliers';
-  if (pathname.startsWith('/debts')) return 'debts';
-  if (pathname.startsWith('/workers')) return 'workers';
-  if (pathname.startsWith('/super-admin')) return 'superAdmin';
-  if (pathname.startsWith('/profile')) return 'profile';
-  if (pathname.startsWith('/support')) return 'support';
-  return 'home';
+function saveFavourites(ids: string[]) {
+  try {
+    if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
+      localStorage.setItem(FAVOURITES_KEY, JSON.stringify(ids));
+    }
+  } catch { /* favourites are optional */ }
 }
 
 function ConnectionBanner() {
@@ -195,12 +114,25 @@ export function AppShell({ children }: { children: ReactNode }) {
       .catch(() => undefined);
     return () => { active = false; };
   }, [session.user.uid]);
-  const allowedSections = SECTIONS.filter((section) =>
-    (admin || !section.adminOnly) && (!section.superOnly || superAdmin)
-    && (!section.permission
-      || (Array.isArray(section.permission)
-        ? section.permission.some((key) => session.permissions[key])
-        : session.permissions[section.permission])));
+  const childAllowed = (child: MenuChild) => {
+    if (ADMIN_CHILDREN.has(child.id) && !admin) return false;
+    const permission = CHILD_PERMISSIONS[child.id];
+    if (!permission) return true;
+    return Array.isArray(permission)
+      ? permission.some((key) => session.permissions[key])
+      : session.permissions[permission];
+  };
+  const allowedSections = MENU_SECTIONS
+    .filter((section) => (!section.superOnly || superAdmin)
+      && (!section.permission
+        || (Array.isArray(section.permission)
+          ? section.permission.some((key) => session.permissions[key])
+          : session.permissions[section.permission])))
+    .map((section) => ({
+      ...section,
+      children: (section.children ?? []).filter(childAllowed),
+    }))
+    .filter((section) => section.children.length > 0);
   const { width } = useWindowDimensions();
   const wide = width >= 900;
   const pathname = usePathname() ?? '/';
@@ -209,11 +141,17 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [signOutError, setSignOutError] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [expanded, setExpanded] = useState<string>(() => sectionForPath(pathname));
+  const [favourites, setFavourites] = useState<string[]>(loadFavourites);
+  const [openTabs, setOpenTabs] = useState<{ href: string; label: string }[]>([]);
   const slide = useRef(new Animated.Value(320)).current;
 
   useEffect(() => {
     setExpanded(sectionForPath(pathname));
     setDrawerOpen(false);
+    const label = breadcrumbForPath(pathname).at(-1) ?? 'الرئيسية';
+    setOpenTabs((tabs) => (tabs.some((tab) => tab.href === pathname)
+      ? tabs
+      : [...tabs.slice(-7), { href: pathname, label }]));
   }, [pathname]);
 
   useEffect(() => {
@@ -250,6 +188,16 @@ export function AppShell({ children }: { children: ReactNode }) {
     router.push(href as never);
   };
 
+  const toggleFavourite = (id: string) => {
+    setFavourites((current) => {
+      const next = current.includes(id)
+        ? current.filter((item) => item !== id)
+        : [...current, id];
+      saveFavourites(next);
+      return next;
+    });
+  };
+
   const visible = useMemo(() => {
     const q = query.trim();
     if (!q) return allowedSections;
@@ -259,7 +207,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         const kids = (section.children ?? []).filter((c) => c.label.includes(q));
         return kids.length ? { ...section, children: kids } : null;
       })
-      .filter((s): s is MenuSection => s !== null);
+      .filter((s): s is typeof allowedSections[number] => s !== null);
   }, [query, allowedSections]);
 
   const menu = (
@@ -283,6 +231,24 @@ export function AppShell({ children }: { children: ReactNode }) {
         style={styles.search}
       />
       <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
+        {query.trim() === '' && favourites.length > 0 && (
+          <View>
+            <View style={styles.item}>
+              <Text style={styles.chevron} />
+              <Text style={styles.itemLabel}>المفضلة</Text>
+              <View style={styles.iconCard}><Icon name="star" color="#E8A100" /></View>
+            </View>
+            {allowedSections.flatMap((section) => section.children)
+              .filter((child) => favourites.includes(child.id))
+              .map((child) => (
+                <Pressable key={`fav-${child.id}`} accessibilityRole="button"
+                  onPress={() => go(child)} style={styles.child}>
+                  <Text style={styles.childLabel}>{child.label}</Text>
+                  <Icon name={child.icon} size={17} />
+                </Pressable>
+              ))}
+          </View>
+        )}
         {visible.map((section) => {
           const active = sectionForPath(pathname) === section.id;
           const open = query.trim() !== '' || expanded === section.id;
@@ -290,34 +256,46 @@ export function AppShell({ children }: { children: ReactNode }) {
             <View key={section.id}>
               <Pressable
                 accessibilityRole="button"
-                accessibilityState={{ selected: active, expanded: section.children ? open : undefined }}
-                onPress={() => {
-                  if (section.href) {
-                    setDrawerOpen(false);
-                    router.push(section.href as never);
-                  } else {
-                    setExpanded(open && query.trim() === '' ? '' : section.id);
-                  }
-                }}
+                accessibilityState={{ selected: active, expanded: open }}
+                onPress={() => setExpanded(open && query.trim() === '' ? '' : section.id)}
                 style={[styles.item, active && styles.itemActive]}
               >
-                <Text style={[styles.chevron, active && styles.textActive]}>
-                  {section.children ? (open ? '⌄' : '‹') : ''}
-                </Text>
+                <Icon name={open ? 'chevron-down' : 'chevron-left'} size={16}
+                  color={active ? theme.colors.primary : theme.colors.textMuted} />
                 <Text style={[styles.itemLabel, active && styles.textActive]}>{section.label}</Text>
-                <View style={styles.iconCard}><Text style={styles.itemIcon}>{section.icon}</Text></View>
+                <View style={styles.iconCard}><Icon name={section.icon} /></View>
               </Pressable>
-              {section.children && open && section.children.map((child) => (
-                <Pressable
-                  key={child.label}
-                  accessibilityRole="button"
-                  onPress={() => go(child)}
-                  style={styles.child}
-                >
-                  <Text style={styles.childLabel}>{child.label}</Text>
-                  <Text style={styles.childDot}>•</Text>
-                </Pressable>
-              ))}
+              {open && section.children.map((child) => {
+                const childActive = child.href.split('?')[0] === pathname;
+                const favourite = favourites.includes(child.id);
+                return (
+                  <View key={child.id}
+                    style={[styles.child, childActive && styles.childActive]}>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={favourite ? `إزالة ${child.label} من المفضلة` : `إضافة ${child.label} للمفضلة`}
+                      accessibilityState={{ selected: favourite }}
+                      onPress={() => toggleFavourite(child.id)}
+                      hitSlop={8}
+                    >
+                      <Icon name={favourite ? 'star' : 'star-outline'} size={17}
+                        color={favourite ? '#E8A100' : theme.colors.textMuted} />
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: childActive }}
+                      onPress={() => go(child)}
+                      style={styles.childMain}
+                    >
+                      <Text style={[styles.childLabel, childActive && styles.textActive]}>
+                        {child.label}
+                      </Text>
+                      <Icon name={child.icon} size={17}
+                        color={childActive ? theme.colors.primary : theme.colors.textSecondary} />
+                    </Pressable>
+                  </View>
+                );
+              })}
             </View>
           );
         })}
@@ -337,7 +315,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           style={[styles.signOutButton, signingOut && styles.signOutButtonDisabled]}
         >
           <Text style={styles.signOutText}>
-            {signingOut ? 'جارٍ تسجيل الخروج…' : '🚪 تسجيل الخروج'}
+            {signingOut ? 'جارٍ تسجيل الخروج…' : 'تسجيل الخروج'}
           </Text>
         </Pressable>
       </View>
@@ -347,7 +325,28 @@ export function AppShell({ children }: { children: ReactNode }) {
   if (wide) {
     return (
       <View style={styles.rootRow}>
-        <View style={styles.content}><ConnectionBanner />{children}</View>
+        <View style={styles.content}><ConnectionBanner />{wide && openTabs.length > 1 && (
+          <ScrollView horizontal showsHorizontalScrollIndicator={false}
+            style={styles.tabsBar} contentContainerStyle={styles.tabsContent}>
+            {openTabs.map((tab) => (
+              <View key={tab.href}
+                style={[styles.openTab, tab.href === pathname && styles.openTabActive]}>
+                <Pressable accessibilityRole="button" accessibilityLabel={`إغلاق تبويب ${tab.label}`}
+                  onPress={() => setOpenTabs((tabs) => tabs.filter((t) => t.href !== tab.href))}
+                  hitSlop={6}>
+                  <Icon name="close" size={14} color={theme.colors.textMuted} />
+                </Pressable>
+                <Pressable accessibilityRole="tab"
+                  accessibilityState={{ selected: tab.href === pathname }}
+                  onPress={() => router.push(tab.href as never)}>
+                  <Text style={[styles.openTabLabel,
+                    tab.href === pathname && styles.textActive]}>{tab.label}</Text>
+                </Pressable>
+              </View>
+            ))}
+          </ScrollView>
+        )}
+        <Breadcrumb parts={breadcrumbForPath(pathname)} />{children}</View>
         <View style={styles.sidebar}>{menu}</View>
       </View>
     );
@@ -363,10 +362,31 @@ export function AppShell({ children }: { children: ReactNode }) {
           onPress={() => setDrawerOpen(true)}
           style={styles.burger}
         >
-          <Text style={styles.burgerText}>☰</Text>
+          <Icon name="menu" size={22} color="#FFFFFF" />
         </Pressable>
       </View>
-      <View style={styles.content}><ConnectionBanner />{children}</View>
+      <View style={styles.content}><ConnectionBanner />{wide && openTabs.length > 1 && (
+          <ScrollView horizontal showsHorizontalScrollIndicator={false}
+            style={styles.tabsBar} contentContainerStyle={styles.tabsContent}>
+            {openTabs.map((tab) => (
+              <View key={tab.href}
+                style={[styles.openTab, tab.href === pathname && styles.openTabActive]}>
+                <Pressable accessibilityRole="button" accessibilityLabel={`إغلاق تبويب ${tab.label}`}
+                  onPress={() => setOpenTabs((tabs) => tabs.filter((t) => t.href !== tab.href))}
+                  hitSlop={6}>
+                  <Icon name="close" size={14} color={theme.colors.textMuted} />
+                </Pressable>
+                <Pressable accessibilityRole="tab"
+                  accessibilityState={{ selected: tab.href === pathname }}
+                  onPress={() => router.push(tab.href as never)}>
+                  <Text style={[styles.openTabLabel,
+                    tab.href === pathname && styles.textActive]}>{tab.label}</Text>
+                </Pressable>
+              </View>
+            ))}
+          </ScrollView>
+        )}
+        <Breadcrumb parts={breadcrumbForPath(pathname)} />{children}</View>
       {drawerOpen && (
         <Pressable
           accessibilityRole="button"
@@ -387,7 +407,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           onPressIn={() => setDrawerOpen(false)} hitSlop={16}
           style={styles.close}
         >
-          <Text style={styles.closeText}>✕</Text>
+          <Icon name="close" size={20} color={theme.colors.textSecondary} />
         </Pressable>
         {menu}
       </Animated.View>
@@ -491,7 +511,17 @@ const styles = StyleSheet.create({
     flex: 1, color: '#4A5568', fontSize: 14,
     textAlign: 'right', writingDirection: 'rtl',
   },
-  childDot: { color: '#B6C2D6', fontSize: 12 },
+  childActive: { backgroundColor: '#E3EDFF' },
+  childMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  tabsBar: { backgroundColor: '#FFFFFF', borderBottomColor: '#E3E9F2', borderBottomWidth: 1 },
+  tabsContent: { flexDirection: 'row-reverse', gap: 6, paddingHorizontal: 12, paddingVertical: 6 },
+  openTab: {
+    flexDirection: 'row-reverse', alignItems: 'center', gap: 6,
+    backgroundColor: '#F6F8FC', borderColor: '#E3E9F2', borderWidth: 1,
+    borderRadius: 8, paddingHorizontal: 10, paddingVertical: 6,
+  },
+  openTabActive: { backgroundColor: '#E3EDFF', borderColor: '#246BFD' },
+  openTabLabel: { color: '#43516A', fontSize: 13, fontWeight: '700' },
   empty: { color: '#718096', textAlign: 'right', marginTop: 14 },
   footer: {
     borderTopColor: '#E8ECF3', borderTopWidth: 1,

@@ -33,7 +33,16 @@
                 }
             ],
             "./plugins/withKotlinVersion",
-            "expo-status-bar"
+            "expo-status-bar",
+            [
+                "expo-camera",
+                {
+                    "cameraPermission": "يسمح VIT باستخدام الكاميرا لمسح باركود المنتجات.",
+                    "microphonePermission": false,
+                    "recordAudioAndroid": false,
+                    "barcodeScannerEnabled": true
+                }
+            ]
         ],
         "scheme": "vit",
         "slug": "VIT",

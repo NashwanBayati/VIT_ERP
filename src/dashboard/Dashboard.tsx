@@ -13,6 +13,7 @@ import {
 import type { ProductRecord } from '../products/repository';
 import { useCompanySession } from '../session/CompanySession';
 import { ErpMaskHeader } from '../components/ErpMask';
+import { accountingDate, addBaghdadDays, calculatePeriodProfit, collectPages, debtTiming, isAccountingPeriod } from '../finance/reporting';
 
 const whatsappNumber = process.env.EXPO_PUBLIC_WHATSAPP_NUMBER ?? '96412345678';
 const whatsappMessage =
@@ -28,27 +29,10 @@ type Data = { companyId?: string;
   expenses: ExpenseRow[]; expensesLoaded: boolean; suppliersLoaded: boolean;
 };
 
-function baghdadParts(date: Date): { year: number; month: number } {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Baghdad', year: 'numeric', month: '2-digit',
-  }).formatToParts(date);
-  return {
-    year: Number(parts.find((part) => part.type === 'year')?.value ?? 0),
-    month: Number(parts.find((part) => part.type === 'month')?.value ?? 0),
-  };
-}
-
 function amount(text: string): number {
   const value = Number(text.replace(/[^\d]/g, ''));
   return Number.isSafeInteger(value) ? value : 0;
 }
-function sameDay(a: Date, b: Date): boolean {
-  const f = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Baghdad', year: 'numeric', month: '2-digit', day: '2-digit',
-  });
-  return f.format(a) === f.format(b);
-}
-
 function Kpi({ icon, label, value, caption, color, soft, href }: {
   icon: string; label: string; value: string; caption: string; color: string; soft: string; href?: string;
 }) {
@@ -103,8 +87,8 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
     if (!canDashboard) return;
     let active = true;
     setError(false);
-    setData((previous) => previous && (previous as Data & { companyId?: string }).companyId === companyId ? previous : null);
-    salesRepository().load(companyId).then((salesData) => {
+    setData(null);
+    salesRepository().load(companyId, undefined, true).then((salesData) => {
       if (!active) return;
       setData((previous) => ({
         companyId,
@@ -118,17 +102,18 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
         expensesLoaded: previous?.expensesLoaded ?? false,
         suppliersLoaded: previous?.suppliersLoaded ?? false,
       }));
-      salesRepository().loadExpenses(companyId)
+      salesRepository().loadExpenses(companyId, true)
         .then((expenses) => {
           if (!active) return;
           setData((previous) => previous ? { ...previous, expenses, expensesLoaded: true } : previous);
         })
         .catch(() => undefined);
-      masterDataRepository().list(companyId, 'suppliers')
+      collectPages((after) => masterDataRepository().list(companyId, 'suppliers', after,
+        { requireLive: true, includeEditorNames: false }))
         .then((suppliers) => {
           if (!active) return;
           setData((previous) => previous
-            ? { ...previous, suppliers: suppliers.records.filter((r) => !r.incomplete), suppliersLoaded: true }
+            ? { ...previous, suppliers: suppliers.filter((r) => !r.incomplete), suppliersLoaded: true }
             : previous);
         })
         .catch(() => undefined);
@@ -148,53 +133,44 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
   const stats = useMemo(() => {
     const now = new Date();
     const sales = (data?.sales ?? []).filter((s) => s.status === 'posted');
-    const today = sales.filter((s) => s.createdAt && sameDay(s.createdAt, now));
+    const today = sales.filter((sale) => isAccountingPeriod(accountingDate(sale), now, 'day'));
     const byId = new Map((data?.products ?? []).map((p) => [p.id, p]));
     const stockByProduct = new Map<string, number>();
     let inventoryValue = 0;
+    let inventoryCostComplete = true;
     for (const item of data?.stock ?? []) {
       const product = byId.get(item.productId);
-      if (!product || product.input.itemType === 'service') continue;
+      if (!product) {
+        if (item.quantity !== 0) inventoryCostComplete = false;
+        continue;
+      }
+      if (product.input.itemType === 'service') continue;
       stockByProduct.set(item.productId, (stockByProduct.get(item.productId) ?? 0) + item.quantity);
+      if (item.quantity !== 0 && !product.input.purchasePrice.trim()) inventoryCostComplete = false;
       inventoryValue += item.quantity * amount(product.input.purchasePrice ?? '');
     }
     const lowStock = (data?.products ?? []).filter((p) => {
-      if (p.input.itemType === 'service') return false;
+      if (p.input.itemType === 'service' || p.input.status !== 'active') return false;
       const minimum = amount(p.input.minimumStock);
       const quantity = stockByProduct.get(p.id) ?? 0;
       return quantity <= 0 || (minimum > 0 && quantity <= minimum);
     });
     const days = Array.from({ length: 7 }, (_, i) => {
-      const day = new Date(now.getTime() - (6 - i) * 86400000);
+      const day = addBaghdadDays(now, i - 6);
       return {
         label: i === 6 ? 'اليوم' : day.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', weekday: 'short', day: 'numeric' }),
-        total: sales.filter((s) => s.createdAt && sameDay(s.createdAt, day))
+        total: sales.filter((sale) => isAccountingPeriod(accountingDate(sale), day, 'day'))
           .reduce((sum, s) => sum + s.total, 0),
       };
     });
-    const nowParts = baghdadParts(now);
-    const inPeriod = (date: Date | undefined, period: 'month' | 'year') => {
-      if (!date) return false;
-      const parts = baghdadParts(date);
-      return parts.year === nowParts.year && (period === 'year' || parts.month === nowParts.month);
-    };
     const periodSummary = (period: 'month' | 'year') => {
-      const periodSales = sales.filter((sale) => inPeriod(sale.createdAt, period));
-      const tips = periodSales.reduce((sum, sale) => sum + (sale.tipAmount ?? 0), 0);
-      const income = periodSales.reduce((sum, sale) => sum + sale.total, 0) + tips;
-      // Net profit counts each expense's share of the period: a yearly
-      // expense counts amount/12 in a month, a monthly one in full, and
-      // daily/weekly/custom ones the share of elapsed days.
-      const expenses = (data?.expenses ?? [])
-        .reduce((sum, expense) => sum + expensePeriodShare(expense, period, now), 0);
-      return { income, tips, expenses, net: income - expenses };
+      const expenses = data?.expensesLoaded ? data.expenses
+        .reduce((sum, expense) => sum + expensePeriodShare(expense, period, now), 0) : null;
+      return calculatePeriodProfit(sales, expenses, now, period);
     };
-    const debtNow = Date.now();
     const openDebts = sales.filter((sale) => sale.remainingAmount > 0);
-    const overdue = openDebts.filter((sale) => sale.dueDate && sale.dueDate.getTime() < debtNow);
-    const dueSoon = openDebts.filter((sale) => sale.dueDate
-      && sale.dueDate.getTime() >= debtNow
-      && sale.dueDate.getTime() <= debtNow + 3 * 24 * 60 * 60 * 1000);
+    const overdue = openDebts.filter((sale) => debtTiming(sale.dueDate, now) === 'overdue');
+    const dueSoon = openDebts.filter((sale) => debtTiming(sale.dueDate, now) === 'soon');
     const tipMap = new Map<string, number>();
     for (const sale of sales) {
       if (sale.tipAmount) {
@@ -215,12 +191,12 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
       month: periodSummary('month'),
       year: periodSummary('year'),
       todayTotal: today.reduce((sum, s) => sum + s.total, 0),
-      todayCash: today.reduce((sum, s) => sum + s.paidAmount + (s.tipAmount ?? 0), 0),
+      todayCash: today.reduce((sum, s) => sum + s.paidAmount, 0),
       todayTips: today.reduce((sum, s) => sum + (s.tipAmount ?? 0), 0),
       todayCredit: today.reduce((sum, s) => sum + s.remainingAmount, 0),
       todayCount: today.length,
       receivables: sales.reduce((sum, s) => sum + s.remainingAmount, 0),
-      inventoryValue, lowStock, days,
+      inventoryValue: inventoryCostComplete ? inventoryValue : null, lowStock, days,
       topProducts: (() => {
         const totals = new Map<string, number>();
         for (const sale of sales) {
@@ -331,11 +307,11 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
             </View>
             <View style={styles.heroStat}>
               <Text style={styles.heroStatValue}>{data ? `${nf.format(stats.todayCash)} د.ع` : '—'}</Text>
-              <Text style={styles.heroStatLabel}>نقدي</Text>
+              <Text style={styles.heroStatLabel}>واصل الفواتير</Text>
             </View>
             <View style={styles.heroStat}>
               <Text style={styles.heroStatValue}>{data ? `${nf.format(stats.todayCredit)} د.ع` : '—'}</Text>
-              <Text style={styles.heroStatLabel}>آجل</Text>
+              <Text style={styles.heroStatLabel}>المتبقي</Text>
             </View>
             <View style={styles.heroStat}>
               <Text style={styles.heroStatValue}>{data ? `${nf.format(stats.todayTips)} د.ع` : '—'}</Text>
@@ -377,24 +353,37 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
                 <Text style={styles.periodIncome}>{data ? `${nf.format(summary.income)} د.ع` : '—'}</Text>
               </View>
               <View style={styles.periodRow}>
-                <Text style={styles.periodLabel}>منها بخشيش</Text>
+                <Text style={styles.periodLabel}>بخشيش منفصل</Text>
                 <Text style={styles.periodIncome}>{data ? `${nf.format(summary.tips)} د.ع` : '—'}</Text>
               </View>
               <View style={styles.periodRow}>
-                <Text style={styles.periodLabel}>المصروفات</Text>
-                <Text style={styles.periodExpense}>{data?.expensesLoaded ? `${nf.format(summary.expenses)} د.ع` : '—'}</Text>
+                <Text style={styles.periodLabel}>تكلفة المبيعات</Text>
+                <Text style={styles.periodExpense}>{data && summary.costs !== null ? `${nf.format(summary.costs)} د.ع` : '—'}</Text>
               </View>
-              <View style={[styles.periodRow, styles.periodNetRow]}>
-                <Text style={styles.periodLabel}>الصافي</Text>
-                <Text style={summary.net >= 0 ? styles.periodIncome : styles.periodExpense}>
-                  {data?.expensesLoaded ? `${nf.format(summary.net)} د.ع` : '—'}
+              <View style={styles.periodRow}>
+                <Text style={styles.periodLabel}>مجمل الربح</Text>
+                <Text style={summary.gross !== null && summary.gross < 0 ? styles.periodExpense : styles.periodIncome}>
+                  {data && summary.gross !== null ? `${nf.format(summary.gross)} د.ع` : '—'}
                 </Text>
               </View>
+              <View style={styles.periodRow}>
+                <Text style={styles.periodLabel}>المصروفات</Text>
+                <Text style={styles.periodExpense}>{summary.expenses !== null ? `${nf.format(summary.expenses)} د.ع` : '—'}</Text>
+              </View>
+              <View style={[styles.periodRow, styles.periodNetRow]}>
+                <Text style={styles.periodLabel}>صافي الربح</Text>
+                <Text style={summary.net !== null && summary.net < 0 ? styles.periodExpense : styles.periodIncome}>
+                  {data && summary.net !== null ? `${nf.format(summary.net)} د.ع` : '—'}
+                </Text>
+              </View>
+              {data && summary.missingCostInvoices > 0 && <Text style={styles.periodNote}>
+                الربح غير متاح: {nf.format(summary.missingCostInvoices)} فاتورة دون تكلفة تاريخية كاملة.
+              </Text>
             </View>
           ))}
         </View>
         <Text style={styles.periodNote}>
-          المصروفات محسوبة بحصة الفترة: السنوي ÷ 12 بالشهر، والشهري كامل بالشهر، واليومي/الأسبوعي بحصة الأيام المنقضية. محسوب من آخر 50 فاتورة وآخر 100 مصروف مسجلة؛ إذا تجاوزت سجلات الشهر أو السنة هذا الحد فالملخص تقريبي.
+          الملخص حسب تاريخ الفاتورة بتوقيت العراق ومن جميع السجلات المحمّلة. الربح يطرح التكلفة التاريخية للمواد والمصروفات، ولا يشمل البخشيش. المصروفات الدورية محسوبة بحصة الفترة.
         </Text>
 
         <Text style={styles.section}>إجراءات سريعة</Text>
@@ -408,7 +397,7 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
         <Text style={styles.section}>مؤشرات العمل</Text>
         <View style={styles.grid}>
           <Kpi href="/master-data/products" icon="▦" label="قيمة المخزون" color="#246BFD" soft="#E8F0FF"
-            value={data ? `${nf.format(stats.inventoryValue)} د.ع` : '—'} caption="حسب سعر الشراء" />
+            value={data && stats.inventoryValue !== null ? `${nf.format(stats.inventoryValue)} د.ع` : '—'} caption={data && stats.inventoryValue === null ? 'أسعار شراء غير مكتملة' : 'حسب سعر الشراء الحالي'} />
           <Kpi href="/master-data/customers" icon="◉" label="ديون العملاء" color="#C0394B" soft="#FDECEA"
             value={data ? `${nf.format(stats.receivables)} د.ع` : '—'} caption="متبقي من الفواتير" />
           <Kpi href="/master-data/products" icon="!" label="تنبيه مخزون" color="#A85B16" soft="#FFF1E3"
@@ -509,8 +498,8 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
                   <Text style={styles.invoiceTitle}>{sale.invoiceNumber} — {sale.customerName}</Text>
                   <Text style={styles.invoiceMeta}>
                     {sale.warehouseName}
-                    {sale.createdAt
-                      ? ` · ${sale.createdAt.toLocaleString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium', timeStyle: 'short' })}`
+                    {accountingDate(sale)
+                      ? ` · ${accountingDate(sale)!.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium' })}`
                       : ''}
                   </Text>
                 </View>

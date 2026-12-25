@@ -35,7 +35,9 @@
     "android": "expo run:android",
     "ios": "expo run:ios",
     "web": "expo start --web",
-    "lint": "expo lint"
+    "lint": "expo lint",
+    "typecheck": "tsc --noEmit",
+    "test:finance": "node --experimental-strip-types --test tests/finance-reporting.test.mjs"
   },
   "private": true
 }

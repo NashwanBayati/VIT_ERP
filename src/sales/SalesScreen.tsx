@@ -18,6 +18,7 @@ import { productRepository, type ProductRecord } from '../products/repository';
 import { loadProductImage } from '../products/productImages';
 import { matchesSearch } from '../searchText';
 import { ErpMaskHeader } from '../components/ErpMask';
+import { addBaghdadDays, baghdadDateKey, debtTiming, parseBaghdadDate } from '../finance/reporting';
 
 const numberFormat = new Intl.NumberFormat('en-US');
 
@@ -36,18 +37,10 @@ function parseAmount(text: string): number {
 }
 
 function todayText(offsetDays = 0): string {
-  const date = new Date(Date.now() + offsetDays * 24 * 60 * 60 * 1000);
-  const pad = (value: number) => String(value).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  return baghdadDateKey(addBaghdadDays(new Date(), offsetDays));
 }
 
-function parseInvoiceDate(text: string): Date | null {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text.trim());
-  if (!match) return null;
-  const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 12, 0, 0);
-  return date.getFullYear() === Number(match[1]) && date.getMonth() === Number(match[2]) - 1
-    && date.getDate() === Number(match[3]) ? date : null;
-}
+const parseInvoiceDate = parseBaghdadDate;
 
 function Chip({ label, active, onPress }: { label: string; active: boolean; onPress: () => void }) {
   return (
@@ -108,7 +101,7 @@ function invoiceText(invoice: SavedInvoice, branding?: Branding): string {
     `العميل: ${invoice.customerName}`,
     ...(invoice.warehouseName ? [`المخزن: ${invoice.warehouseName}`] : []),
     ...((invoice.invoiceDate ?? invoice.createdAt)
-      ? [`التاريخ: ${(invoice.invoiceDate ?? invoice.createdAt)!.toLocaleString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium', timeStyle: 'short' })}`]
+      ? [`التاريخ: ${(invoice.invoiceDate ?? invoice.createdAt)!.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium' })}`]
       : []),
     '------------------------------',
     ...invoice.items.map((item, index) =>
@@ -178,7 +171,7 @@ ${branding?.logoUrl?.startsWith('https://') ? `<div style="text-align:center"><i
 <div class="meta">
   العميل: ${escapeHtml(invoice.customerName)}<br>
   ${invoice.warehouseName ? `المخزن: ${escapeHtml(invoice.warehouseName)}<br>` : ''}
-  ${(invoice.invoiceDate ?? invoice.createdAt) ? `التاريخ: ${escapeHtml((invoice.invoiceDate ?? invoice.createdAt)!.toLocaleString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium', timeStyle: 'short' }))}` : ''}
+  ${(invoice.invoiceDate ?? invoice.createdAt) ? `التاريخ: ${escapeHtml((invoice.invoiceDate ?? invoice.createdAt)!.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium' }))}` : ''}
 </div>
 <table><thead><tr><th>#</th><th>المنتج</th><th>الكمية</th><th>السعر</th><th>المجموع</th></tr></thead>
 <tbody>${rows}</tbody></table>
@@ -701,7 +694,7 @@ export function SalesScreen() {
         allowStockOverride: isOwnerOrAdmin && stockOverrideApproved,
         // Due date counts from the invoice date the user picked.
         dueDate: dueDays > 0 && totals.remaining > 0
-          ? new Date(parsedInvoiceDate.getTime() + dueDays * 24 * 60 * 60 * 1000)
+          ? addBaghdadDays(parsedInvoiceDate, dueDays)
           : undefined,
         invoiceDate: parsedInvoiceDate,
         paymentMethod: quickCash ? 'cash' : paymentMethod,
@@ -1566,13 +1559,13 @@ export function SalesScreen() {
                                   {sale.warehouseName} · {numberFormat.format(sale.itemCount)} صنف
                                   {sale.servedByName ? ` · العامل: ${sale.servedByName}` : ''}
                                   {(sale.invoiceDate ?? sale.createdAt)
-                                    ? ` · ${(sale.invoiceDate ?? sale.createdAt)!.toLocaleString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium', timeStyle: 'short' })}`
+                                    ? ` · ${(sale.invoiceDate ?? sale.createdAt)!.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium' })}`
                                     : ''}
                                 </Text>
                                 <Text style={styles.detail}>
                                   طريقة الدفع: {paymentMethodLabel(sale.paymentMethod)}
                                   {sale.remainingAmount > 0 && sale.dueDate
-                                    ? ` · 🔔 الاستحقاق ${sale.dueDate.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad' })}${sale.dueDate.getTime() < Date.now() ? ' (متأخر)' : sale.dueDate.getTime() <= Date.now() + 3 * 24 * 60 * 60 * 1000 ? ' (يستحق خلال 3 أيام)' : ''}`
+                                    ? ` · 🔔 الاستحقاق ${sale.dueDate.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad' })}${debtTiming(sale.dueDate, new Date()) === 'overdue' ? ' (متأخر)' : debtTiming(sale.dueDate, new Date()) === 'soon' ? ' (يستحق خلال 3 أيام)' : ''}`
                                     : ''}
                                   {sale.note ? ` · ملاحظة: ${sale.note}` : ''}
                                 </Text>

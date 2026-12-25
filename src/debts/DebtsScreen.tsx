@@ -11,8 +11,9 @@ import {
   salesRepository, SalesValidationError, type RecentSale,
 } from '../sales/repository';
 
+import { accountingDate, addBaghdadDays, debtTiming } from '../finance/reporting';
+
 const nf = new Intl.NumberFormat('en-US');
-const DAY = 24 * 60 * 60 * 1000;
 
 type CustomerDebt = {
   key: string;
@@ -67,7 +68,8 @@ export function DebtsScreen() {
     if (!allowed) { setState('ready'); return; }
     let active = true;
     setState('loading');
-    salesRepository().load(session.companyId, session.user.uid)
+    setSales([]);
+    salesRepository().load(session.companyId, session.user.uid, true)
       .then((data) => { if (active) { setSales(data.sales); setState('ready'); } })
       .catch(() => { if (active) setState('error'); });
     companyRepository().branding(session.companyId)
@@ -77,7 +79,7 @@ export function DebtsScreen() {
   }, [allowed, session.companyId, session.user.uid, attempt]);
 
   const debts = useMemo<CustomerDebt[]>(() => {
-    const now = Date.now();
+    const now = new Date();
     const groups = new Map<string, CustomerDebt>();
     for (const sale of sales) {
       if (sale.status !== 'posted' || sale.remainingAmount <= 0) continue;
@@ -92,18 +94,17 @@ export function DebtsScreen() {
       group.total += sale.remainingAmount;
       group.invoices.push(sale);
       if (sale.customerPhone) group.customerPhone = sale.customerPhone;
-      if (sale.createdAt && (!group.oldest || sale.createdAt < group.oldest)) {
-        group.oldest = sale.createdAt;
+      const invoiceDate = accountingDate(sale);
+      if (invoiceDate && (!group.oldest || invoiceDate < group.oldest)) {
+        group.oldest = invoiceDate;
       }
-      if (sale.dueDate) {
-        const due = sale.dueDate.getTime();
-        if (due < now) {
-          group.overdueTotal += sale.remainingAmount;
-          group.overdueCount += 1;
-        } else if (due <= now + 3 * DAY) {
-          group.dueSoonTotal += sale.remainingAmount;
-          group.dueSoonCount += 1;
-        }
+      const timing = debtTiming(sale.dueDate, now);
+      if (timing === 'overdue') {
+        group.overdueTotal += sale.remainingAmount;
+        group.overdueCount += 1;
+      } else if (timing === 'soon') {
+        group.dueSoonTotal += sale.remainingAmount;
+        group.dueSoonCount += 1;
       }
       groups.set(key, group);
     }
@@ -278,14 +279,14 @@ export function DebtsScreen() {
                 </View>
 
                 {expanded === debt.key && debt.invoices.map((sale) => {
-                  const overdue = sale.dueDate && sale.dueDate.getTime() < Date.now();
+                  const overdue = debtTiming(sale.dueDate, new Date()) === 'overdue';
                   return (
                     <View key={sale.id} style={styles.invoice}>
                       <Text style={styles.invoiceTitle}>
                         {sale.invoiceNumber} — متبقي {nf.format(sale.remainingAmount)} د.ع
                       </Text>
                       <Text style={overdue ? styles.overdueText : styles.meta}>
-                        تاريخ الفاتورة {dateLabel(sale.createdAt)} · الاستحقاق {dateLabel(sale.dueDate)}
+                        تاريخ الفاتورة {dateLabel(accountingDate(sale))} · الاستحقاق {dateLabel(sale.dueDate)}
                         {overdue ? ' (متأخر)' : ''}
                       </Text>
                       <View style={styles.chips}>
@@ -299,7 +300,7 @@ export function DebtsScreen() {
                             onPress={() => void run(
                               () => salesRepository().setDueDate(
                                 session.companyId, session.user.uid, sale.id,
-                                new Date(Date.now() + option.days * DAY),
+                                addBaghdadDays(new Date(), option.days),
                               ),
                               `تم تعيين استحقاق ${sale.invoiceNumber} بعد ${option.days} يوماً وحفظه في Firebase.`,
                             )}>

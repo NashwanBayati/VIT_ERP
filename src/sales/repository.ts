@@ -1,15 +1,16 @@
-import type { Firestore } from 'firebase/firestore';
+import type { Firestore, CollectionReference, DocumentData } from 'firebase/firestore';
 import { getFirebaseDb } from '../firebase';
 import { masterDataRepository } from '../masterData/repository';
 import { productRepository } from '../products/repository';
 import { resolveItemType } from '../products/productModel';
+import { baghdadDateKey, parseBaghdadDate, collectPages, snapshotUnitCost } from '../finance/reporting';
 import { normalizePermissions, type Permissions } from '../company/permissions';
 import {
   nextExpenseDue, type ExpenseRecurrence,
 } from '../expenses/expensePeriod';
 
 import {
-  collection, deleteField, doc, getDocFromServer, getDocsFromServer, limit, orderBy, query,
+  collection, deleteField, doc, documentId, startAfter, getDocFromServer, getDocsFromServer, limit, orderBy, query,
   runTransaction, serverTimestamp, setDoc, Timestamp, updateDoc, where,
 } from './firestoreApi';
 
@@ -35,6 +36,8 @@ export type InvoiceItem = {
   unit: string;
   quantity: number;
   unitPrice: number;
+  // Historical purchase price at posting, never reconstructed from today's catalog.
+  unitCost?: number;
   discount: number;
   total: number;
 };
@@ -61,6 +64,7 @@ export type RecentSale = {
   note?: string;
   servedByName?: string;
   itemCount: number;
+  costComplete?: boolean;
   status: 'posted' | 'returned' | 'cancelled' | 'draft';
   createdAt?: Date;
 };
@@ -168,6 +172,14 @@ function memberAccess(data: Record<string, unknown> | undefined) {
 
 export function createSalesRepository(db: Firestore) {
   const company = (companyId: string) => ['companies', companyId] as const;
+  const completeDocs = (base: CollectionReference<DocumentData>) => collectPages(async (after) => {
+    const page = await getDocsFromServer(query(base, orderBy(documentId()),
+      ...(after ? [startAfter(after)] : []), limit(200)));
+    if (page.metadata.fromCache || page.metadata.hasPendingWrites) {
+      throw new Error('Complete report requires an up-to-date connection');
+    }
+    return { records: page.docs, nextId: page.size === 200 ? page.docs[page.size - 1].id : null };
+  });
 
   return {
     async role(companyId: string, userId: string): Promise<SalesRole> {
@@ -180,27 +192,29 @@ export function createSalesRepository(db: Firestore) {
       return memberAccess(member.data());
     },
 
-    async load(companyId: string, userId?: string) {
-      const [access, customersPage, warehousesPage, productsPage, stockSnapshot, salesSnapshot, sequence] =
+    async load(companyId: string, userId?: string, complete = false) {
+      const live = { requireLive: true, includeEditorNames: false };
+      const [access, customersPage, warehousesPage, productsPage, stockDocs, saleDocs, sequence] =
         await Promise.all([
           userId ? this.access(companyId, userId) : Promise.resolve(null),
-          masterDataRepository().list(companyId, 'customers'),
-          masterDataRepository().list(companyId, 'warehouses'),
-          productRepository().list(companyId),
-          getDocsFromServer(query(
-            collection(db, ...company(companyId), 'warehouseStock'), limit(500),
-          )),
-          getDocsFromServer(query(
-            collection(db, ...company(companyId), 'sales'),
-            orderBy('createdAt', 'desc'), limit(50),
-          )),
+          complete ? collectPages((after) => masterDataRepository().list(companyId, 'customers', after, live)).then((records) => ({ records }))
+            : masterDataRepository().list(companyId, 'customers'),
+          complete ? collectPages((after) => masterDataRepository().list(companyId, 'warehouses', after, live)).then((records) => ({ records }))
+            : masterDataRepository().list(companyId, 'warehouses'),
+          complete ? collectPages((after) => productRepository().list(companyId, after, live)).then((records) => ({ records }))
+            : productRepository().list(companyId),
+          complete ? completeDocs(collection(db, ...company(companyId), 'warehouseStock'))
+            : getDocsFromServer(query(collection(db, ...company(companyId), 'warehouseStock'), limit(500))).then((page) => page.docs),
+          complete ? completeDocs(collection(db, ...company(companyId), 'sales'))
+            : getDocsFromServer(query(collection(db, ...company(companyId), 'sales'),
+                orderBy('createdAt', 'desc'), limit(50))).then((page) => page.docs),
           // Expected next invoice number for display only; not reserved.
           getDocFromServer(doc(db, ...company(companyId), 'sequences', 'sales'))
             .catch(() => null),
         ]);
 
       const stock: StockBalance[] = [];
-      for (const item of stockSnapshot.docs) {
+      for (const item of stockDocs) {
         const data = item.data();
         if (
           typeof data.warehouseId === 'string' && typeof data.productId === 'string' &&
@@ -212,21 +226,32 @@ export function createSalesRepository(db: Firestore) {
             productId: data.productId,
             quantity: data.quantity,
           });
+        } else if (complete) {
+          throw new Error('Incomplete stock record; report unavailable');
         }
       }
 
       const sales: RecentSale[] = [];
-      for (const item of salesSnapshot.docs) {
+      for (const item of saleDocs) {
         const data = item.data();
         if (
           typeof data.invoiceNumber !== 'string' ||
           !isNonNegativeInteger(data.total) ||
           !isNonNegativeInteger(data.paidAmount) ||
           !isNonNegativeInteger(data.remainingAmount)
-        ) continue;
-        const createdAt = data.createdAt as { toDate?: () => Date } | undefined;
+        ) {
+          if (complete) throw new Error('Incomplete invoice record; report unavailable');
+          continue;
+        }
+        const createdAt = (data.createdAt ?? data.soldAt) as { toDate?: () => Date } | undefined;
         const dueDate = data.dueDate as { toDate?: () => Date } | undefined;
         const invoiceDate = data.invoiceDate as { toDate?: () => Date } | undefined;
+        if (complete && (!['posted', 'returned', 'cancelled', 'draft'].includes(String(data.status))
+          || (data.status === 'posted' && typeof createdAt?.toDate !== 'function'
+              && typeof invoiceDate?.toDate !== 'function')
+          || data.paidAmount + data.remainingAmount !== data.total)) {
+          throw new Error('Incomplete accounting data; report unavailable');
+        }
         const items: InvoiceItem[] = Array.isArray(data.items)
           ? data.items.flatMap((entry) => {
             if (!entry || typeof entry !== 'object') return [];
@@ -243,6 +268,7 @@ export function createSalesRepository(db: Firestore) {
               unit: typeof row.unit === 'string' ? row.unit : '',
               quantity: row.quantity,
               unitPrice: row.unitPrice,
+              ...(isNonNegativeInteger(row.unitCost) ? { unitCost: row.unitCost } : {}),
               discount: isNonNegativeInteger(row.discount) ? row.discount : 0,
               total: row.total,
               warehouseId: typeof row.warehouseId === 'string' ? row.warehouseId : undefined,
@@ -272,17 +298,19 @@ export function createSalesRepository(db: Firestore) {
           note: typeof data.note === 'string' ? data.note : undefined,
           servedByName: typeof data.servedByName === 'string' ? data.servedByName : undefined,
           itemCount: items.length,
+          costComplete: Array.isArray(data.items) && data.items.length === items.length,
           status: data.status === 'returned' || data.status === 'cancelled' || data.status === 'draft' ? data.status : 'posted',
           createdAt: typeof createdAt?.toDate === 'function' ? createdAt.toDate() : undefined,
         });
       }
 
+      if (complete) sales.sort((a, b) => (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0));
       return {
         role: access?.role ?? null,
         permissions: access?.permissions,
         customers: customersPage.records.filter((record) => !record.incomplete && record.values.status === 'active'),
         warehouses: warehousesPage.records.filter((record) => !record.incomplete && record.values.status === 'active'),
-        products: productsPage.records.filter((record) => record.input.status === 'active'),
+        products: complete ? productsPage.records : productsPage.records.filter((record) => record.input.status === 'active'),
         stock,
         sales,
         nextInvoiceNumber: (() => {
@@ -381,6 +409,7 @@ export function createSalesRepository(db: Firestore) {
     ): Promise<SavedInvoice> {
       const ref = doc(collection(db, ...company(companyId), 'pendingSales'));
       const tempNumber = `TMP-${ref.id.slice(0, 6).toUpperCase()}`;
+      const invoiceDate = parseBaghdadDate(baghdadDateKey(input.invoiceDate ?? new Date()))!;
       const items = input.items.filter((item) => item.quantity > 0);
       // Fire-and-forget: with offline persistence the write is stored on the
       // device immediately and syncs to Firebase when the network returns.
@@ -398,7 +427,7 @@ export function createSalesRepository(db: Firestore) {
         ...(input.allowStockOverride ? { allowStockOverride: true } : {}),
         total: options?.total ?? 0,
         ...(input.dueDate ? { dueDateMs: input.dueDate.getTime() } : {}),
-        ...(input.invoiceDate ? { invoiceDateMs: input.invoiceDate.getTime() } : {}),
+        invoiceDateMs: invoiceDate.getTime(),
         paymentMethod: input.paymentMethod ?? 'cash',
         ...(input.note?.trim() ? { note: input.note.trim() } : {}),
         createdBy: userId,
@@ -413,7 +442,7 @@ export function createSalesRepository(db: Firestore) {
       return {
         id: ref.id, invoiceNumber: tempNumber, customerId: input.customerId,
         customerName: options?.customerName ?? 'زبون نقدي',
-        dueDate: input.dueDate, invoiceDate: input.invoiceDate, warehouseName: options?.warehouseName ?? '',
+        dueDate: input.dueDate, invoiceDate, warehouseName: options?.warehouseName ?? '',
         items: snapshot, subtotal, discount: input.discount, total,
         paidAmount: input.paidAmount, remainingAmount: Math.max(0, total - input.paidAmount),
         paymentMethod: input.paymentMethod ?? 'cash', note: input.note?.trim() || undefined,
@@ -449,6 +478,7 @@ export function createSalesRepository(db: Firestore) {
       const note = (input.note ?? '').trim();
       if (note.length > 500) throw new SalesValidationError('ملاحظة الفاتورة طويلة جداً.');
       const paidAmount = requireAmount(input.paidAmount, 'المبلغ المدفوع');
+      const invoiceDate = parseBaghdadDate(baghdadDateKey(input.invoiceDate ?? new Date()))!;
 
       const memberRef = doc(db, ...company(companyId), 'members', userId);
       const warehouseRef = doc(db, ...company(companyId), 'warehouses', input.warehouseId);
@@ -513,6 +543,7 @@ export function createSalesRepository(db: Firestore) {
             );
           }
           const unitPrice = item.unitPrice ?? data.salePrice;
+          const unitCost = snapshotUnitCost(data.purchasePrice);
           const gross = unitPrice * item.quantity;
           const lineDiscount = item.discount ?? 0;
           if (!Number.isSafeInteger(gross)) throw new SalesValidationError('إجمالي الفاتورة كبير جداً.');
@@ -528,6 +559,7 @@ export function createSalesRepository(db: Firestore) {
             unit: typeof data.unit === 'string' ? data.unit : '',
             quantity: item.quantity,
             unitPrice,
+            ...(unitCost === undefined ? {} : { unitCost }),
             discount: lineDiscount,
             gross,
             total,
@@ -579,7 +611,7 @@ export function createSalesRepository(db: Firestore) {
           ...(customerPhone ? { customerPhone } : {}),
           ...(remainingAmount > 0 && input.dueDate
             ? { dueDate: Timestamp.fromDate(input.dueDate) } : {}),
-          ...(input.invoiceDate ? { invoiceDate: Timestamp.fromDate(input.invoiceDate) } : {}),
+          invoiceDate: Timestamp.fromDate(invoiceDate),
           warehouseId: input.warehouseId,
           warehouseName,
           status: 'posted',
@@ -636,7 +668,7 @@ export function createSalesRepository(db: Firestore) {
           customerName,
           customerPhone,
           dueDate: remainingAmount > 0 ? input.dueDate : undefined,
-          invoiceDate: input.invoiceDate,
+          invoiceDate,
           warehouseName,
           items: saleItems.map(({ available: _a, isService: _s, gross: _g, ...item }) => item),
           subtotal,
@@ -714,7 +746,8 @@ export function createSalesRepository(db: Firestore) {
               ? data.paymentMethod : 'cash',
             note: typeof data.note === 'string' ? data.note : undefined,
             dueDate: typeof data.dueDateMs === 'number' ? new Date(data.dueDateMs) : undefined,
-            invoiceDate: typeof data.invoiceDateMs === 'number' ? new Date(data.invoiceDateMs) : undefined,
+            invoiceDate: typeof data.invoiceDateMs === 'number' ? new Date(data.invoiceDateMs)
+              : typeof data.clientCreatedAt === 'number' ? new Date(data.clientCreatedAt) : undefined,
           }, entry.id);
           await updateDoc(pendingRef, {
             status: 'posted', invoiceNumber: posted.invoiceNumber,
@@ -782,14 +815,17 @@ export function createSalesRepository(db: Firestore) {
       });
     },
 
-    async loadExpenses(companyId: string): Promise<ExpenseRecord[]> {
-      const snapshot = await getDocsFromServer(query(
-        collection(db, ...company(companyId), 'expenses'),
-        orderBy('createdAt', 'desc'), limit(100),
-      ));
-      return snapshot.docs.flatMap((item) => {
+    async loadExpenses(companyId: string, complete = false): Promise<ExpenseRecord[]> {
+      const base = collection(db, ...company(companyId), 'expenses');
+      const docs = complete ? await completeDocs(base) : (await getDocsFromServer(query(
+        base, orderBy('createdAt', 'desc'), limit(100),
+      ))).docs;
+      const records = docs.flatMap((item): ExpenseRecord[] => {
         const data = item.data();
-        if (typeof data.title !== 'string' || !isNonNegativeInteger(data.amount)) return [];
+        if (typeof data.title !== 'string' || !isNonNegativeInteger(data.amount)) {
+          if (complete) throw new Error('Incomplete expense record; report unavailable');
+          return [];
+        }
         const createdAt = data.createdAt as { toDate?: () => Date } | undefined;
         const startDate = data.startDate as { toDate?: () => Date } | undefined;
         const occurrenceDate = data.occurrenceDate as { toDate?: () => Date } | undefined;
@@ -811,6 +847,7 @@ export function createSalesRepository(db: Firestore) {
           recurringFrom: typeof data.recurringFrom === 'string' ? data.recurringFrom : undefined,
         }];
       });
+      return complete ? records.sort((a, b) => (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0)) : records;
     },
 
     async addExpense(
@@ -922,15 +959,15 @@ export function createSalesRepository(db: Firestore) {
     // owner-defined interval). Occurrence ids are deterministic, so opening
     // the screen twice never duplicates an occurrence.
     async processRecurringExpenses(companyId: string, userId: string, expenses: ExpenseRecord[]): Promise<number> {
-      const today = new Date(); today.setHours(23, 59, 59, 999);
+      const today = baghdadDateKey(new Date());
       const known = new Set(expenses.map((expense) => expense.id));
       let created = 0;
       for (const template of expenses) {
         if (template.recurrence === 'once' || template.recurringFrom || !template.startDate) continue;
         for (let step = 1; step <= 60; step += 1) {
           const due = nextExpenseDue(template.startDate, template.recurrence, template.intervalDays ?? 0, step);
-          if (due > today) break;
-          const occurrenceId = `${template.id}_${due.getFullYear()}${String(due.getMonth() + 1).padStart(2, '0')}${String(due.getDate()).padStart(2, '0')}`;
+          if (baghdadDateKey(due) > today) break;
+          const occurrenceId = `${template.id}_${baghdadDateKey(due).replace(/-/g, '')}`;
           if (known.has(occurrenceId)) continue;
           try {
             await setDoc(doc(db, ...company(companyId), 'expenses', occurrenceId), {
@@ -1062,7 +1099,7 @@ export function createSalesRepository(db: Firestore) {
           }
           if (resolveItemType(item) === 'service') return; // services had no stock deduction
           const current = stocks[index].exists() ? stocks[index].data().quantity : 0;
-          if (!isNonNegativeInteger(current)) throw new Error('Invalid stock balance');
+          if (typeof current !== 'number' || !Number.isSafeInteger(current) || !Number.isSafeInteger(current + quantity)) throw new Error('Invalid stock balance');
           transaction.set(stockRefs[index], {
             warehouseId: itemWarehouse(entry), productId, quantity: current + quantity,
             updatedAt: serverTimestamp(),

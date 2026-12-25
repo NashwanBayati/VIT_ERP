@@ -44,14 +44,17 @@ export function createMasterDataRepository(db: Firestore, writeEnabled: boolean)
       const permission: PermissionKey = kind === 'warehouses' ? 'inventory' : kind;
       return normalizePermissions(String(data.role ?? ''), data.permissions)[permission];
     },
-    async list(companyId: string, kind: MasterKind, afterId?: string): Promise<MasterPage> {
+    async list(companyId: string, kind: MasterKind, afterId?: string, options?: { requireLive?: boolean; includeEditorNames?: boolean }): Promise<MasterPage> {
       const base = collection(db, 'companies', companyId, kind);
       const constraints = afterId
         ? [orderBy(documentId()), startAfter(afterId), limit(pageSize)]
         : [orderBy(documentId()), limit(pageSize)];
       const snapshot = await getDocsFromServer(query(base, ...constraints));
+      if (options?.requireLive && (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites)) {
+        throw new Error('Complete report requires an up-to-date connection');
+      }
       const records = snapshot.docs.map((item) => decode(kind, item.id, item.data()));
-      if (kind === 'customers') {
+      if (kind === 'customers' && options?.includeEditorNames !== false) {
         const editorIds = [...new Set(records.map((record) => record.updatedBy).filter((id): id is string => !!id))];
         const editors = await Promise.all(editorIds.map(async (id) => {
           try {

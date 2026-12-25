@@ -6,6 +6,8 @@
 // (recurringFrom) count 0 here; their template's share is counted instead,
 // so a recurring expense is never counted twice.
 
+import { addBaghdadDays, baghdadDateKey } from '../finance/reporting';
+
 export type ExpenseRecurrence = 'once' | 'daily' | 'weekly' | 'monthly' | 'yearly' | 'custom';
 
 export type ExpensePeriodInput = {
@@ -34,15 +36,16 @@ export function nextExpenseDue(
 ): Date {
   if (recurrence === 'monthly' || recurrence === 'yearly') {
     const months = recurrence === 'monthly' ? steps : steps * 12;
-    const date = new Date(start.getFullYear(), start.getMonth() + months, 1, 12);
-    const lastDay = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
-    date.setDate(Math.min(start.getDate(), lastDay));
+    const startYmd = baghdadYmd(start);
+    const date = new Date(Date.UTC(startYmd.year, startYmd.month - 1 + months, 1, 9));
+    const lastDay = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).getUTCDate();
+    date.setUTCDate(Math.min(startYmd.day, lastDay));
     return date;
   }
   const days = recurrence === 'daily' ? 1
     : recurrence === 'weekly' ? 7
     : Math.max(1, intervalDays || 1);
-  return new Date(start.getTime() + steps * days * 24 * 60 * 60 * 1000);
+  return addBaghdadDays(start, steps * days);
 }
 
 export function expensePeriodShare(
@@ -52,7 +55,7 @@ export function expensePeriodShare(
   const nowYmd = baghdadYmd(now);
   if (expense.recurrence === 'once') {
     const date = expense.occurrenceDate ?? expense.createdAt;
-    if (!date) return 0;
+    if (!date || baghdadDateKey(date) > baghdadDateKey(now)) return 0;
     const ymd = baghdadYmd(date);
     return ymd.year === nowYmd.year && (period === 'year' || ymd.month === nowYmd.month)
       ? expense.amount : 0;
@@ -60,8 +63,7 @@ export function expensePeriodShare(
   const start = expense.startDate ?? expense.occurrenceDate ?? expense.createdAt;
   const startYmd = start ? baghdadYmd(start) : { year: nowYmd.year, month: 1, day: 1 };
   // Not started yet in this period.
-  if (startYmd.year > nowYmd.year
-    || (period === 'month' && startYmd.year === nowYmd.year && startYmd.month > nowYmd.month)) {
+  if (dayNumber(startYmd) > dayNumber(nowYmd)) {
     return 0;
   }
   // Whole calendar months the expense has been active in the period,

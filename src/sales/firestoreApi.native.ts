@@ -1,5 +1,5 @@
 export {
   onSnapshot, where,
-  collection, deleteField, doc, getDoc as getDocFromServer, getDocs as getDocsFromServer, limit, orderBy, query,
+  collection, deleteField, doc, documentId, startAfter, getDoc as getDocFromServer, getDocs as getDocsFromServer, limit, orderBy, query,
   runTransaction, serverTimestamp, setDoc, Timestamp, updateDoc,
 } from '@react-native-firebase/firestore';

@@ -5,9 +5,17 @@ import { productRepository } from '../products/repository';
 import { resolveItemType } from '../products/productModel';
 import { normalizePermissions, type Permissions } from '../company/permissions';
 import {
+  nextExpenseDue, type ExpenseRecurrence,
+} from '../expenses/expensePeriod';
+
+import {
   collection, deleteField, doc, getDocFromServer, getDocsFromServer, limit, orderBy, query,
   runTransaction, serverTimestamp, setDoc, Timestamp, updateDoc, where,
 } from './firestoreApi';
+
+export { expensePeriodShare } from '../expenses/expensePeriod';
+export { nextExpenseDue };
+export type { ExpenseRecurrence };
 
 export type SalesRole = 'owner' | 'admin' | 'sales' | 'warehouse' | 'accounting' | null;
 
@@ -90,23 +98,11 @@ export type SaleItemInput = {
   unitPrice?: number; discount?: number;
 };
 
-export type ExpenseRecurrence = 'once' | 'weekly' | 'monthly' | 'custom';
 export type ExpenseRecord = {
   id: string; title: string; amount: number; category: string; note: string;
   createdAt?: Date; recurrence: ExpenseRecurrence; intervalDays?: number;
   startDate?: Date; occurrenceDate?: Date; recurringFrom?: string;
 };
-
-export function nextExpenseDue(start: Date, recurrence: ExpenseRecurrence, intervalDays: number, steps: number): Date {
-  if (recurrence === 'monthly') {
-    const date = new Date(start.getFullYear(), start.getMonth() + steps, 1, 12);
-    const lastDay = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
-    date.setDate(Math.min(start.getDate(), lastDay));
-    return date;
-  }
-  const days = recurrence === 'weekly' ? 7 : Math.max(1, intervalDays || 1);
-  return new Date(start.getTime() + steps * days * 24 * 60 * 60 * 1000);
-}
 
 export type CreateSaleInput = {
   warehouseId: string;
@@ -797,7 +793,8 @@ export function createSalesRepository(db: Firestore) {
         const createdAt = data.createdAt as { toDate?: () => Date } | undefined;
         const startDate = data.startDate as { toDate?: () => Date } | undefined;
         const occurrenceDate = data.occurrenceDate as { toDate?: () => Date } | undefined;
-        const recurrence = data.recurrence === 'weekly' || data.recurrence === 'monthly'
+        const recurrence = data.recurrence === 'daily' || data.recurrence === 'weekly'
+          || data.recurrence === 'monthly' || data.recurrence === 'yearly'
           || data.recurrence === 'custom' ? data.recurrence : 'once';
         return [{
           id: item.id,
@@ -868,6 +865,56 @@ export function createSalesRepository(db: Firestore) {
       }).catch(() => undefined);
       // Return the saved record so the screen updates totals immediately,
       // instead of lagging one reload behind the server query.
+      return record;
+    },
+
+    // Edit an existing expense, e.g. set its period (يومية/شهرية/سنوية)
+    // after it was saved, so the net-profit share becomes correct.
+    async updateExpense(
+      companyId: string, userId: string, expenseId: string,
+      input: { title: string; amount: number; category: string; note?: string;
+        recurrence?: ExpenseRecurrence; intervalDays?: number; startDate?: Date },
+    ): Promise<ExpenseRecord> {
+      const title = input.title.trim();
+      if (!title) throw new SalesValidationError('أدخل عنوان المصروف.');
+      if (!isNonNegativeInteger(input.amount) || input.amount <= 0) {
+        throw new SalesValidationError('أدخل مبلغ مصروف صحيحاً أكبر من صفر.');
+      }
+      const member = await getDocFromServer(
+        doc(db, ...company(companyId), 'members', userId),
+      );
+      const { role, permissions } = memberAccess(member.data());
+      if (role !== 'owner' && role !== 'admin' && !permissions.expenses) {
+        throw new SalesValidationError('صلاحيتك لا تتيح تعديل المصروفات.');
+      }
+      const recurrence = input.recurrence ?? 'once';
+      const intervalDays = recurrence === 'custom' ? input.intervalDays : undefined;
+      if (recurrence === 'custom' && (!intervalDays || !Number.isSafeInteger(intervalDays) || intervalDays < 1)) {
+        throw new SalesValidationError('أدخل عدد أيام التكرار المخصص (1 أو أكثر).');
+      }
+      const startDate = input.startDate ?? new Date();
+      const record: ExpenseRecord = {
+        id: expenseId,
+        title,
+        amount: input.amount,
+        category: input.category.trim() || 'عام',
+        note: (input.note ?? '').trim(),
+        createdAt: startDate,
+        recurrence,
+        intervalDays,
+        startDate: recurrence === 'once' ? undefined : startDate,
+        occurrenceDate: startDate,
+      };
+      await updateDoc(doc(db, ...company(companyId), 'expenses', expenseId), {
+        title: record.title,
+        amount: record.amount,
+        category: record.category,
+        note: record.note,
+        recurrence,
+        intervalDays: intervalDays ?? deleteField(),
+        startDate: recurrence === 'once' ? deleteField() : Timestamp.fromDate(startDate),
+        updatedAt: serverTimestamp(),
+      });
       return record;
     },
 

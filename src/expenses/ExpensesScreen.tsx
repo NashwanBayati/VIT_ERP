@@ -6,7 +6,7 @@ import { router } from 'expo-router';
 import { ErpMaskHeader } from '../components/ErpMask';
 import { useCompanySession } from '../session/CompanySession';
 import {
-  nextExpenseDue, salesRepository, SalesValidationError,
+  expensePeriodShare, nextExpenseDue, salesRepository, SalesValidationError,
   type ExpenseRecord, type ExpenseRecurrence,
 } from '../sales/repository';
 
@@ -14,12 +14,16 @@ const nf = new Intl.NumberFormat('en-US');
 const categories = ['إيجار', 'رواتب', 'نقل', 'كهرباء وماء', 'اشتراكات', 'تسويق', 'صيانة', 'عام'];
 const recurrenceOptions: Array<{ key: ExpenseRecurrence; label: string }> = [
   { key: 'once', label: 'مرة واحدة' },
-  { key: 'weekly', label: 'أسبوعي' },
-  { key: 'monthly', label: 'شهري' },
+  { key: 'daily', label: 'يومية' },
+  { key: 'weekly', label: 'أسبوعية' },
+  { key: 'monthly', label: 'شهرية' },
+  { key: 'yearly', label: 'سنوية' },
   { key: 'custom', label: 'مخصص من صاحب الشركة' },
 ];
-const recurrenceLabel = (expense: ExpenseRecord) => expense.recurrence === 'weekly' ? '🔁 أسبوعي'
-  : expense.recurrence === 'monthly' ? '🔁 شهري'
+const recurrenceLabel = (expense: ExpenseRecord) => expense.recurrence === 'daily' ? '🔁 يومية'
+  : expense.recurrence === 'weekly' ? '🔁 أسبوعية'
+  : expense.recurrence === 'monthly' ? '🔁 شهرية'
+  : expense.recurrence === 'yearly' ? '🔁 سنوية'
   : expense.recurrence === 'custom' ? `🔁 كل ${expense.intervalDays ?? ''} يوم`
   : expense.recurringFrom ? '🔁 تكرار تلقائي' : '';
 
@@ -42,6 +46,7 @@ export function ExpensesScreen() {
   const [category, setCategory] = useState('عام');
   const [note, setNote] = useState('');
   const [recurrence, setRecurrence] = useState<ExpenseRecurrence>('once');
+  const [editing, setEditing] = useState<Expense | null>(null);
   const [intervalDays, setIntervalDays] = useState('30');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -76,16 +81,13 @@ export function ExpensesScreen() {
     return () => { active = false; };
   }, [companyId, attempt]);
 
-  const totals = useMemo(() => {
-    const now = new Date();
-    const month = expenses.filter((expense) => expense.createdAt
-      && expense.createdAt.getFullYear() === now.getFullYear()
-      && expense.createdAt.getMonth() === now.getMonth());
-    return {
-      monthTotal: month.reduce((sum, expense) => sum + expense.amount, 0),
-      total: expenses.reduce((sum, expense) => sum + expense.amount, 0),
-    };
-  }, [expenses]);
+  const totals = useMemo(() => ({
+    // Share of this month only: a yearly expense counts amount/12 here,
+    // a monthly one in full, daily/weekly/custom the elapsed-days share.
+    monthTotal: expenses.reduce(
+      (sum, expense) => sum + expensePeriodShare(expense, 'month'), 0),
+    total: expenses.reduce((sum, expense) => sum + expense.amount, 0),
+  }), [expenses]);
 
   const save = async () => {
     if (busy) return;
@@ -93,17 +95,26 @@ export function ExpensesScreen() {
     setMessage(null);
     setSuccess(null);
     try {
-      const saved = await salesRepository().addExpense(companyId, user.uid, {
+      const input = {
         title, amount: parseAmount(amount), category, note,
         recurrence, intervalDays: parseAmount(intervalDays),
-      });
+      };
+      const saved = editing
+        ? await salesRepository().updateExpense(companyId, user.uid, editing.id, {
+          ...input,
+          startDate: editing.startDate ?? editing.occurrenceDate ?? editing.createdAt,
+        })
+        : await salesRepository().addExpense(companyId, user.uid, input);
       setExpenses((current) => [saved, ...current.filter((row) => row.id !== saved.id)]);
       setTitle('');
       setAmount('');
       setNote('');
-      setSuccess(recurrence === 'once'
-        ? 'تم حفظ المصروف في قاعدة البيانات.'
-        : 'تم حفظ المصروف المتكرر، وسيُسجَّل تلقائياً كل مرة يحين موعده.');
+      setEditing(null);
+      setSuccess(editing
+        ? 'تم تعديل المصروف، والصافي الآن يحسب حصة فترته.'
+        : recurrence === 'once'
+          ? 'تم حفظ المصروف في قاعدة البيانات.'
+          : 'تم حفظ المصروف المتكرر، وسيُسجَّل تلقائياً كل مرة يحين موعده.');
     } catch (error) {
       setMessage(error instanceof SalesValidationError
         ? error.message
@@ -113,24 +124,37 @@ export function ExpensesScreen() {
     }
   };
 
+  const startEdit = (expense: Expense) => {
+    if (expense.recurringFrom) return;
+    setEditing(expense);
+    setTitle(expense.title);
+    setAmount(String(expense.amount));
+    setCategory(expense.category);
+    setNote(expense.note);
+    setRecurrence(expense.recurrence);
+    setIntervalDays(String(expense.intervalDays ?? 30));
+    setMessage(null);
+    setSuccess('عدّل فترة المصروف (يومية/شهرية/سنوية) ثم احفظ.');
+  };
+
   return (
     <SafeAreaView style={styles.safe}>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <ErpMaskHeader
           title="💸 المصروفات"
           actions={[
-            { key: 'new', onPress: () => { setTitle(''); setAmount(''); setNote(''); setRecurrence('once'); } },
+            { key: 'new', onPress: () => { setTitle(''); setAmount(''); setNote(''); setRecurrence('once'); setEditing(null); } },
             { key: 'save', disabled: busy, onPress: () => void save() },
             { key: 'search', label: 'بحث (تحديث)', onPress: () => setAttempt((v) => v + 1) },
             { key: 'print', onPress: () => { if (Platform.OS === 'web') globalThis.print?.(); } },
           ]}
         />
-        <Text style={styles.intro}>سجّل مصروفات المشروع اليومية وتابع مجموعها الشهري.</Text>
+        <Text style={styles.intro}>سجّل المصروفات وحدّد فترتها (يومية/أسبوعية/شهرية/سنوية) حتى يطلع صافي الربح صح. اضغط أي مصروف لتعديل فترته.</Text>
 
         <View style={styles.summary}>
           <View style={styles.summaryBox}>
             <Text style={styles.summaryValue}>{nf.format(totals.monthTotal)} د.ع</Text>
-            <Text style={styles.summaryLabel}>مصروفات هذا الشهر</Text>
+            <Text style={styles.summaryLabel}>حصة مصروفات هذا الشهر</Text>
           </View>
           <View style={styles.summaryBox}>
             <Text style={styles.summaryValue}>{nf.format(expenses.length)}</Text>
@@ -142,7 +166,7 @@ export function ExpensesScreen() {
         {message && <Text style={styles.error}>{message}</Text>}
 
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>إضافة مصروف</Text>
+          <Text style={styles.cardTitle}>{editing ? 'تعديل مصروف' : 'إضافة مصروف'}</Text>
           <Text style={styles.label}>عنوان المصروف *</Text>
           <TextInput value={title} onChangeText={setTitle}
             placeholder="مثال: إيجار المحل" placeholderTextColor="#718096" style={styles.input} />
@@ -160,7 +184,7 @@ export function ExpensesScreen() {
               </Pressable>
             ))}
           </View>
-          <Text style={styles.label}>التكرار</Text>
+          <Text style={styles.label}>فترة المصروف (لحساب الصافي)</Text>
           <View style={styles.chips}>
             {recurrenceOptions.map((option) => (
               <Pressable key={option.key} accessibilityRole="button"
@@ -182,7 +206,9 @@ export function ExpensesScreen() {
           )}
           {recurrence !== 'once' && (
             <Text style={styles.hint}>
-              مثال: إيجار المحل شهري، اشتراك ذكاء اصطناعي شهري. الموعد القادم:{' '}
+              الصافي يحسب حصة الفترة: السنوية ÷ 12 بالشهر، والشهرية كاملة بالشهر،
+              واليومية/الأسبوعية بحصة الأيام المنقضية. مثال: إيجار المحل شهري،
+              واشتراك سنوي يُقسَّم على الأشهر. الموعد القادم:{' '}
               {nextExpenseDue(new Date(), recurrence, parseAmount(intervalDays) || 0, 1)
                 .toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium' })}
             </Text>
@@ -192,7 +218,7 @@ export function ExpensesScreen() {
             placeholder="ملاحظة اختيارية" placeholderTextColor="#718096" style={styles.input} />
           <Pressable accessibilityRole="button" disabled={busy}
             onPress={() => void save()} style={[styles.save, busy && styles.disabled]}>
-            <Text style={styles.saveText}>{busy ? 'جارٍ الحفظ...' : 'حفظ المصروف'}</Text>
+            <Text style={styles.saveText}>{busy ? 'جارٍ الحفظ...' : editing ? 'حفظ التعديل' : 'حفظ المصروف'}</Text>
           </Pressable>
         </View>
 
@@ -212,7 +238,10 @@ export function ExpensesScreen() {
             <Text style={styles.empty}>لا توجد مصروفات مسجلة بعد.</Text>
           )}
           {expenses.map((expense, index) => (
-            <View key={expense.id} style={[styles.row, index % 2 === 1 && styles.rowAlt]}>
+            <Pressable key={expense.id} accessibilityRole="button"
+              accessibilityLabel={`تعديل مصروف ${expense.title}`}
+              onPress={() => startEdit(expense)}
+              style={[styles.row, index % 2 === 1 && styles.rowAlt]}>
               <View style={styles.rowInfo}>
                 <Text style={styles.rowTitle}>{expense.title}</Text>
                 <Text style={styles.rowMeta}>
@@ -222,10 +251,13 @@ export function ExpensesScreen() {
                     ? ` · ${expense.createdAt.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium' })}`
                     : ''}
                   {expense.note ? ` · ${expense.note}` : ''}
+                  {expense.recurrence !== 'once' && !expense.recurringFrom
+                    ? ` · حصة هذا الشهر: ${nf.format(expensePeriodShare(expense, 'month'))} د.ع`
+                    : ''}
                 </Text>
               </View>
               <Text style={styles.rowAmount}>{nf.format(expense.amount)} د.ع</Text>
-            </View>
+            </Pressable>
           ))}
         </View>
       </ScrollView>

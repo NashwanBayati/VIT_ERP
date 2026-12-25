@@ -713,7 +713,7 @@ service cloud.firestore {
             'startDate', 'occurrenceDate', 'recurringFrom'
           ])
           && (!('recurrence' in request.resource.data)
-            || request.resource.data.recurrence in ['once', 'weekly', 'monthly', 'custom'])
+            || request.resource.data.recurrence in ['once', 'daily', 'weekly', 'monthly', 'yearly', 'custom'])
           && (!('intervalDays' in request.resource.data)
             || (request.resource.data.intervalDays is int
               && request.resource.data.intervalDays >= 1
@@ -729,7 +729,27 @@ service cloud.firestore {
           && request.resource.data.createdBy == request.auth.uid
           && request.resource.data.createdAt == request.time
           && request.resource.data.updatedAt == request.time;
-        allow update, delete: if false;
+        // Edit an expense (e.g. set its period يومية/شهرية/سنوية) so the
+        // net-profit share is correct; creator and creation time stay fixed.
+        allow update: if hasPerm(companyId, 'expenses')
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'title', 'amount', 'category', 'note', 'recurrence',
+            'intervalDays', 'startDate', 'updatedAt'
+          ])
+          && (!('recurrence' in request.resource.data)
+            || request.resource.data.recurrence in ['once', 'daily', 'weekly', 'monthly', 'yearly', 'custom'])
+          && (!('intervalDays' in request.resource.data)
+            || (request.resource.data.intervalDays is int
+              && request.resource.data.intervalDays >= 1
+              && request.resource.data.intervalDays <= 3650))
+          && (!('startDate' in request.resource.data) || request.resource.data.startDate is timestamp)
+          && requiredText(request.resource.data, 'title', 160)
+          && amount(request.resource.data, 'amount')
+          && request.resource.data.amount > 0
+          && optionalText(request.resource.data, 'category', 80)
+          && optionalText(request.resource.data, 'note', 500)
+          && request.resource.data.updatedAt == request.time;
+        allow delete: if false;
       }
 
       // In-app support: company members write, Super Admin reads/replies.

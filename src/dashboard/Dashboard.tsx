@@ -6,7 +6,10 @@ import {
 } from 'react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { masterDataRepository, type MasterRecord } from '../masterData/repository';
-import { salesRepository, type RecentSale, type StockBalance } from '../sales/repository';
+import {
+  expensePeriodShare, salesRepository,
+  type ExpenseRecord, type RecentSale, type StockBalance,
+} from '../sales/repository';
 import type { ProductRecord } from '../products/repository';
 import { useCompanySession } from '../session/CompanySession';
 import { ErpMaskHeader } from '../components/ErpMask';
@@ -17,7 +20,7 @@ const whatsappMessage =
   'Hallo, ich möchte eine zusätzliche VIT-Lizenz für meine Firma kaufen.';
 const nf = new Intl.NumberFormat('en-US');
 
-type ExpenseRow = { id: string; title: string; amount: number; category: string; createdAt?: Date };
+type ExpenseRow = ExpenseRecord;
 
 type Data = { companyId?: string;
   customers: MasterRecord[]; warehouses: MasterRecord[]; suppliers: MasterRecord[];
@@ -179,8 +182,11 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
       const periodSales = sales.filter((sale) => inPeriod(sale.createdAt, period));
       const tips = periodSales.reduce((sum, sale) => sum + (sale.tipAmount ?? 0), 0);
       const income = periodSales.reduce((sum, sale) => sum + sale.total, 0) + tips;
-      const expenses = (data?.expenses ?? []).filter((expense) => inPeriod(expense.createdAt, period))
-        .reduce((sum, expense) => sum + expense.amount, 0);
+      // Net profit counts each expense's share of the period: a yearly
+      // expense counts amount/12 in a month, a monthly one in full, and
+      // daily/weekly/custom ones the share of elapsed days.
+      const expenses = (data?.expenses ?? [])
+        .reduce((sum, expense) => sum + expensePeriodShare(expense, period, now), 0);
       return { income, tips, expenses, net: income - expenses };
     };
     const debtNow = Date.now();
@@ -388,7 +394,7 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
           ))}
         </View>
         <Text style={styles.periodNote}>
-          محسوب من آخر 50 فاتورة وآخر 100 مصروف مسجلة؛ إذا تجاوزت سجلات الشهر أو السنة هذا الحد فالملخص تقريبي.
+          المصروفات محسوبة بحصة الفترة: السنوي ÷ 12 بالشهر، والشهري كامل بالشهر، واليومي/الأسبوعي بحصة الأيام المنقضية. محسوب من آخر 50 فاتورة وآخر 100 مصروف مسجلة؛ إذا تجاوزت سجلات الشهر أو السنة هذا الحد فالملخص تقريبي.
         </Text>
 
         <Text style={styles.section}>إجراءات سريعة</Text>

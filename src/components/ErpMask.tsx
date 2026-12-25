@@ -2,6 +2,7 @@ import { Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-na
 import { router } from 'expo-router';
 import { ErpIcon, type ErpIconName } from './ErpIcon';
 import { recordLayout } from './recordWorkspaceModel';
+import { requestWorkspaceNavigation } from './useWorkspaceDraftGuard';
 
 // APplus-style unified data mask: every section shares the same clean
 // structure and a compact labeled toolbar (جديد، حفظ، تعديل، حذف، بحث، طباعة),
@@ -138,7 +139,7 @@ export function ErpMaskHeader({
           <ErpIcon name="plus" color="#FFFFFF" size={18} />
           <Text style={styles.createText}>{create.label ?? 'جديد'}</Text>
         </Pressable> : <Pressable accessibilityRole="button" accessibilityLabel="الرئيسية"
-          onPress={() => router.navigate('/')} style={styles.homeButton}>
+          onPress={() => requestWorkspaceNavigation(() => router.navigate('/'))} style={styles.homeButton}>
           <ErpIcon name="home" size={14} color="#D9E7FF" />
           <Text style={styles.homeText}>الرئيسية</Text>
         </Pressable>}

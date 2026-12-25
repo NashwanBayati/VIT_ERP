@@ -3,6 +3,7 @@ import {
   ActivityIndicator, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import { ErpMaskHeader } from '../components/ErpMask';
+import { useWorkspaceDraftGuard } from '../components/useWorkspaceDraftGuard';
 import { RecordTabs, RecordTable, SelectedRecord, useRecordWorkspace } from '../components/RecordWorkspace';
 import { printRecord } from '../components/recordPrint';
 import { confirmRecordAction } from '../components/confirmRecordAction';
@@ -54,6 +55,7 @@ function ScopedSuperAdmin() {
   const [dataError, setDataError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [savingLicense, setSavingLicense] = useState(false);
+  const [licenseEditId, setLicenseEditId] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -110,7 +112,7 @@ function ScopedSuperAdmin() {
     { label: 'عدد العمال المسموح', value: nf.format(company.workerLimit) },
   ];
   const activate = async (company: CompanyLicense) => {
-    if (!allowed || loadingData || savingLicense) return;
+    if (!allowed || loadingData || savingLicense || company.id !== licenseEditId) return;
     const monthCount = Number(months[company.id] ?? '12');
     const workerLimit = Number(limits[company.id] ?? String(company.workerLimit || 1));
     if (!Number.isSafeInteger(monthCount) || monthCount <= 0
@@ -123,6 +125,7 @@ function ScopedSuperAdmin() {
       await superAdminRepository().activate(
         company.id, session.user.uid, monthCount, workerLimit,
       );
+      setLicenseEditId(null);
       setMessage(`تم تفعيل ترخيص ${company.name} وسُجل في سجل التدقيق.`);
       setAttempt((value) => value + 1);
     } catch {
@@ -130,15 +133,25 @@ function ScopedSuperAdmin() {
     } finally { setSavingLicense(false); }
   };
 
+  const cancelLicense = () => {
+    if (licenseEditId) {
+      const id = licenseEditId;
+      setMonths(current => Object.fromEntries(Object.entries(current).filter(([key]) => key !== id)));
+      setLimits(current => Object.fromEntries(Object.entries(current).filter(([key]) => key !== id)));
+    }
+    setLicenseEditId(null);
+  };
+  useWorkspaceDraftGuard(!!licenseEditId || Object.values(supportReplies).some(value => !!value.trim()),
+    savingLicense, () => { cancelLicense(); setSupportReplies({}); });
   return (
     <SafeAreaView style={styles.safe}>
       <View style={styles.fixedCommands}>
         <ErpMaskHeader selectedLabel={selectedCompany?.name}
           title="👑 Super Admin — تراخيص VIT"
           actions={[
-            { key: 'view', disabled: !selectedCompany, onPress: () => workspace.open() },
-            { key: 'edit', label: 'الترخيص', disabled: !selectedCompany || savingLicense, onPress: () => workspace.open() },
-            { key: 'print', disabled: !selectedCompany, onPress: () => {
+            { key: 'view', disabled: !selectedCompany || !!licenseEditId, onPress: () => workspace.open() },
+            { key: 'edit', label: 'الترخيص', disabled: !selectedCompany || savingLicense || !!licenseEditId, onPress: () => { if (!selectedCompany) return; workspace.open(); setLicenseEditId(selectedCompany.id); } },
+            { key: 'print', disabled: !selectedCompany || !!licenseEditId || savingLicense, onPress: () => {
               if (selectedCompany) void printRecord('ترخيص الشركة', fieldsFor(selectedCompany));
             } },
           ]}
@@ -219,12 +232,12 @@ function ScopedSuperAdmin() {
                 </Text>
               </View>
             )}
-            <RecordTabs tab={tab} count={scopedCompanies.length} detailsEnabled={!!selectedCompany}
+            <RecordTabs busy={savingLicense} listEnabled={!licenseEditId} tab={tab} count={scopedCompanies.length} detailsEnabled={!!selectedCompany}
               onList={workspace.list} onDetails={() => workspace.open()} detailsLabel="تفاصيل الترخيص" />
             {tab === 'list' && <>
               <TextInput value={search} onChangeText={value => { setSearch(value); workspace.clear(); }}
                 placeholder="بحث عن شركة" accessibilityLabel="بحث في الشركات" style={styles.input} />
-              <RecordTable selectedId={selectedCompany?.id} onSelect={workspace.select}
+              <RecordTable disabled={savingLicense || !!licenseEditId} selectedId={selectedCompany?.id} onSelect={workspace.select}
                 columns={[{ label: 'الشركة', flex: 1.5 }, { label: 'الانتهاء' }, { label: 'الترخيص' }]}
                 rows={scopedCompanies.map(company => ({ id: company.id, label: company.name,
                   cells: [{ value: company.name, secondary: company.id }, { value: dateLabel(company.licenseEndsAt) },
@@ -232,7 +245,7 @@ function ScopedSuperAdmin() {
                       tone: company.licenseStatus === 'active' ? 'good' : 'neutral' }] }))} />
             </>}
             {tab === 'details' && selectedCompany && <SelectedRecord title={selectedCompany.name} subtitle={selectedCompany.id}
-              index={workspace.index} total={scopedCompanies.length} onMove={workspace.move} busy={savingLicense} />}
+              index={workspace.index} total={scopedCompanies.length} onMove={workspace.move} busy={savingLicense || !!licenseEditId} />}
             {(tab === 'details' && selectedCompany ? [selectedCompany] : []).map((company) => {
               const monthCount = Number(months[company.id] ?? '12');
               const workerLimit = Number(limits[company.id] ?? String(company.workerLimit || 1));
@@ -253,6 +266,7 @@ function ScopedSuperAdmin() {
                 <Text style={styles.line}>
                   العمال: {company.workerCount ?? '—'} حالياً / {nf.format(company.workerLimit)} مسموح
                 </Text>
+                {licenseEditId === company.id && <>
                 <View style={styles.row}>
                   <View style={styles.field}>
                     <Text style={styles.fieldLabel}>مدة الترخيص (أشهر)</Text>
@@ -282,6 +296,10 @@ function ScopedSuperAdmin() {
                         ? ` · المجموع لمدة ${nf.format(monthCount)} شهر: ${nf.format(total)} د.ع`
                         : ' · أدخل مدة صحيحة بالأشهر لحساب المجموع.')}
                 </Text>
+                <Pressable accessibilityRole="button" disabled={savingLicense} style={styles.primary} onPress={cancelLicense}>
+                  <Text style={styles.primaryText}>إلغاء التعديل</Text>
+                </Pressable>
+                </>}
               </View>
               );
             })}

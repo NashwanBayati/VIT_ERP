@@ -3,6 +3,7 @@ import {
   ActivityIndicator, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import { ErpMaskHeader } from '../components/ErpMask';
+import { useWorkspaceDraftGuard } from '../components/useWorkspaceDraftGuard';
 import { DetailFields, RecordTabs, RecordTable, SelectedRecord, useRecordWorkspace } from '../components/RecordWorkspace';
 import { expenseCommands } from '../components/recordWorkspaceModel';
 import { printRecord } from '../components/recordPrint';
@@ -172,6 +173,7 @@ function CompanyExpensesForm({ companyId, userId, canWrite }: { companyId: strin
     setSuccess('عدّل فترة المصروف (يومية/شهرية/سنوية) ثم احفظ.');
   };
 
+  useWorkspaceDraftGuard(formOpen, busy, () => { setFormOpen(false); setEditing(null); setMessage(null); workspace.list(); });
   return (
     <SafeAreaView style={styles.safe}>
       <View style={styles.fixedCommands}>
@@ -207,7 +209,7 @@ function CompanyExpensesForm({ companyId, userId, canWrite }: { companyId: strin
         {success && <Text style={styles.success}>{success}</Text>}
         {message && <Text style={styles.error}>{message}</Text>}
 
-        <RecordTabs tab={tab} count={scopedExpenses.length} detailsEnabled={!!selectedExpense || formOpen}
+        <RecordTabs busy={busy} tab={tab} count={scopedExpenses.length} detailsEnabled={!!selectedExpense || formOpen}
           listEnabled={!formOpen} onList={workspace.list} onDetails={() => workspace.open()} />
         {formOpen && <View style={styles.card}>
           <Text style={styles.cardTitle}>{editing ? 'تعديل مصروف' : 'إضافة مصروف'}</Text>
@@ -285,7 +287,7 @@ function CompanyExpensesForm({ companyId, userId, canWrite }: { companyId: strin
           {state === 'ready' && tab === 'list' && <>
             <TextInput value={search} onChangeText={value => { setSearch(value); workspace.clear(); }}
               accessibilityLabel="بحث في المصروفات" placeholder="ابحث عن مصروف أو تصنيف" style={styles.input} />
-            <RecordTable selectedId={selectedExpense?.id} onSelect={workspace.select}
+            <RecordTable disabled={busy} selectedId={selectedExpense?.id} onSelect={workspace.select}
               columns={[{ label: 'المصروف', flex: 1.5 }, { label: 'المبلغ' }, { label: 'الفترة' }]}
               rows={scopedExpenses.map(item => ({ id: item.id, label: item.title,
                 cells: [{ value: item.title, secondary: item.category }, { value: nf.format(item.amount) + ' د.ع' },

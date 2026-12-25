@@ -20,6 +20,7 @@ import { companyRepository } from '../company/repository';
 import { signOut } from '../auth';
 import { matchesSearch } from '../searchText';
 import { ErpIcon, type ErpIconName } from './ErpIcon';
+import { requestWorkspaceNavigation } from './useWorkspaceDraftGuard';
 
 type MenuChild = { label: string; href: string; actionNew?: boolean };
 type MenuSection = {
@@ -236,11 +237,11 @@ export function AppShell({ children }: { children: ReactNode }) {
   };
 
   const go = (child: MenuChild) => {
-    setDrawerRoute(null);
-    const href = child.actionNew
-      ? `${child.href}?action=new&t=${++newActionCounter.current}`
-      : child.href;
-    router.push(href as never);
+    requestWorkspaceNavigation(() => {
+      setDrawerRoute(null);
+      const href = child.actionNew ? `${child.href}?action=new&t=${++newActionCounter.current}` : child.href;
+      router.push(href as never);
+    });
   };
 
   const visible = useMemo(() => {
@@ -287,8 +288,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 accessibilityState={{ selected: active, expanded: section.children ? open : undefined }}
                 onPress={() => {
                   if (section.href) {
-                    setDrawerRoute(null);
-                    router.push(section.href as never);
+                    requestWorkspaceNavigation(() => { setDrawerRoute(null); router.push(section.href as never); });
                   } else {
                     setExpansion({ route: routeKey, id: open && query.trim() === '' ? '' : section.id });
                   }
@@ -330,7 +330,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           accessibilityLabel="تسجيل الخروج"
           accessibilityState={{ disabled: signingOut }}
           disabled={signingOut}
-          onPress={handleSignOut}
+          onPress={() => requestWorkspaceNavigation(() => { void handleSignOut(); })}
           style={[styles.signOutButton, signingOut && styles.signOutButtonDisabled]}
         >
           <ErpIcon name="logout" size={17} color="#B3261E" />

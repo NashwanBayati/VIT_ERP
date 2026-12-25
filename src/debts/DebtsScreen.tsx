@@ -5,6 +5,7 @@ import {
 } from 'react-native';
 import { router } from 'expo-router';
 import { ErpMaskHeader } from '../components/ErpMask';
+import { useWorkspaceDraftGuard, requestWorkspaceNavigation } from '../components/useWorkspaceDraftGuard';
 import { RecordTabs, RecordTable, SelectedRecord, useRecordWorkspace } from '../components/RecordWorkspace';
 import { printRecord } from '../components/recordPrint';
 import { useCompanySession } from '../session/CompanySession';
@@ -183,13 +184,14 @@ export function DebtsScreen() {
     }
   };
 
+  useWorkspaceDraftGuard(Object.values(payments).some(value => !!value.trim()), busy, () => { setPayments({}); setMessage(null); });
   return (
     <SafeAreaView style={styles.safe}>
       <View style={styles.fixedCommands}>
         <ErpMaskHeader selectedLabel={selectedDebt?.customerName}
           title="💰 ديون الزبائن"
           actions={[
-            { key: 'new', label: 'فاتورة جديدة', disabled: !canWrite || busy, onPress: () => router.push('/sales?view=new') },
+            { key: 'new', label: 'فاتورة جديدة', disabled: !canWrite || busy, onPress: () => requestWorkspaceNavigation(() => router.push('/sales?view=new')) },
             { key: 'view', disabled: !selectedDebt, onPress: () => workspace.open() },
             { key: 'print', disabled: !selectedDebt,
               onPress: () => { if (selectedDebt) void printRecord('ديون العميل المحدد', fieldsFor(selectedDebt)); } },
@@ -243,7 +245,7 @@ export function DebtsScreen() {
               ديون أقدم من ذلك قد لا تظهر هنا بعد.
             </Text>
 
-            <RecordTabs tab={tab} count={scopedDebts.length} detailsEnabled={!!selectedDebt}
+            <RecordTabs busy={busy} tab={tab} count={scopedDebts.length} detailsEnabled={!!selectedDebt}
               onList={workspace.list} onDetails={() => workspace.open()} detailsLabel="تفاصيل الديون" />
             {message && <Text style={styles.error}>{message}</Text>}
             {success && <Text style={styles.success}>{success}</Text>}
@@ -251,7 +253,7 @@ export function DebtsScreen() {
               <TextInput accessibilityLabel="بحث في الديون" value={search}
                 onChangeText={value => { setSearch(value); workspace.clear(); }}
                 placeholder="ابحث باسم الزبون أو رقم الهاتف" placeholderTextColor="#8A94A6" style={styles.search} />
-              <RecordTable selectedId={selectedDebt?.id} onSelect={workspace.select}
+              <RecordTable disabled={busy} selectedId={selectedDebt?.id} onSelect={workspace.select}
                 columns={[{ label: 'العميل', flex: 1.5 }, { label: 'المتبقي' }, { label: 'الحالة' }]}
                 rows={scopedDebts.map(debt => ({ id: debt.id, label: debt.customerName,
                   cells: [{ value: debt.customerName, secondary: `${debt.invoices.length} فاتورة` },

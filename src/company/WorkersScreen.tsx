@@ -4,6 +4,7 @@ import {
   StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import { ErpMaskHeader } from '../components/ErpMask';
+import { useWorkspaceDraftGuard } from '../components/useWorkspaceDraftGuard';
 import { RecordTabs, RecordTable, SelectedRecord, useRecordWorkspace } from '../components/RecordWorkspace';
 import { printRecord } from '../components/recordPrint';
 import { matchesSearch } from '../searchText';
@@ -178,6 +179,7 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
     }
   };
 
+  useWorkspaceDraftGuard(inviteOpen || !!editingId, busy, () => { setInviteOpen(false); setEditingId(null); setName(''); setWorkerWhatsApp(''); setLastLink(''); workspace.list(); });
   return (
     <SafeAreaView style={styles.safe}>
       <View style={styles.fixedCommands}>
@@ -222,12 +224,12 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
             {message && <Text style={styles.error}>{message}</Text>}
             {success && <Text style={styles.success}>{success}</Text>}
 
-            <RecordTabs tab={tab} count={scopedRows.length} detailsEnabled={!!selection || inviteOpen}
+            <RecordTabs busy={busy} tab={tab} count={scopedRows.length} detailsEnabled={!!selection || inviteOpen}
               listEnabled={!inviteOpen && !editingId} onList={workspace.list} onDetails={() => workspace.open()} />
             {tab === 'list' && <>
               <TextInput value={search} onChangeText={value => { setSearch(value); workspace.clear(); }}
                 placeholder="بحث عن عامل أو دعوة" accessibilityLabel="بحث في العمال والدعوات" style={styles.input} />
-              <RecordTable selectedId={selection?.id} onSelect={workspace.select}
+              <RecordTable disabled={busy} selectedId={selection?.id} onSelect={workspace.select}
                 columns={[{ label: 'الاسم', flex: 1.5 }, { label: 'النوع' }, { label: 'الحالة' }]}
                 rows={scopedRows.map(row => ({ id: row.id, label: row.record.displayName,
                   cells: [{ value: row.record.displayName, secondary: row.record.workerId },

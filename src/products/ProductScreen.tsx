@@ -9,8 +9,9 @@ import { deleteProductImage, loadProductImage, uploadProductImage } from './prod
 import { productRepository, type CategoryRecord, type ProductRecord } from './repository';
 import { matchesSearch } from '../searchText';
 import { ErpMaskHeader } from '../components/ErpMask';
+import { useWorkspaceDraftGuard } from '../components/useWorkspaceDraftGuard';
 import { DetailFields, RecordTabs, RecordTable, SelectedRecord, useRecordWorkspace } from '../components/RecordWorkspace';
-import { masterCommands } from '../components/recordWorkspaceModel';
+import { masterCommands, upsertVisibleRecord } from '../components/recordWorkspaceModel';
 import { printRecord } from '../components/recordPrint';
 
 // Keep in sync with the deployed Firestore and Storage rules.
@@ -113,9 +114,10 @@ function CompanyProductScreen() {
     const key = `${companyId}-new-${t ?? ''}`;
     if (handledAction.current === key) return;
     handledAction.current = key;
+    if (form || saving) return;
     setEditing(null); setForm(emptyProduct()); setSelectedImage(null);
     setRemoveImage(false); setMessage(null);
-  }, [action, t, state, canEdit, companyId]);
+  }, [action, t, state, canEdit, companyId, form, saving]);
 
   const refresh = () => {
     generation.current += 1; setMoreBusy(false); setState('loading'); setAttempt((value) => value + 1);
@@ -188,7 +190,19 @@ function CompanyProductScreen() {
           catch { throw new Error('حُفظ المنتج والصورة الجديدة، لكن تعذر حذف الصورة القديمة من التخزين.'); }
         }
       }
-      if (mounted.current) { setForm(null); setEditing(null); setSelectedImage(null); setRemoveImage(false); setMessage(null); setSearch(''); workspace.open(product.id); refresh(); }
+      const savedId = product.id;
+      const confirmed = await repo.getById(companyId, savedId).catch(() => null);
+      if (mounted.current) {
+        setForm(null); setEditing(null); setSelectedImage(null); setRemoveImage(false); setSearch('');
+        if (confirmed) {
+          setRecords(current => upsertVisibleRecord(current, confirmed));
+          workspace.open(savedId); setMessage('تم الحفظ وعرض السجل المحدد.');
+        } else {
+          setRecords(current => current.filter(row => row.id !== savedId));
+          workspace.clear(); setMessage('تم الحفظ، لكن تعذر التحقق من المنتج. أعد فتح القائمة ولا تكرر الإنشاء.');
+          refresh();
+        }
+      }
     } catch (error) {
       if (mounted.current) {
         const detail = error instanceof ProductValidationError ? error.message
@@ -247,7 +261,7 @@ function CompanyProductScreen() {
       <Text style={styles.muted}>بيانات الشركة الحالية فقط. رقم الصنف يُنشأ تلقائياً.</Text>
       {!PRODUCT_WRITES_ENABLED && <Text style={styles.notice}>الحفظ والصور غير مفعّلين حتى مراجعة ونشر قواعد الحماية.</Text>}
       {state === 'ready' && !canEdit && <Text style={styles.notice}>صلاحيتك تتيح عرض البيانات فقط.</Text>}
-      <RecordTabs tab={tab} count={scopedRecords.length} detailsEnabled={!!currentRecord || !!form}
+      <RecordTabs busy={saving} tab={tab} count={scopedRecords.length} detailsEnabled={!!currentRecord || !!form}
         listEnabled={!form} onList={workspace.list} onDetails={() => workspace.open()} />
       {form && (
         <View style={styles.card}>
@@ -301,7 +315,7 @@ function CompanyProductScreen() {
           placeholderTextColor="#718096" style={styles.searchInput} />
       )}
       {state === 'ready' && tab === 'list' && <>
-        <RecordTable selectedId={currentRecord?.id} onSelect={workspace.select}
+        <RecordTable disabled={saving} selectedId={currentRecord?.id} onSelect={workspace.select}
           columns={[{ label: 'الصنف', flex: 1.6 }, { label: 'سعر البيع' }, { label: 'الحالة', flex: 0.8 }]}
           rows={scopedRecords.map(item => ({
             id: item.id, label: item.input.name,
@@ -311,10 +325,11 @@ function CompanyProductScreen() {
               { value: item.input.status === 'active' ? 'نشط' : 'غير نشط', tone: item.input.status === 'active' ? 'good' : 'neutral' }],
           }))} />
         {currentRecord && <SelectedRecord title={currentRecord.input.name} subtitle={currentRecord.sku}
-          index={workspace.index} total={scopedRecords.length} onMove={workspace.move} />}
+          index={workspace.index} total={scopedRecords.length} onMove={workspace.move} busy={saving} />}
       </>}
     </>
   );
+  useWorkspaceDraftGuard(!!form, saving, () => { setForm(null); setEditing(null); setSelectedImage(null); setRemoveImage(false); setMessage(null); workspace.list(); });
   return (
     <SafeAreaView style={styles.safe}>
       <View style={styles.fixedCommands}>
@@ -340,7 +355,7 @@ function CompanyProductScreen() {
         keyExtractor={item => item.id} keyboardShouldPersistTaps="handled" ListHeaderComponent={header}
         renderItem={({ item }) => <>
           <SelectedRecord title={item.input.name} subtitle={item.sku}
-            index={workspace.index} total={scopedRecords.length} onMove={workspace.move} />
+            index={workspace.index} total={scopedRecords.length} onMove={workspace.move} busy={saving} />
           <View style={styles.card}>
             {item.imageId
               ? <ProductImage key={item.imageId} companyId={companyId} productId={item.id} imageId={item.imageId} large />

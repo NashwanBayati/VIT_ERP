@@ -19,17 +19,17 @@ export function useRecordWorkspace<T extends RecordIdentity>(records: readonly T
     select, open, list, clear, move };
 }
 
-export function RecordTabs({ tab, count, detailsEnabled, onList, onDetails, detailsLabel = 'تفاصيل السجل', listEnabled = true }: {
-  tab: WorkspaceTab; count: number; detailsEnabled: boolean; onList: () => void; onDetails: () => void; detailsLabel?: string; listEnabled?: boolean;
+export function RecordTabs({ tab, count, detailsEnabled, onList, onDetails, detailsLabel = 'تفاصيل السجل', listEnabled = true, busy = false }: {
+  tab: WorkspaceTab; count: number; detailsEnabled: boolean; onList: () => void; onDetails: () => void; detailsLabel?: string; listEnabled?: boolean; busy?: boolean;
 }) {
   return <View style={styles.tabs} accessibilityRole="tablist">
-    <Pressable accessibilityRole="tab" accessibilityState={{ selected: tab === 'list', disabled: !listEnabled }} disabled={!listEnabled} onPress={onList}
-      testID="record-list-tab" style={[styles.tab, tab === 'list' && styles.tabActive, !listEnabled && styles.disabled]}>
+    <Pressable accessibilityRole="tab" accessibilityState={{ selected: tab === 'list', disabled: !listEnabled || busy }} disabled={!listEnabled || busy} onPress={onList}
+      testID="record-list-tab" style={[styles.tab, tab === 'list' && styles.tabActive, (!listEnabled || busy) && styles.disabled]}>
       <Text style={[styles.tabText, tab === 'list' && styles.tabActiveText]}>قائمة السجلات ({count})</Text>
     </Pressable>
-    <Pressable accessibilityRole="tab" accessibilityState={{ selected: tab === 'details', disabled: !detailsEnabled }}
-      disabled={!detailsEnabled} onPress={onDetails} testID="record-detail-tab"
-      style={[styles.tab, tab === 'details' && styles.tabActive, !detailsEnabled && styles.disabled]}>
+    <Pressable accessibilityRole="tab" accessibilityState={{ selected: tab === 'details', disabled: !detailsEnabled || busy }}
+      disabled={!detailsEnabled || busy} onPress={onDetails} testID="record-detail-tab"
+      style={[styles.tab, tab === 'details' && styles.tabActive, (!detailsEnabled || busy) && styles.disabled]}>
       <Text style={[styles.tabText, tab === 'details' && styles.tabActiveText]}>{detailsLabel}</Text>
     </Pressable>
   </View>;
@@ -45,8 +45,8 @@ const TONES = {
   danger: { backgroundColor: '#fde7e8', color: '#ab2635' },
 };
 
-export function RecordTable({ rows, columns, selectedId, onSelect, emptyLabel = 'لا توجد سجلات مطابقة.' }: {
-  rows: WorkspaceRow[]; columns: RecordColumn[]; selectedId?: string; onSelect: (id: string) => void; emptyLabel?: string;
+export function RecordTable({ rows, columns, selectedId, onSelect, emptyLabel = 'لا توجد سجلات مطابقة.', disabled = false }: {
+  rows: WorkspaceRow[]; columns: RecordColumn[]; selectedId?: string; onSelect: (id: string) => void; emptyLabel?: string; disabled?: boolean;
 }) {
   const { width } = useWindowDimensions();
   const { compact } = recordLayout(width);
@@ -59,8 +59,8 @@ export function RecordTable({ rows, columns, selectedId, onSelect, emptyLabel = 
     {rows.map((row) => {
       const active = selectedId === row.id;
       return <Pressable key={row.id} testID={'record-row-' + row.id} accessibilityRole="radio"
-        accessibilityLabel={row.label} accessibilityState={{ checked: active, selected: active }}
-        onPress={() => onSelect(row.id)} style={({ pressed }) => [styles.row, active && styles.rowSelected, pressed && styles.pressed]}>
+        accessibilityLabel={row.label} accessibilityState={{ checked: active, selected: active, disabled }} disabled={disabled}
+        onPress={() => onSelect(row.id)} style={({ pressed }) => [styles.row, active && styles.rowSelected, pressed && styles.pressed, disabled && styles.disabled]}>
         <View style={[styles.radio, active && styles.radioSelected]}>{active && <View style={styles.radioDot} />}</View>
         {row.cells.map((cell, i) => <View key={i} style={{ flex: columns[i]?.flex ?? 1, minWidth: 0 }}>
           {cell.tone ? <Text style={[styles.badge, TONES[cell.tone], compact && styles.compactText]} numberOfLines={2}>{cell.value}</Text>

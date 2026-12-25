@@ -73,6 +73,20 @@ export function createMasterDataRepository(db: Firestore, writeEnabled: boolean)
       }
       return { records, nextId: records.length === pageSize ? records[records.length - 1].id : null };
     },
+    // Read the exact saved company record, independent of list pagination.
+    async getById(companyId: string, kind: MasterKind, id: string): Promise<MasterRecord> {
+      const snapshot = await getDocFromServer(doc(db, 'companies', companyId, kind, id));
+      if (!snapshot.exists()) throw new Error('Saved record unavailable');
+      const record = decode(kind, snapshot.id, snapshot.data());
+      if (record.updatedBy) {
+        try {
+          const member = await getDocFromServer(doc(db, 'companies', companyId, 'members', record.updatedBy));
+          const name = member.data()?.displayName;
+          record.editorName = typeof name === 'string' && name.trim() ? name.trim() : 'غير متاح';
+        } catch { record.editorName = 'غير متاح'; }
+      }
+      return record;
+    },
     // During first-run setup, an empty company needs a usable warehouse
     // before stock can be received. Never overwrite or re-enable an existing
     // warehouse; a deterministic ID and transaction make retries idempotent.

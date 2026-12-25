@@ -3,6 +3,7 @@ import {
   ActivityIndicator, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import { ErpMaskHeader } from '../components/ErpMask';
+import { useWorkspaceDraftGuard } from '../components/useWorkspaceDraftGuard';
 import { confirmRecordAction } from '../components/confirmRecordAction';
 import { useCompanySession } from '../session/CompanySession';
 import { companyRepository } from '../company/repository';
@@ -54,6 +55,7 @@ function ScopedSupport() {
     } finally { setBusy(false); }
   };
 
+  useWorkspaceDraftGuard(!!draft.trim(), busy, () => { setDraft(''); setMessage(null); });
   return (
     <SafeAreaView style={styles.safe}>
       <View style={styles.fixedCommands}>

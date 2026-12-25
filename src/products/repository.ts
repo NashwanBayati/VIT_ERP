@@ -25,6 +25,26 @@ function amount(value: unknown): string {
   return String(value);
 }
 
+function decodeProduct(id: string, data: Record<string, unknown>): ProductRecord & { updatedBy: string } {
+  if (
+    typeof data.name !== 'string' || !data.name.trim() || typeof data.unit !== 'string' ||
+    !data.unit.trim() || typeof data.sku !== 'string' || !/^[1-9]\d*$/.test(data.sku) ||
+    (data.status !== 'active' && data.status !== 'inactive') ||
+    (data.imageId !== undefined && (typeof data.imageId !== 'string' || !/^[A-Za-z0-9]{20}$/.test(data.imageId)))
+  ) throw new Error('Invalid product record');
+  return {
+    id, sku: data.sku, imageId: data.imageId as string | undefined,
+    input: {
+      name: data.name, unit: data.unit, barcode: text(data.barcode),
+      description: text(data.description), notes: text(data.notes),
+      categoryId: text(data.categoryId), status: data.status,
+      purchasePrice: amount(data.purchasePrice), salePrice: amount(data.salePrice),
+      minimumStock: amount(data.minimumStock), itemType: resolveItemType(data),
+    },
+    updatedBy: text(data.updatedBy),
+  };
+}
+
 export function createProductRepository(db: Firestore) {
   return {
     async stockAndWarehouses(companyId: string) {
@@ -79,30 +99,10 @@ export function createProductRepository(db: Firestore) {
         throw new Error('Complete report requires an up-to-date connection');
       }
       const editorIds = new Set<string>();
-      const records = snapshot.docs.map((item) => {
-        const data = item.data();
-        if (
-          typeof data.name !== 'string' || !data.name.trim() || typeof data.unit !== 'string' ||
-          !data.unit.trim() || typeof data.sku !== 'string' || !/^[1-9]\d*$/.test(data.sku) ||
-          (data.status !== 'active' && data.status !== 'inactive') ||
-          (data.imageId !== undefined && (typeof data.imageId !== 'string' || !/^[A-Za-z0-9]{20}$/.test(data.imageId)))
-        ) throw new Error('Invalid product record');
-        const updatedBy = text(data.updatedBy);
-        if (options?.includeEditorNames !== false && updatedBy && !updatedBy.includes('/')) editorIds.add(updatedBy);
-        return {
-          id: item.id,
-          sku: data.sku,
-          imageId: data.imageId as string | undefined,
-          input: {
-            name: data.name, unit: data.unit, barcode: text(data.barcode),
-            description: text(data.description), notes: text(data.notes),
-            categoryId: text(data.categoryId), status: data.status,
-            purchasePrice: amount(data.purchasePrice), salePrice: amount(data.salePrice),
-            minimumStock: amount(data.minimumStock),
-            itemType: resolveItemType(data),
-          },
-          updatedBy,
-        };
+      const records = snapshot.docs.map(item => {
+        const record = decodeProduct(item.id, item.data());
+        if (options?.includeEditorNames !== false && record.updatedBy && !record.updatedBy.includes('/')) editorIds.add(record.updatedBy);
+        return record;
       });
       const names = new Map(await Promise.all([...editorIds].map(async (id) => {
         try {
@@ -115,6 +115,20 @@ export function createProductRepository(db: Firestore) {
         ...record, editorName: updatedBy ? names.get(updatedBy) ?? 'غير متاح' : undefined,
       }));
       return { records: result, nextId: result.length === 50 ? result[result.length - 1].id : null };
+    },
+    // The newly saved product may not be in the first document-ID page.
+    async getById(companyId: string, id: string): Promise<ProductRecord> {
+      const snapshot = await getDocFromServer(doc(db, 'companies', companyId, 'products', id));
+      if (!snapshot.exists()) throw new Error('Saved product unavailable');
+      const { updatedBy, ...record } = decodeProduct(snapshot.id, snapshot.data());
+      if (updatedBy && !updatedBy.includes('/')) {
+        try {
+          const member = await getDocFromServer(doc(db, 'companies', companyId, 'members', updatedBy));
+          const name = member.data()?.displayName;
+          record.editorName = typeof name === 'string' && name.trim() ? name.trim() : 'غير متاح';
+        } catch { record.editorName = 'غير متاح'; }
+      }
+      return record;
     },
     async create(companyId: string, input: ProductInput, userId: string): Promise<string> {
       const values = validateProduct(input);

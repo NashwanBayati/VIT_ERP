@@ -6,8 +6,9 @@ import { definitions, emptyForm, MasterValidationError, type FormValues, type Ma
 import { MASTER_DATA_WRITES_ENABLED, masterDataRepository, type MasterRecord } from './repository';
 import { matchesSearch } from '../searchText';
 import { ErpMaskHeader } from '../components/ErpMask';
+import { useWorkspaceDraftGuard } from '../components/useWorkspaceDraftGuard';
 import { DetailFields, RecordTabs, RecordTable, SelectedRecord, useRecordWorkspace } from '../components/RecordWorkspace';
-import { masterCommands } from '../components/recordWorkspaceModel';
+import { masterCommands, upsertVisibleRecord } from '../components/recordWorkspaceModel';
 import { printRecord } from '../components/recordPrint';
 
 type LoadState = 'loading' | 'ready' | 'error';
@@ -84,10 +85,11 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
     const key = `${kind}-new-${t ?? ''}`;
     if (handledAction.current === key) return;
     handledAction.current = key;
+    if (form || saving) return;
     setEditingId(undefined);
     setForm(emptyForm(kind));
     setMessage(null);
-  }, [action, t, loadState, canEdit, kind]);
+  }, [action, t, loadState, canEdit, kind, form, saving]);
 
   const refresh = () => {
     generation.current += 1;
@@ -123,12 +125,21 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
     setSaving(true);
     setMessage(null);
     try {
-      const savedId = await masterDataRepository().save(companyId, kind, form, editingId, user.uid);
+      const repository = masterDataRepository();
+      const savedId = await repository.save(companyId, kind, form, editingId, user.uid);
+      const confirmed = await repository.getById(companyId, kind, savedId).catch(() => null);
       if (!mounted.current) return;
-      setForm(null);
-      setSearch('');
-      workspace.open(savedId);
-      refresh();
+      setForm(null); setEditingId(undefined); setSearch('');
+      if (confirmed) {
+        setRecords(current => upsertVisibleRecord(current, confirmed));
+        workspace.open(savedId);
+        setMessage('تم الحفظ وعرض السجل المحدد.');
+      } else {
+        setRecords(current => current.filter(row => row.id !== savedId));
+        workspace.clear();
+        setMessage('تم الحفظ، لكن تعذر التحقق من السجل الجديد. أعد فتح القائمة ولا تكرر الإنشاء.');
+        setLoadState('loading'); setAttempt(value => value + 1);
+      }
     } catch (error) {
       if (mounted.current) {
         setMessage(error instanceof MasterValidationError
@@ -177,7 +188,7 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
         <Text style={styles.notice}>العرض متاح؛ الحفظ متوقف إلى أن تُراجع قواعد الحماية وتُنشر بموافقتك.</Text>
       )}
       {loadState === 'ready' && !canEdit && <Text style={styles.notice}>صلاحيتك تتيح عرض البيانات فقط.</Text>}
-      <RecordTabs tab={tab} count={scopedRecords.length} detailsEnabled={!!currentRecord || !!form}
+      <RecordTabs busy={saving} tab={tab} count={scopedRecords.length} detailsEnabled={!!currentRecord || !!form}
         listEnabled={!form} onList={workspace.list} onDetails={() => workspace.open()} />
       {form && (
         <View style={styles.card}>
@@ -238,20 +249,21 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
         />
       )}
       {loadState === 'ready' && tab === 'list' && <>
-        <RecordTable selectedId={currentRecord?.id} onSelect={workspace.select}
+        <RecordTable disabled={saving} selectedId={currentRecord?.id} onSelect={workspace.select}
           columns={[{ label: 'الاسم', flex: 1.5 }, { label: kind === 'warehouses' ? 'رمز المخزن' : 'الهاتف' }, { label: 'الحالة', flex: 0.8 }]}
           rows={scopedRecords.map(item => ({
-            id: item.id, label: item.values.name,
+            id: item.id, label: item.values.name || 'اسم غير متاح',
             cells: [{ value: item.values.name || 'اسم غير متاح', secondary: item.id },
               { value: formatValue(kind === 'warehouses' ? 'code' : 'phoneNumber', item.values[kind === 'warehouses' ? 'code' : 'phoneNumber']) },
               { value: item.values.status === 'active' ? 'نشط' : 'غير نشط', tone: item.values.status === 'active' ? 'good' : 'neutral' }],
           }))} />
         {currentRecord && <SelectedRecord title={currentRecord.values.name} subtitle={currentRecord.id}
-          index={workspace.index} total={scopedRecords.length} onMove={workspace.move} />}
+          index={workspace.index} total={scopedRecords.length} onMove={workspace.move} busy={saving} />}
       </>}
     </>
   );
 
+  useWorkspaceDraftGuard(!!form, saving, () => { setForm(null); setEditingId(undefined); setMessage(null); workspace.list(); });
   return (
     <SafeAreaView style={styles.safe}>
       <View style={styles.fixedCommands}>
@@ -273,7 +285,7 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
         keyExtractor={item => item.id} keyboardShouldPersistTaps="handled" ListHeaderComponent={header}
         renderItem={({ item }) => <>
           <SelectedRecord title={item.values.name} subtitle={item.id} index={workspace.index}
-            total={scopedRecords.length} onMove={workspace.move} />
+            total={scopedRecords.length} onMove={workspace.move} busy={saving} />
           {item.incomplete && <Text style={styles.error}>بيانات هذا السجل غير مكتملة؛ يلزم التحقق منها قبل التعديل.</Text>}
           <DetailFields fields={fieldsFor(item)} />
         </>}

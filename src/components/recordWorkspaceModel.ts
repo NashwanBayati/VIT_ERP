@@ -14,6 +14,14 @@ export function selectRecord(scope: string, id: string | null, tab: WorkspaceTab
   return { scope, id, tab };
 }
 
+// Keep the verified saved row selected even when it sorts beyond the
+// currently loaded Firestore page. Do not duplicate or replace another ID.
+export function upsertVisibleRecord<T extends RecordIdentity>(records: readonly T[], saved: T): T[] {
+  return records.some(row => row.id === saved.id)
+    ? records.map(row => row.id === saved.id ? saved : row)
+    : [saved, ...records];
+}
+
 export function recordLayout(width: number) {
   return { compact: width < 440, wide: width >= 900 };
 }

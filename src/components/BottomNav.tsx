@@ -1,6 +1,7 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { useState } from 'react';
+import { requestWorkspaceNavigation } from './useWorkspaceDraftGuard';
 
 const items = [
   { label: 'الرئيسية', icon: '⌂', href: '/' },
@@ -23,7 +24,7 @@ export function BottomNav() {
             key={item.href}
             accessibilityRole="button"
             accessibilityState={{ selected: active }}
-            onPress={() => { setPathname(item.href); router.replace(item.href); }}
+            onPress={() => requestWorkspaceNavigation(() => { setPathname(item.href); router.replace(item.href); })}
             style={[styles.item, active && styles.itemActive]}
           >
             <Text style={styles.icon}>{item.icon}</Text>

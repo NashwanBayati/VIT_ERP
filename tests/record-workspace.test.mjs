@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  resolveSelection, selectRecord, recordLayout, invoiceCommands, masterCommands,
+  resolveSelection, selectRecord, upsertVisibleRecord, recordLayout, invoiceCommands, masterCommands,
   expenseCommands, recordPrintHtml,
 } from '../src/components/recordWorkspaceModel.ts';
 
@@ -78,4 +78,16 @@ test('selected-record print is RTL and escapes arbitrary record values; unrelate
   assert.doesNotMatch(html, /متجر النور/);
   assert.doesNotMatch(html, /<script>/);
   assert.match(html, /&lt;script&gt;alert\(&quot;bad&quot;\)&lt;\/script&gt;/);
+});
+
+test('verified save remains visible outside the loaded page and updates only its own ID', () => {
+  const saved = { id: 'outside-page', name: 'new' };
+  const page = upsertVisibleRecord(records, saved);
+  assert.equal(page.length, records.length + 1);
+  assert.equal(resolveSelection(page, selectRecord('scope', saved.id, 'details'), 'scope'), saved);
+  const updated = { id: 'two', name: 'edited' };
+  const replaced = upsertVisibleRecord(page, updated);
+  assert.equal(replaced.length, page.length);
+  assert.equal(replaced.filter(row => row.id === 'two').length, 1);
+  assert.equal(resolveSelection(replaced, selectRecord('scope', 'two'), 'scope'), updated);
 });

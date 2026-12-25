@@ -22,6 +22,7 @@ import { DetailFields, RecordTabs, RecordTable, SelectedRecord, useRecordWorkspa
 import { invoiceCommands } from '../components/recordWorkspaceModel';
 import { printRecord } from '../components/recordPrint';
 import { confirmRecordAction } from '../components/confirmRecordAction';
+import { useWorkspaceDraftGuard, requestWorkspaceNavigation } from '../components/useWorkspaceDraftGuard';
 import { addBaghdadDays, baghdadDateKey, debtTiming, parseBaghdadDate } from '../finance/reporting';
 
 const numberFormat = new Intl.NumberFormat('en-US');
@@ -573,6 +574,18 @@ function CompanySalesScreen() {
     setStockOverrideApproved(false); setLineWarehouseOverride({});
   };
 
+  const invoiceDirty = totals.itemCount > 0 || !!customerId || !!customerSearch.trim() ||
+    !!discount.trim() || !!paid.trim() || !!invoiceNote.trim() || dueDays > 0 || quickCash ||
+    invoiceDate !== todayText() || paymentMethod !== 'cash' || showNewProduct;
+  const stockDirty = !!stockQuantity.trim();
+  const paymentDirty = Object.values(paymentAmounts).some(value => !!value.trim());
+  useWorkspaceDraftGuard(view === 'new' ? invoiceDirty : view === 'stock' ? stockDirty : paymentDirty,
+    busy !== null || addingCustomer || addingProduct, () => {
+      if (view === 'new') { clearInvoice(); setShowNewProduct(false); setNewProductName(''); setNewProductPrice(''); setNewProductBarcode(''); }
+      else if (view === 'stock') setStockQuantity('');
+      else setPaymentAmounts({});
+    });
+
   // Quick cash sale: no customer, paid in full in cash, amount follows total.
   const toggleQuickCash = () => {
     setQuickCash((current) => {
@@ -895,7 +908,7 @@ function CompanySalesScreen() {
     <SafeAreaView style={styles.safe}>
       <View style={styles.fixedCommands}>
         {view === 'invoices' ? <ErpMaskHeader title="فواتير البيع" selectedLabel={selectedSale?.invoiceNumber} actions={[
-          { key: 'new', label: 'فاتورة جديدة', disabled: !saleCommands.create, onPress: () => router.push('/sales?view=new') },
+          { key: 'new', label: 'فاتورة جديدة', disabled: !saleCommands.create, onPress: () => requestWorkspaceNavigation(() => router.push('/sales?view=new')) },
           { key: 'view', disabled: !saleCommands.view, onPress: () => invoiceWorkspace.open() },
           { key: 'edit', disabled: !saleCommands.edit },
           { key: 'return', disabled: !saleCommands.return,
@@ -908,9 +921,9 @@ function CompanySalesScreen() {
             if (selectedSale) void printInvoice(selectedSale, 'a4', branding).catch(() => setMessage('تعذر تجهيز الفاتورة للطباعة.'));
           } },
         ]} /> : view === 'new' ? <ErpMaskHeader title="فاتورة بيع جديدة" actions={[
-          { key: 'view', label: 'قائمة الفواتير', onPress: () => router.push('/sales?view=invoices') },
+          { key: 'view', label: 'قائمة الفواتير', onPress: () => requestWorkspaceNavigation(() => router.push('/sales?view=invoices')) },
           { key: 'save', disabled: state !== 'ready' || !canSell(role, permissions) || busy !== null || totals.itemCount === 0 || saveBlockedByStock, onPress: () => void saveSale() },
-          { key: 'delete', label: 'إفراغ المسودة', disabled: busy !== null || totals.itemCount === 0,
+          { key: 'delete', label: 'إفراغ المسودة', disabled: busy !== null || !invoiceDirty,
             onPress: () => confirmRecordAction('إفراغ المسودة', 'ستُمسح بيانات الفاتورة غير المحفوظة فقط.', clearInvoice) },
           { key: 'print', label: 'آخر فاتورة', disabled: !lastInvoice, onPress: () => {
             if (lastInvoice) void printInvoice(lastInvoice, 'a4', branding).catch(() => setMessage('تعذر تجهيز الفاتورة للطباعة.'));
@@ -922,8 +935,8 @@ function CompanySalesScreen() {
           { key: 'print', disabled: !selectedBalance || stockFormVisible,
             onPress: () => { if (selectedBalance) void printRecord('رصيد المخزون', balanceFields(selectedBalance)); } },
         ]} /> : <ErpMaskHeader title="المبيعات" actions={[
-          { key: 'new', label: 'فاتورة جديدة', disabled: state !== 'ready' || !canSell(role, permissions), onPress: () => router.push('/sales?view=new') },
-          { key: 'view', label: 'قائمة الفواتير', onPress: () => router.push('/sales?view=invoices') },
+          { key: 'new', label: 'فاتورة جديدة', disabled: state !== 'ready' || !canSell(role, permissions), onPress: () => requestWorkspaceNavigation(() => router.push('/sales?view=new')) },
+          { key: 'view', label: 'قائمة الفواتير', onPress: () => requestWorkspaceNavigation(() => router.push('/sales?view=invoices')) },
         ]} />}
       </View>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
@@ -1407,9 +1420,10 @@ function CompanySalesScreen() {
 
             {view === 'stock' && (
             <>
-            <RecordTabs tab={stockTab} count={stockRows.length}
+            <RecordTabs busy={busy !== null} tab={stockTab} count={stockRows.length}
               detailsEnabled={stockFormVisible || !!selectedBalance} detailsLabel={stockFormVisible ? 'إدخال كمية' : 'تفاصيل الرصيد'}
-              onList={() => { setStockFormVisible(false); stockWorkspace.list(); }}
+              onList={() => { const showList = () => { setStockQuantity(''); setStockFormVisible(false); stockWorkspace.list(); };
+                if (stockDirty) confirmRecordAction('ترك إدخال المخزون', 'سيُمسح حقل الكمية غير المحفوظ.', showList); else showList(); }}
               onDetails={() => { if (selectedBalance) stockWorkspace.open(); }} />
             {stockFormVisible && <View style={styles.card}>
               <Text style={styles.cardTitle}>إدخال كمية مخزون</Text>
@@ -1457,7 +1471,7 @@ function CompanySalesScreen() {
             {stockTab === 'list' && <>
               <TextInput value={stockSearch} onChangeText={value => { setStockSearch(value); stockWorkspace.clear(); }}
                 placeholder="ابحث عن صنف أو مخزن" style={styles.input} accessibilityLabel="بحث في أرصدة المخزون" />
-              <RecordTable selectedId={selectedBalance?.id} onSelect={stockWorkspace.select}
+              <RecordTable disabled={busy !== null} selectedId={selectedBalance?.id} onSelect={stockWorkspace.select}
                 columns={[{ label: 'الصنف', flex: 1.4 }, { label: 'المخزن' }, { label: 'الرصيد' }]}
                 rows={stockRows.map(item => {
                   const fields = balanceFields(item);
@@ -1467,7 +1481,7 @@ function CompanySalesScreen() {
             </>}
             {stockTab === 'details' && !stockFormVisible && selectedBalance && <>
               <SelectedRecord title={balanceFields(selectedBalance)[0].value} index={stockWorkspace.index}
-                total={stockRows.length} onMove={stockWorkspace.move} />
+                total={stockRows.length} onMove={stockWorkspace.move} busy={busy !== null} />
               <DetailFields title="رصيد المخزون" fields={balanceFields(selectedBalance)} />
               <Text style={styles.detail}>الرصيد يُعدّل بحركات المخزون المسجلة فقط، ولا يُحذف مباشرة.</Text>
             </>}
@@ -1514,7 +1528,7 @@ function CompanySalesScreen() {
 
             {view === 'invoices' && (
             <View style={styles.card}>
-              <RecordTabs tab={invoiceTab} count={scopedSales.length} detailsEnabled={!!selectedSale} onList={invoiceWorkspace.list}
+              <RecordTabs busy={busy !== null} tab={invoiceTab} count={scopedSales.length} detailsEnabled={!!selectedSale} onList={invoiceWorkspace.list}
                 onDetails={() => invoiceWorkspace.open()} detailsLabel="تفاصيل الفاتورة" />
               <Text style={styles.detail}>اختر فاتورة من الجدول. لا يُعدّل أو يُحذف السجل المرحّل مباشرة؛ استخدم الإرجاع عند الحاجة.</Text>
               {invoiceTab === 'list' && <>
@@ -1561,7 +1575,7 @@ function CompanySalesScreen() {
                   onPress={() => void exportSalesCsv()} />
               )}
 
-              <RecordTable selectedId={selectedSale?.id} onSelect={invoiceWorkspace.select}
+              <RecordTable disabled={busy !== null} selectedId={selectedSale?.id} onSelect={invoiceWorkspace.select}
                 columns={[{ label: 'الفاتورة', flex: 1.35 }, { label: 'العميل', flex: 1.2 }, { label: 'المبلغ' }, { label: 'الحالة', flex: 0.9 }]}
                 rows={scopedSales.map(sale => {
                   const status = saleStatus(sale);

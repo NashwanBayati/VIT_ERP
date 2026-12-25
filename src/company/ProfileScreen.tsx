@@ -4,6 +4,7 @@ import {
   StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import { ErpMaskHeader } from '../components/ErpMask';
+import { useWorkspaceDraftGuard } from '../components/useWorkspaceDraftGuard';
 import { DetailFields } from '../components/RecordWorkspace';
 import { printRecord } from '../components/recordPrint';
 import * as ImagePicker from 'expo-image-picker';
@@ -100,6 +101,7 @@ function CompanyProfileForm({ session, admin }: { session: CompanySession; admin
     { label: 'البريد الإلكتروني', value: value.email || '—' },
     { label: 'العنوان', value: value.address || '—' },
   ];
+  useWorkspaceDraftGuard(editing && JSON.stringify(profile) !== JSON.stringify(savedProfile), busy, () => { setProfile(savedProfile); setEditing(false); setMessage(null); });
   return (
     <SafeAreaView style={styles.safe}>
       <View style={styles.fixedCommands}>

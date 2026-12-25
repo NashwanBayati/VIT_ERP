@@ -2,7 +2,7 @@ import {
   deleteObject, getDownloadURL, getStorage, ref, putFile,
 } from '@react-native-firebase/storage';
 import type { ImagePickerAsset } from 'expo-image-picker';
-import { getFirebaseApp } from '../firebase';
+import { getApp } from '@react-native-firebase/app';
 
 const maxBytes = 5 * 1024 * 1024;
 const path = (companyId: string, productId: string, imageId: string) =>
@@ -18,7 +18,7 @@ export async function uploadProductImage(
     throw new Error('يجب ألا يتجاوز حجم الصورة 5 ميغابايت.');
   }
   await putFile(
-    ref(getStorage(getFirebaseApp()), path(companyId, productId, imageId)),
+    ref(getStorage(getApp()), path(companyId, productId, imageId)),
     asset.uri,
     { contentType: asset.mimeType },
   );
@@ -28,7 +28,7 @@ export async function loadProductImage(
   companyId: string, productId: string, imageId: string,
 ): Promise<{ uri: string; dispose: () => void }> {
   const uri = await getDownloadURL(
-    ref(getStorage(getFirebaseApp()), path(companyId, productId, imageId)),
+    ref(getStorage(getApp()), path(companyId, productId, imageId)),
   );
   return { uri, dispose: () => undefined };
 }
@@ -36,5 +36,5 @@ export async function loadProductImage(
 export async function deleteProductImage(
   companyId: string, productId: string, imageId: string,
 ): Promise<void> {
-  await deleteObject(ref(getStorage(getFirebaseApp()), path(companyId, productId, imageId)));
+  await deleteObject(ref(getStorage(getApp()), path(companyId, productId, imageId)));
 }

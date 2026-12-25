@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator, Pressable, SafeAreaView, ScrollView, StyleSheet,
   Text, TextInput, View,
 } from 'react-native';
-import { router } from 'expo-router';
+import { masterDataRepository } from '../masterData/repository';
 import {
   companyRepository, CompanyValidationError, type CompanyProfile,
 } from '../company/repository';
@@ -28,7 +28,7 @@ const STEPS = [
   },
   {
     icon: '📦', title: 'أضف أول مخزون',
-    text: 'أولاً أضف منتجاً وسعره، ثم أدخل الكمية الموجودة فعلاً في المخزن. بعدها كل فاتورة بيع تنقص الكمية تلقائياً.',
+    text: 'عند المتابعة ننشئ المخزن الرئيسي تلقائياً إذا لم يكن لديك أي مخزن. أضف منتجاً وسعره، ثم أدخل الكمية الموجودة فعلاً. الفواتير تخصم الكمية تلقائياً.',
     label: '', placeholder: '',
   },
 ] as const;
@@ -40,11 +40,12 @@ export function FirstRunOnboarding({
   companyName: string;
   username?: string;
   initialStep: number;
-  onDone: (status: Status) => void;
+  onDone: (status: Status, href?: string) => void;
 }) {
   const [step, setStep] = useState(Math.min(3, Math.max(0, initialStep)));
   const [profile, setProfile] = useState<CompanyProfile | null>(null);
   const [busy, setBusy] = useState(false);
+  const saving = useRef(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -55,22 +56,23 @@ export function FirstRunOnboarding({
       })
       .catch(() => {
         if (active) {
-          setProfile({ name: companyName, logoUrl: '', phone: '', email: '', address: '' });
+          setProfile({ name: companyName, logoUrl: '', phone: '', email: '', address: '', recoveryWhatsApp: '' });
           setError('تعذر تحميل بيانات الشركة. يمكنك المتابعة وسيحاول الحفظ عند الضغط على التالي.');
         }
       });
     return () => { active = false; };
   }, [companyId, companyName]);
 
-  const save = async (nextStep: number, status: Status): Promise<boolean> => {
-    if (!profile || busy) return false;
+  const save = async (nextStep: number, status: Status, prepare?: () => Promise<void>): Promise<boolean> => {
+    if (!profile || busy || saving.current) return false;
     if (!profile.name.trim()) {
       setError('أدخل اسم الشركة أولاً.');
       setStep(1);
       return false;
     }
-    setBusy(true); setError(null);
+    saving.current = true; setBusy(true); setError(null);
     try {
+      if (prepare) await prepare();
       await companyRepository().saveOnboarding(
         companyId, { step: nextStep, status }, profile,
       );
@@ -80,7 +82,7 @@ export function FirstRunOnboarding({
         ? saveError.message
         : 'تعذر حفظ التقدم في Firebase. تأكد من الإنترنت وأن قواعد Firebase الجديدة منشورة، ثم حاول مجدداً.');
       return false;
-    } finally { setBusy(false); }
+    } finally { saving.current = false; setBusy(false); }
   };
 
   const next = async () => {
@@ -98,9 +100,22 @@ export function FirstRunOnboarding({
   };
 
   const finish = async (status: Status, href?: string) => {
-    if (await save(3, status)) {
-      onDone(status);
-      if (href) router.push(href as never);
+    let destination = href;
+    const prepare = status === 'completed' && step === 3 ? async () => {
+      try {
+        const warehouseId = await masterDataRepository().ensureDefaultWarehouse(companyId);
+        // Existing inactive warehouses are not modified. Guide the user to
+        // create a warehouse instead of opening a stock form with no choice.
+        if (!warehouseId && href === '/sales?view=stock') {
+          destination = '/master-data/warehouses?action=new';
+        }
+      } catch {
+        throw new CompanyValidationError('تعذر إعداد المخزن. تحقق من الاتصال وحاول مجدداً، أو تخطَّ الإعداد وأضف مخزناً من القائمة لاحقاً.');
+      }
+    } : undefined;
+    if (await save(3, status, prepare)) {
+      // App will navigate after its authenticated navigator has mounted.
+      onDone(status, destination ?? (status === 'completed' ? '/' : undefined));
     }
   };
 
@@ -173,12 +188,12 @@ export function FirstRunOnboarding({
                   <Pressable accessibilityRole="button" disabled={busy}
                     onPress={() => void finish('completed', '/master-data/products?action=new')}
                     style={[styles.primary, busy && styles.disabled]}>
-                    <Text style={styles.primaryText}>إضافة أول منتج</Text>
+                    <Text style={styles.primaryText}>{busy ? 'جارٍ إعداد المخزن...' : 'إضافة أول منتج'}</Text>
                   </Pressable>
                   <Pressable accessibilityRole="button" disabled={busy}
                     onPress={() => void finish('completed', '/sales?view=stock')}
                     style={styles.secondary}>
-                    <Text style={styles.secondaryText}>إدخال كمية مخزون</Text>
+                    <Text style={styles.secondaryText}>إدخال كمية مخزون (بعد إضافة المنتج)</Text>
                   </Pressable>
                   <Pressable accessibilityRole="button" disabled={busy}
                     onPress={() => void finish('completed')}

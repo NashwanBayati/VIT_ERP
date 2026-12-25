@@ -3,11 +3,10 @@ import {
   ActivityIndicator, Platform, Image, Pressable, SafeAreaView, ScrollView,
   StyleSheet, Text, TextInput, View,
 } from 'react-native';
-import { router } from 'expo-router';
 import { ErpMaskHeader } from '../components/ErpMask';
 import * as ImagePicker from 'expo-image-picker';
 import { uploadCompanyLogo } from './logoImage';
-import { isCompanyAdmin, useCompanySession } from '../session/CompanySession';
+import { isCompanyAdmin, useCompanySession, type CompanySession } from '../session/CompanySession';
 import { companyRepository, CompanyValidationError, type CompanyProfile } from './repository';
 
 const empty: CompanyProfile = { name: '', logoUrl: '', phone: '', email: '', address: '', recoveryWhatsApp: '' };
@@ -15,6 +14,12 @@ const empty: CompanyProfile = { name: '', logoUrl: '', phone: '', email: '', add
 export function ProfileScreen() {
   const session = useCompanySession();
   const admin = isCompanyAdmin(session);
+  // A new tenant/user/permission scope must not inherit another's private form.
+  return <CompanyProfileForm key={JSON.stringify([session.companyId, session.user.uid, admin])}
+    session={session} admin={admin} />;
+}
+
+function CompanyProfileForm({ session, admin }: { session: CompanySession; admin: boolean }) {
   const [profile, setProfile] = useState<CompanyProfile>(empty);
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [busy, setBusy] = useState(false);
@@ -22,7 +27,7 @@ export function ProfileScreen() {
   const [success, setSuccess] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!admin) { setState('ready'); return; }
+    if (!admin) return;
     let active = true;
     companyRepository().profile(session.companyId)
       .then((loaded) => { if (active) { setProfile(loaded); setState('ready'); } })

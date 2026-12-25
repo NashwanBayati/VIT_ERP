@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator, Platform, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View,
 } from 'react-native';
-import { router } from 'expo-router';
 import { ErpMaskHeader } from '../components/ErpMask';
 import { useCompanySession } from '../session/CompanySession';
 import {
@@ -12,7 +11,7 @@ import {
 
 const nf = new Intl.NumberFormat('en-US');
 const categories = ['إيجار', 'رواتب', 'نقل', 'كهرباء وماء', 'اشتراكات', 'تسويق', 'صيانة', 'عام'];
-const recurrenceOptions: Array<{ key: ExpenseRecurrence; label: string }> = [
+const recurrenceOptions: { key: ExpenseRecurrence; label: string }[] = [
   { key: 'once', label: 'مرة واحدة' },
   { key: 'daily', label: 'يومية' },
   { key: 'weekly', label: 'أسبوعية' },
@@ -39,8 +38,14 @@ function parseAmount(text: string): number {
 
 export function ExpensesScreen() {
   const { companyId, user } = useCompanySession();
+  // Do not carry pending expense rows or edited values into another tenant.
+  return <CompanyExpensesForm key={JSON.stringify([companyId, user.uid])}
+    companyId={companyId} userId={user.uid} />;
+}
+
+function CompanyExpensesForm({ companyId, userId }: { companyId: string; userId: string }) {
   const [expenses, setExpenses] = useState<Expense[]>([]);
-  const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [loadResult, setLoadResult] = useState<{ attempt: number; state: 'ready' | 'error' } | null>(null);
   const [title, setTitle] = useState('');
   const [amount, setAmount] = useState('');
   const [category, setCategory] = useState('عام');
@@ -52,14 +57,15 @@ export function ExpensesScreen() {
   const [message, setMessage] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const state = loadResult?.attempt === attempt ? loadResult.state : 'loading';
 
   useEffect(() => {
     let active = true;
-    setState('loading');
     salesRepository().loadExpenses(companyId)
       .then(async (loaded) => {
+        if (!active) return loaded;
         const created = await salesRepository()
-          .processRecurringExpenses(companyId, user.uid, loaded).catch(() => 0);
+          .processRecurringExpenses(companyId, userId, loaded).catch(() => 0);
         return created > 0 ? salesRepository().loadExpenses(companyId) : loaded;
       })
       .then((rows) => {
@@ -75,11 +81,11 @@ export function ExpensesScreen() {
           return [...pending, ...merged].sort((a, b) =>
             (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0));
         });
-        setState('ready');
+        setLoadResult({ attempt, state: 'ready' });
       })
-      .catch(() => { if (active) setState('error'); });
+      .catch(() => { if (active) setLoadResult({ attempt, state: 'error' }); });
     return () => { active = false; };
-  }, [companyId, attempt]);
+  }, [companyId, userId, attempt]);
 
   const totals = useMemo(() => ({
     // Share of this month only: a yearly expense counts amount/12 here,
@@ -100,11 +106,11 @@ export function ExpensesScreen() {
         recurrence, intervalDays: parseAmount(intervalDays),
       };
       const saved = editing
-        ? await salesRepository().updateExpense(companyId, user.uid, editing.id, {
+        ? await salesRepository().updateExpense(companyId, userId, editing.id, {
           ...input,
           startDate: editing.startDate ?? editing.occurrenceDate ?? editing.createdAt,
         })
-        : await salesRepository().addExpense(companyId, user.uid, input);
+        : await salesRepository().addExpense(companyId, userId, input);
       setExpenses((current) => [saved, ...current.filter((row) => row.id !== saved.id)]);
       setTitle('');
       setAmount('');

@@ -11,19 +11,21 @@ import {
   View,
   useWindowDimensions,
 } from 'react-native';
-import { router, usePathname } from 'expo-router';
+import { router, useGlobalSearchParams, usePathname } from 'expo-router';
 import { isCompanyAdmin, useCompanySession } from '../session/CompanySession';
 import type { PermissionKey } from '../company/permissions';
 import { salesRepository } from '../sales/repository';
 import { superAdminRepository } from '../superAdmin/repository';
 import { companyRepository } from '../company/repository';
 import { signOut } from '../auth';
+import { matchesSearch } from '../searchText';
+import { ErpIcon, type ErpIconName } from './ErpIcon';
 
 type MenuChild = { label: string; href: string; actionNew?: boolean };
 type MenuSection = {
   id: string;
   label: string;
-  icon: string;
+  icon: ErpIconName;
   href?: string;
   children?: MenuChild[];
   permission?: PermissionKey | PermissionKey[];
@@ -33,24 +35,23 @@ type MenuSection = {
 
 // Only modules that actually exist in VIT today.
 const SECTIONS: MenuSection[] = [
-  { id: 'home', permission: 'dashboard', label: 'الصفحة الرئيسية', icon: '🏠', href: '/' },
+  { id: 'home', permission: 'dashboard', label: 'الصفحة الرئيسية', icon: 'home', href: '/' },
   {
-    id: 'sales', permission: 'sales', label: 'المبيعات', icon: '🧾',
+    id: 'sales', permission: 'sales', label: 'المبيعات', icon: 'invoice',
     children: [
       { label: 'فاتورة بيع جديدة', href: '/sales?view=new' },
       { label: 'الفواتير الأخيرة والدفعات', href: '/sales?view=invoices' },
-      { label: 'إدخال كمية مخزون', href: '/sales?view=stock' },
     ],
   },
   {
-    id: 'products', permission: 'products', label: 'المنتجات', icon: '📦',
+    id: 'products', permission: 'products', label: 'المنتجات', icon: 'box',
     children: [
       { label: 'كل المنتجات / البحث', href: '/master-data/products' },
-      { label: 'إضافة منتج', href: '/master-data/products' },
+      { label: 'إضافة منتج', href: '/master-data/products', actionNew: true },
     ],
   },
   {
-    id: 'inventory', permission: 'inventory', label: 'المخزون والمستودعات', icon: '🏬',
+    id: 'inventory', permission: 'inventory', label: 'المخزون والمستودعات', icon: 'warehouse',
     children: [
       { label: 'كل المخازن', href: '/master-data/warehouses' },
       { label: 'إنشاء مخزن جديد', href: '/master-data/warehouses', actionNew: true },
@@ -58,61 +59,52 @@ const SECTIONS: MenuSection[] = [
     ],
   },
   {
-    id: 'customers', permission: 'customers', label: 'العملاء', icon: '👥',
+    id: 'customers', permission: 'customers', label: 'العملاء', icon: 'users',
     children: [
       { label: 'كل العملاء / البحث', href: '/master-data/customers' },
       { label: 'إنشاء عميل جديد', href: '/master-data/customers', actionNew: true },
     ],
   },
   {
-    id: 'debts', permission: ['sales', 'customers'], label: 'ديون الزبائن', icon: '💰',
-    children: [
-      { label: 'كل الديون والتنبيهات', href: '/debts' },
-      { label: 'الديون المتأخرة', href: '/debts' },
-    ],
+    id: 'debts', permission: ['sales', 'customers'], label: 'ديون الزبائن', icon: 'wallet',
+    children: [{ label: 'الديون والتنبيهات', href: '/debts' }],
   },
   {
-    id: 'suppliers', permission: 'suppliers', label: 'الموردون', icon: '🚚',
+    id: 'suppliers', permission: 'suppliers', label: 'الموردون', icon: 'truck',
     children: [
       { label: 'كل الموردين / البحث', href: '/master-data/suppliers' },
       { label: 'إنشاء مورد جديد', href: '/master-data/suppliers', actionNew: true },
     ],
   },
   {
-    id: 'expenses', permission: 'expenses', label: 'المصروفات', icon: '💸',
-    children: [
-      { label: 'كل المصروفات', href: '/expenses' },
-      { label: 'إضافة مصروف', href: '/expenses' },
-    ],
+    id: 'expenses', permission: 'expenses', label: 'المصروفات', icon: 'expenses',
+    children: [{ label: 'عرض وإضافة المصروفات', href: '/expenses' }],
   },
   {
-    id: 'workers', label: 'العمال والصلاحيات', icon: '👷', adminOnly: true,
-    children: [
-      { label: 'كل العمال', href: '/workers' },
-      { label: 'دعوة عامل جديد', href: '/workers' },
-    ],
+    id: 'workers', label: 'العمال والصلاحيات', icon: 'users', adminOnly: true,
+    children: [{ label: 'العمال ودعوات العمل', href: '/workers' }],
   },
   {
-    id: 'superAdmin', label: 'Super Admin — التراخيص', icon: '👑', superOnly: true,
+    id: 'superAdmin', label: 'Super Admin — التراخيص', icon: 'shield', superOnly: true,
     children: [{ label: 'الشركات والتراخيص والأسعار', href: '/super-admin' }],
   },
   {
-    id: 'support', label: 'تواصل مع الدعم', icon: '🛟',
+    id: 'support', label: 'تواصل مع الدعم', icon: 'support',
     children: [
       { label: 'رسائل الدعم', href: '/support' },
     ],
   },
   {
-    id: 'profile', label: 'ملف الشركة Profile', icon: '🏢', adminOnly: true,
+    id: 'profile', label: 'ملف الشركة', icon: 'company', adminOnly: true,
     children: [
       { label: 'بيانات الشركة واللوغو', href: '/profile' },
     ],
   },
 ];
 
-function sectionForPath(pathname: string): string {
+function sectionForPath(pathname: string, view?: string): string {
   if (pathname === '/' || pathname === '') return 'home';
-  if (pathname.startsWith('/sales')) return 'sales';
+  if (pathname.startsWith('/sales')) return view === 'stock' ? 'inventory' : 'sales';
   if (pathname.startsWith('/expenses')) return 'expenses';
   if (pathname.includes('/products')) return 'products';
   if (pathname.includes('/warehouses')) return 'inventory';
@@ -204,17 +196,18 @@ export function AppShell({ children }: { children: ReactNode }) {
   const { width } = useWindowDimensions();
   const wide = width >= 900;
   const pathname = usePathname() ?? '/';
-  const [drawerOpen, setDrawerOpen] = useState(false);
+  const { view } = useGlobalSearchParams<{ view?: string }>();
+  const activeSection = sectionForPath(pathname, view);
+  const routeKey = pathname + '?' + (view ?? '');
+  const [drawerRoute, setDrawerRoute] = useState<string | null>(null);
+  const drawerOpen = drawerRoute === routeKey;
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState<string | null>(null);
   const [query, setQuery] = useState('');
-  const [expanded, setExpanded] = useState<string>(() => sectionForPath(pathname));
-  const slide = useRef(new Animated.Value(320)).current;
-
-  useEffect(() => {
-    setExpanded(sectionForPath(pathname));
-    setDrawerOpen(false);
-  }, [pathname]);
+  const [expansion, setExpansion] = useState<{ route: string; id: string } | null>(null);
+  const expanded = expansion?.route === routeKey ? expansion.id : activeSection;
+  const [slide] = useState(() => new Animated.Value(320));
+  const newActionCounter = useRef(0);
 
   useEffect(() => {
     Animated.timing(slide, {
@@ -228,7 +221,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     if (signingOut) return;
     setSigningOut(true);
     setSignOutError(null);
-    setDrawerOpen(false);
+    setDrawerRoute(null);
     try {
       // Return to the home route first so the login screen (shown by App
       // once auth clears) is not left on e.g. /workers, then end the
@@ -243,9 +236,9 @@ export function AppShell({ children }: { children: ReactNode }) {
   };
 
   const go = (child: MenuChild) => {
-    setDrawerOpen(false);
+    setDrawerRoute(null);
     const href = child.actionNew
-      ? `${child.href}?action=new&t=${Date.now()}`
+      ? `${child.href}?action=new&t=${++newActionCounter.current}`
       : child.href;
     router.push(href as never);
   };
@@ -255,22 +248,22 @@ export function AppShell({ children }: { children: ReactNode }) {
     if (!q) return allowedSections;
     return allowedSections
       .map((section) => {
-        if (section.label.includes(q)) return section;
-        const kids = (section.children ?? []).filter((c) => c.label.includes(q));
+        if (matchesSearch(section.label, q)) return section;
+        const kids = (section.children ?? []).filter((c) => matchesSearch(c.label, q));
         return kids.length ? { ...section, children: kids } : null;
       })
       .filter((s): s is MenuSection => s !== null);
   }, [query, allowedSections]);
 
   const menu = (
-    <View style={styles.menu}>
+    <View style={[styles.menu, wide && styles.menuWide]}>
       <View style={styles.brand}>
         {branding?.logoUrl?.startsWith('https://')
           ? <Image source={{ uri: branding.logoUrl }} style={styles.brandLogo}
               accessibilityLabel="لوجو الشركة" />
           : <View style={styles.brandMark}><Text style={styles.brandMarkText}>V</Text></View>}
-        <View>
-          <Text style={styles.brandTitle}>{branding?.name?.trim() || 'VIT'}</Text>
+        <View style={styles.brandText}>
+          <Text style={styles.brandTitle} numberOfLines={2}>{branding?.name?.trim() || 'VIT'}</Text>
           <Text style={styles.brandSub}>نظام إدارة الأعمال ERP</Text>
         </View>
       </View>
@@ -284,35 +277,39 @@ export function AppShell({ children }: { children: ReactNode }) {
       />
       <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
         {visible.map((section) => {
-          const active = sectionForPath(pathname) === section.id;
+          const active = activeSection === section.id;
           const open = query.trim() !== '' || expanded === section.id;
           return (
             <View key={section.id}>
               <Pressable
                 accessibilityRole="button"
+                accessibilityLabel={section.label}
                 accessibilityState={{ selected: active, expanded: section.children ? open : undefined }}
                 onPress={() => {
                   if (section.href) {
-                    setDrawerOpen(false);
+                    setDrawerRoute(null);
                     router.push(section.href as never);
                   } else {
-                    setExpanded(open && query.trim() === '' ? '' : section.id);
+                    setExpansion({ route: routeKey, id: open && query.trim() === '' ? '' : section.id });
                   }
                 }}
-                style={[styles.item, active && styles.itemActive]}
+                style={[styles.item, wide && styles.itemWide, active && styles.itemActive]}
               >
                 <Text style={[styles.chevron, active && styles.textActive]}>
                   {section.children ? (open ? '⌄' : '‹') : ''}
                 </Text>
                 <Text style={[styles.itemLabel, active && styles.textActive]}>{section.label}</Text>
-                <View style={styles.iconCard}><Text style={styles.itemIcon}>{section.icon}</Text></View>
+                <View style={[styles.iconCard, active && styles.iconCardActive]}>
+                  <ErpIcon name={section.icon} size={19} color={active ? '#0B3FA0' : '#43516A'} />
+                </View>
               </Pressable>
               {section.children && open && section.children.map((child) => (
                 <Pressable
                   key={child.label}
                   accessibilityRole="button"
+                  accessibilityLabel={child.label}
                   onPress={() => go(child)}
-                  style={styles.child}
+                  style={[styles.child, wide && styles.childWide]}
                 >
                   <Text style={styles.childLabel}>{child.label}</Text>
                   <Text style={styles.childDot}>•</Text>
@@ -336,8 +333,9 @@ export function AppShell({ children }: { children: ReactNode }) {
           onPress={handleSignOut}
           style={[styles.signOutButton, signingOut && styles.signOutButtonDisabled]}
         >
+          <ErpIcon name="logout" size={17} color="#B3261E" />
           <Text style={styles.signOutText}>
-            {signingOut ? 'جارٍ تسجيل الخروج…' : '🚪 تسجيل الخروج'}
+            {signingOut ? 'جارٍ تسجيل الخروج…' : 'تسجيل الخروج'}
           </Text>
         </Pressable>
       </View>
@@ -360,10 +358,10 @@ export function AppShell({ children }: { children: ReactNode }) {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="فتح القائمة"
-          onPress={() => setDrawerOpen(true)}
+          onPress={() => setDrawerRoute(routeKey)}
           style={styles.burger}
         >
-          <Text style={styles.burgerText}>☰</Text>
+          <ErpIcon name="menu" size={23} color="#FFFFFF" />
         </Pressable>
       </View>
       <View style={styles.content}><ConnectionBanner />{children}</View>
@@ -371,8 +369,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="إغلاق القائمة"
-          onPress={() => setDrawerOpen(false)}
-          onPressIn={() => setDrawerOpen(false)}
+          onPress={() => setDrawerRoute(null)}
           style={styles.backdrop}
         />
       )}
@@ -384,11 +381,10 @@ export function AppShell({ children }: { children: ReactNode }) {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="إغلاق القائمة"
-          onPress={() => setDrawerOpen(false)}
-          onPressIn={() => setDrawerOpen(false)} hitSlop={16}
+          onPress={() => setDrawerRoute(null)} hitSlop={16}
           style={styles.close}
         >
-          <Text style={styles.closeText}>✕</Text>
+          <ErpIcon name="close" size={20} />
         </Pressable>
         {menu}
       </Animated.View>
@@ -425,9 +421,8 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255,255,255,0.16)',
     borderRadius: 10,
     paddingHorizontal: 13,
-    paddingVertical: 6,
+    paddingVertical: 10, minHeight: 44, minWidth: 44, alignItems: 'center', justifyContent: 'center',
   },
-  burgerText: { color: '#FFFFFF', fontSize: 18, fontWeight: '900' },
   backdrop: {
     position: 'absolute', top: 0, bottom: 0, left: 0, right: 0,
     backgroundColor: 'rgba(10,20,40,0.45)', zIndex: 9998, elevation: 15,
@@ -444,8 +439,8 @@ const styles = StyleSheet.create({
     alignItems: 'center', justifyContent: 'center', zIndex: 10000, elevation: 30,
     backgroundColor: '#EEF2F8', borderRadius: 28,
   },
-  closeText: { color: '#43516A', fontSize: 16, fontWeight: '900' },
   menu: { flex: 1, backgroundColor: '#FFFFFF', paddingHorizontal: 14, paddingTop: 72 },
+  menuWide: { paddingTop: 20 },
   brand: {
     flexDirection: 'row-reverse', alignItems: 'center', gap: 10,
     paddingBottom: 14, borderBottomColor: '#E8ECF3', borderBottomWidth: 1,
@@ -456,6 +451,7 @@ const styles = StyleSheet.create({
   },
   brandMarkText: { color: '#FFFFFF', fontSize: 18, fontWeight: '900' },
   brandLogo: { width: 44, height: 44, borderRadius: 12, backgroundColor: '#EEF2F8' },
+  brandText: { flex: 1, minWidth: 0 },
   brandTitle: { color: '#14213D', fontSize: 15, fontWeight: '900', textAlign: 'right', flexShrink: 1 },
   brandSub: { color: '#718096', fontSize: 11, textAlign: 'right', marginTop: 1 },
   search: {
@@ -467,17 +463,15 @@ const styles = StyleSheet.create({
   scrollContent: { paddingVertical: 10, paddingBottom: 28 },
   item: {
     flexDirection: 'row', alignItems: 'center', gap: 8,
-    borderRadius: 10, paddingHorizontal: 10, paddingVertical: 11, marginTop: 2,
+    borderRadius: 8, paddingHorizontal: 9, paddingVertical: 8, minHeight: 48, marginTop: 2,
   },
+  itemWide: { minHeight: 42, paddingVertical: 5 },
   itemActive: { backgroundColor: '#E3EDFF' },
   iconCard: {
-    width: 38, height: 38, borderRadius: 12, backgroundColor: '#FFFFFF',
+    width: 32, height: 32, borderRadius: 8, backgroundColor: '#F3F6FB',
     alignItems: 'center', justifyContent: 'center',
-    borderColor: '#E8ECF3', borderWidth: 1,
-    shadowColor: '#14213D', shadowOpacity: 0.12, shadowRadius: 4,
-    shadowOffset: { width: 0, height: 2 }, elevation: 2,
   },
-  itemIcon: { fontSize: 18, textAlign: 'center' },
+  iconCardActive: { backgroundColor: '#D5E4FD' },
   itemLabel: {
     flex: 1, minWidth: 0, color: '#26324A', fontSize: 12, fontWeight: '700',
     textAlign: 'right', writingDirection: 'rtl',
@@ -487,8 +481,9 @@ const styles = StyleSheet.create({
   child: {
     flexDirection: 'row', alignItems: 'center', gap: 6,
     borderRadius: 8, paddingHorizontal: 12, paddingVertical: 9,
-    marginRight: 26, marginTop: 1,
+    marginRight: 26, marginTop: 1, minHeight: 44,
   },
+  childWide: { minHeight: 34, paddingVertical: 6 },
   childLabel: {
     flex: 1, minWidth: 0, color: '#4A5568', fontSize: 12,
     textAlign: 'right', writingDirection: 'rtl',
@@ -509,7 +504,7 @@ const styles = StyleSheet.create({
   },
   signOutButton: {
     backgroundColor: '#FDECEC', borderColor: '#F5C6C6', borderWidth: 1,
-    borderRadius: 12, paddingVertical: 13, alignItems: 'center',
+    borderRadius: 10, minHeight: 44, paddingVertical: 10, flexDirection: 'row-reverse', gap: 7, justifyContent: 'center', alignItems: 'center',
   },
   signOutButtonDisabled: { opacity: 0.6 },
   signOutText: { color: '#B3261E', fontSize: 14, fontWeight: '900' },

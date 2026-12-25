@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ComponentRef } from 'react';
 import { ActivityIndicator, Alert, FlatList, Image, Platform, Pressable, SafeAreaView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { router } from 'expo-router';
+import { useLocalSearchParams } from 'expo-router';
 import * as ImagePicker from 'expo-image-picker';
 import { useCompanySession } from '../session/CompanySession';
 import { masterDataRepository } from '../masterData/repository';
@@ -66,6 +66,8 @@ export function ProductScreen() {
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [form, setForm] = useState<ProductInput | null>(null);
+  const { action, t } = useLocalSearchParams<{ action?: string; t?: string }>();
+  const handledAction = useRef<string | null>(null);
   const [editing, setEditing] = useState<{ id: string; imageId?: string } | null>(null);
   const [selectedImage, setSelectedImage] = useState<ImagePicker.ImagePickerAsset | null>(null);
   const [removeImage, setRemoveImage] = useState(false);
@@ -77,7 +79,7 @@ export function ProductScreen() {
   const generation = useRef(0);
   const mounted = useRef(false);
   const listRef = useRef<FlatList<ProductRecord>>(null);
-  const searchRef = useRef<TextInput>(null);
+  const searchRef = useRef<ComponentRef<typeof TextInput>>(null);
 
   useEffect(() => {
     let active = true;
@@ -95,6 +97,17 @@ export function ProductScreen() {
     }).catch(() => { if (active) setState('error'); });
     return () => { active = false; mounted.current = false; generation.current += 1; };
   }, [companyId, user.uid, attempt]);
+
+  // Open the add form once per authorized "new" deep link, just like
+  // customers and warehouses. Refreshing after save must not re-open it.
+  useEffect(() => {
+    if (action !== 'new' || state !== 'ready' || !canEdit || !PRODUCT_WRITES_ENABLED) return;
+    const key = `${companyId}-new-${t ?? ''}`;
+    if (handledAction.current === key) return;
+    handledAction.current = key;
+    setEditing(null); setForm(emptyProduct()); setSelectedImage(null);
+    setRemoveImage(false); setMessage(null);
+  }, [action, t, state, canEdit, companyId]);
 
   const refresh = () => {
     generation.current += 1; setMoreBusy(false); setState('loading'); setAttempt((value) => value + 1);

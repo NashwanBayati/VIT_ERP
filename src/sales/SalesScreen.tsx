@@ -1712,7 +1712,7 @@ const styles = StyleSheet.create({
   safe: { flex: 1, width: '100%', maxWidth: '100%', overflow: 'hidden', backgroundColor: '#F6F8FC' },
   fixedCommands: { width: '100%', maxWidth: 960, alignSelf: 'center', paddingHorizontal: 14, paddingBottom: 4, backgroundColor: '#EEF2F8' },
   content: {
-    width: '100%', maxWidth: 720, alignSelf: 'center',
+    width: '100%', maxWidth: 960, alignSelf: 'center',
     paddingHorizontal: 14, paddingTop: 18, paddingBottom: 32,
   },
   top: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10, width: '100%' },

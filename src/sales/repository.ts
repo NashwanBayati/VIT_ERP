@@ -31,6 +31,8 @@ export type InvoiceItem = {
   total: number;
 };
 
+export type PaymentMethod = 'cash' | 'transfer' | 'debt';
+
 export type RecentSale = {
   id: string;
   invoiceNumber: string;
@@ -47,6 +49,8 @@ export type RecentSale = {
   paidAmount: number;
   remainingAmount: number;
   tipAmount?: number;
+  paymentMethod?: PaymentMethod;
+  note?: string;
   servedByName?: string;
   itemCount: number;
   status: 'posted' | 'returned' | 'cancelled' | 'draft';
@@ -80,7 +84,11 @@ export function browserOffline(): boolean {
   return typeof navigator !== 'undefined' && navigator.onLine === false;
 }
 
-export type SaleItemInput = { productId: string; quantity: number; warehouseId?: string };
+export type SaleItemInput = {
+  productId: string; quantity: number; warehouseId?: string;
+  // Editable per-line price/discount on the invoice; defaults to product price.
+  unitPrice?: number; discount?: number;
+};
 
 export type ExpenseRecurrence = 'once' | 'weekly' | 'monthly' | 'custom';
 export type ExpenseRecord = {
@@ -108,6 +116,8 @@ export type CreateSaleInput = {
   paidAmount: number;
   dueDate?: Date;
   invoiceDate?: Date;
+  paymentMethod?: PaymentMethod;
+  note?: string;
   // Owner/admin approved selling beyond available stock (negative stock).
   allowStockOverride?: boolean;
 };
@@ -261,6 +271,9 @@ export function createSalesRepository(db: Firestore) {
           paidAmount: data.paidAmount,
           remainingAmount: data.remainingAmount,
           tipAmount: isNonNegativeInteger(data.tipAmount) ? data.tipAmount : 0,
+          paymentMethod: data.paymentMethod === 'transfer' || data.paymentMethod === 'debt'
+            ? data.paymentMethod : 'cash',
+          note: typeof data.note === 'string' ? data.note : undefined,
           servedByName: typeof data.servedByName === 'string' ? data.servedByName : undefined,
           itemCount: items.length,
           status: data.status === 'returned' || data.status === 'cancelled' || data.status === 'draft' ? data.status : 'posted',
@@ -390,6 +403,8 @@ export function createSalesRepository(db: Firestore) {
         total: options?.total ?? 0,
         ...(input.dueDate ? { dueDateMs: input.dueDate.getTime() } : {}),
         ...(input.invoiceDate ? { invoiceDateMs: input.invoiceDate.getTime() } : {}),
+        paymentMethod: input.paymentMethod ?? 'cash',
+        ...(input.note?.trim() ? { note: input.note.trim() } : {}),
         createdBy: userId,
         createdByName: options?.createdByName ?? '',
         clientCreatedAt: Date.now(),
@@ -405,6 +420,7 @@ export function createSalesRepository(db: Firestore) {
         dueDate: input.dueDate, invoiceDate: input.invoiceDate, warehouseName: options?.warehouseName ?? '',
         items: snapshot, subtotal, discount: input.discount, total,
         paidAmount: input.paidAmount, remainingAmount: Math.max(0, total - input.paidAmount),
+        paymentMethod: input.paymentMethod ?? 'cash', note: input.note?.trim() || undefined,
         itemCount: items.length, status: 'draft', createdAt: new Date(), queuedOffline: true,
       };
     },
@@ -423,11 +439,19 @@ export function createSalesRepository(db: Firestore) {
         if (!item.productId || !Number.isSafeInteger(item.quantity) || item.quantity <= 0) {
           throw new SalesValidationError('كميات الفاتورة يجب أن تكون أعداداً صحيحة أكبر من صفر.');
         }
+        if (item.unitPrice !== undefined) requireAmount(item.unitPrice, 'سعر السطر');
+        if (item.discount !== undefined) requireAmount(item.discount, 'خصم السطر');
       }
       if (new Set(items.map((item) => item.productId)).size !== items.length) {
         throw new SalesValidationError('المنتج مكرر في الفاتورة.');
       }
-      const discount = requireAmount(input.discount, 'الخصم');
+      const invoiceDiscount = requireAmount(input.discount, 'الخصم');
+      const paymentMethod: PaymentMethod = input.paymentMethod ?? 'cash';
+      if (!['cash', 'transfer', 'debt'].includes(paymentMethod)) {
+        throw new SalesValidationError('طريقة الدفع غير صحيحة.');
+      }
+      const note = (input.note ?? '').trim();
+      if (note.length > 500) throw new SalesValidationError('ملاحظة الفاتورة طويلة جداً.');
       const paidAmount = requireAmount(input.paidAmount, 'المبلغ المدفوع');
 
       const memberRef = doc(db, ...company(companyId), 'members', userId);
@@ -492,8 +516,14 @@ export function createSalesRepository(db: Firestore) {
               String(data.name), item.quantity, available,
             );
           }
-          const total = data.salePrice * item.quantity;
-          if (!Number.isSafeInteger(total)) throw new SalesValidationError('إجمالي الفاتورة كبير جداً.');
+          const unitPrice = item.unitPrice ?? data.salePrice;
+          const gross = unitPrice * item.quantity;
+          const lineDiscount = item.discount ?? 0;
+          if (!Number.isSafeInteger(gross)) throw new SalesValidationError('إجمالي الفاتورة كبير جداً.');
+          if (lineDiscount > gross) {
+            throw new SalesValidationError(`خصم سطر «${data.name}» أكبر من مبلغ السطر.`);
+          }
+          const total = gross - lineDiscount;
           return {
             productId: item.productId,
             warehouseId: item.warehouseId || input.warehouseId,
@@ -501,8 +531,9 @@ export function createSalesRepository(db: Firestore) {
             productName: data.name,
             unit: typeof data.unit === 'string' ? data.unit : '',
             quantity: item.quantity,
-            unitPrice: data.salePrice,
-            discount: 0,
+            unitPrice,
+            discount: lineDiscount,
+            gross,
             total,
             available,
             isService,
@@ -510,8 +541,12 @@ export function createSalesRepository(db: Firestore) {
           };
         });
 
-        const subtotal = saleItems.reduce((sum, item) => sum + item.total, 0);
-        if (!Number.isSafeInteger(subtotal)) throw new SalesValidationError('إجمالي الفاتورة كبير جداً.');
+        const subtotal = saleItems.reduce((sum, item) => sum + item.gross, 0);
+        const discount = invoiceDiscount
+          + saleItems.reduce((sum, item) => sum + item.discount, 0);
+        if (!Number.isSafeInteger(subtotal) || !Number.isSafeInteger(discount)) {
+          throw new SalesValidationError('إجمالي الفاتورة كبير جداً.');
+        }
         if (discount > subtotal) throw new SalesValidationError('الخصم أكبر من إجمالي الفاتورة.');
         const total = subtotal - discount;
         // Overpayment is a tip (بخشيش), recorded separately, never lost.
@@ -520,6 +555,9 @@ export function createSalesRepository(db: Firestore) {
         const remainingAmount = total - paidPortion;
         if (remainingAmount > 0 && !input.customerId) {
           throw new SalesValidationError('البيع الآجل يحتاج اختيار عميل.');
+        }
+        if (paymentMethod === 'debt' && paidAmount > 0) {
+          throw new SalesValidationError('طريقة «دين» تعني الواصل صفراً. اختر نقدي أو تحويل للواصل الجزئي.');
         }
 
         const previous = sequence.exists() ? sequence.data().lastNumber : 999;
@@ -549,13 +587,15 @@ export function createSalesRepository(db: Firestore) {
           warehouseId: input.warehouseId,
           warehouseName,
           status: 'posted',
-          items: saleItems.map(({ available: _a, isService: _s, ...item }) => item),
+          items: saleItems.map(({ available: _a, isService: _s, gross: _g, ...item }) => item),
           subtotal,
           discount,
           total,
           paidAmount: paidPortion,
           remainingAmount,
           tipAmount,
+          paymentMethod,
+          ...(note ? { note } : {}),
           ...(saleItems.some((item) => item.stockOverride)
             ? {
               stockOverrideApproved: true,
@@ -602,13 +642,15 @@ export function createSalesRepository(db: Firestore) {
           dueDate: remainingAmount > 0 ? input.dueDate : undefined,
           invoiceDate: input.invoiceDate,
           warehouseName,
-          items: saleItems.map(({ available: _a, isService: _s, ...item }) => item),
+          items: saleItems.map(({ available: _a, isService: _s, gross: _g, ...item }) => item),
           subtotal,
           discount,
           total,
           paidAmount: paidPortion,
           remainingAmount,
           tipAmount,
+          paymentMethod,
+          note: note || undefined,
           servedByName: member.data()?.displayName ? String(member.data().displayName) : undefined,
           itemCount: saleItems.length,
           status: 'posted',
@@ -672,8 +714,9 @@ export function createSalesRepository(db: Firestore) {
             discount: isNonNegativeInteger(data.discount) ? data.discount : 0,
             paidAmount: isNonNegativeInteger(data.paidAmount) ? data.paidAmount : 0,
             allowStockOverride: data.allowStockOverride === true,
-          tipAmount: isNonNegativeInteger(data.tipAmount) ? data.tipAmount : 0,
-          servedByName: typeof data.servedByName === 'string' ? data.servedByName : undefined,
+            paymentMethod: data.paymentMethod === 'transfer' || data.paymentMethod === 'debt'
+              ? data.paymentMethod : 'cash',
+            note: typeof data.note === 'string' ? data.note : undefined,
             dueDate: typeof data.dueDateMs === 'number' ? new Date(data.dueDateMs) : undefined,
             invoiceDate: typeof data.invoiceDateMs === 'number' ? new Date(data.invoiceDateMs) : undefined,
           }, entry.id);

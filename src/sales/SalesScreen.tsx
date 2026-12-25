@@ -11,14 +11,18 @@ import { companyRepository } from '../company/repository';
 import type { Permissions } from '../company/permissions';
 import {
   canManageStock, canSell, salesRepository, SalesValidationError,
-  type PendingSale, type RecentSale, type SalesRole, type SavedInvoice, type StockBalance,
+  type PaymentMethod, type PendingSale, type RecentSale, type SalesRole, type SavedInvoice, type StockBalance,
 } from './repository';
 import { masterDataRepository, type MasterRecord } from '../masterData/repository';
-import type { ProductRecord } from '../products/repository';
+import { productRepository, type ProductRecord } from '../products/repository';
 import { loadProductImage } from '../products/productImages';
 import { matchesSearch } from '../searchText';
 
 const numberFormat = new Intl.NumberFormat('en-US');
+
+export function paymentMethodLabel(method?: PaymentMethod): string {
+  return method === 'transfer' ? 'تحويل' : method === 'debt' ? 'دين' : 'نقدي';
+}
 
 function parseAmount(text: string): number {
   const normalized = text.replace(/[٠-٩۰-۹]/g, (digit) => {
@@ -115,6 +119,10 @@ function invoiceText(invoice: SavedInvoice, branding?: Branding): string {
     `المدفوع: ${numberFormat.format(invoice.paidAmount)} د.ع`,
     `المتبقي: ${numberFormat.format(invoice.remainingAmount)} د.ع`,
     ...(invoice.tipAmount ? [`بخشيش: ${numberFormat.format(invoice.tipAmount)} د.ع`] : []),
+    `طريقة الدفع: ${paymentMethodLabel(invoice.paymentMethod)}`,
+    ...(invoice.remainingAmount > 0 && invoice.dueDate
+      ? [`تاريخ استحقاق المتبقي: ${invoice.dueDate.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad' })}`] : []),
+    ...(invoice.note ? [`ملاحظة: ${invoice.note}`] : []),
     'شكراً لتعاملكم معنا',
   ];
   return lines.join('\n');
@@ -178,7 +186,10 @@ ${branding?.logoUrl?.startsWith('https://') ? `<div style="text-align:center"><i
   ${invoice.discount > 0 ? `الخصم: ${numberFormat.format(invoice.discount)} د.ع<br>` : ''}
   إجمالي الفاتورة: ${numberFormat.format(invoice.total)} د.ع<br>
   المدفوع: ${numberFormat.format(invoice.paidAmount)} د.ع<br>
-  المتبقي: ${numberFormat.format(invoice.remainingAmount)} د.ع${invoice.tipAmount ? `<br>بخشيش: ${numberFormat.format(invoice.tipAmount)} د.ع` : ''}
+  المتبقي: ${numberFormat.format(invoice.remainingAmount)} د.ع${invoice.tipAmount ? `<br>بخشيش: ${numberFormat.format(invoice.tipAmount)} د.ع` : ''}<br>
+  طريقة الدفع: ${paymentMethodLabel(invoice.paymentMethod)}
+  ${invoice.remainingAmount > 0 && invoice.dueDate ? `<br>تاريخ استحقاق المتبقي: ${escapeHtml(invoice.dueDate.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad' }))}` : ''}
+  ${invoice.note ? `<br>ملاحظة: ${escapeHtml(invoice.note)}` : ''}
 </div>
 <p style="text-align:center">شكراً لتعاملكم معنا</p>
 </body></html>`;
@@ -294,6 +305,17 @@ export function SalesScreen() {
   const [customerSearch, setCustomerSearch] = useState('');
   const [invoiceDate, setInvoiceDate] = useState(() => todayText());
   const [addingCustomer, setAddingCustomer] = useState(false);
+  const [linePrices, setLinePrices] = useState<Record<string, string>>({});
+  const [lineDiscounts, setLineDiscounts] = useState<Record<string, string>>({});
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
+  const [invoiceNote, setInvoiceNote] = useState('');
+  const [quickCash, setQuickCash] = useState(false);
+  const [showNewProduct, setShowNewProduct] = useState(false);
+  const [newProductName, setNewProductName] = useState('');
+  const [newProductPrice, setNewProductPrice] = useState('');
+  const [newProductUnit, setNewProductUnit] = useState('قطعة');
+  const [newProductBarcode, setNewProductBarcode] = useState('');
+  const [addingProduct, setAddingProduct] = useState(false);
   const [picker, setPicker] = useState<'customers' | 'products' | null>(null);
   const [pickerSearch, setPickerSearch] = useState('');
   const [lineWarehouseOverride, setLineWarehouseOverride] = useState<Record<string, string>>({});
@@ -377,24 +399,36 @@ export function SalesScreen() {
       ?? balances[0]?.warehouseId ?? warehouseId;
   };
 
+  const linePriceOf = (product: ProductRecord) => {
+    const edited = linePrices[product.id];
+    return edited === undefined ? parseAmount(product.input.salePrice) : parseAmount(edited);
+  };
+  const lineDiscountOf = (product: ProductRecord) => parseAmount(lineDiscounts[product.id] ?? '');
   const totals = useMemo(() => {
     let subtotal = 0;
+    let lineDiscountTotal = 0;
     let itemCount = 0;
     for (const product of products) {
       const quantity = parseAmount(quantities[product.id] ?? '');
-      const price = parseAmount(product.input.salePrice);
+      const edited = linePrices[product.id];
+      const price = edited === undefined
+        ? parseAmount(product.input.salePrice) : parseAmount(edited);
+      const lineDiscount = parseAmount(lineDiscounts[product.id] ?? '');
       if (Number.isSafeInteger(quantity) && quantity > 0 && Number.isSafeInteger(price)) {
         subtotal += quantity * price;
+        if (Number.isSafeInteger(lineDiscount)) lineDiscountTotal += lineDiscount;
         itemCount += 1;
       }
     }
     const discountValue = parseAmount(discount);
-    const paidValue = parseAmount(paid);
-    const total = Number.isSafeInteger(discountValue) ? Math.max(0, subtotal - discountValue) : subtotal;
+    const allDiscounts = lineDiscountTotal
+      + (Number.isSafeInteger(discountValue) ? discountValue : 0);
+    const total = Math.max(0, subtotal - allDiscounts);
+    const paidValue = quickCash ? total : parseAmount(paid);
     const remaining = Number.isSafeInteger(paidValue) ? Math.max(0, total - paidValue) : total;
     const tip = Number.isSafeInteger(paidValue) ? Math.max(0, paidValue - total) : 0;
-    return { subtotal, total, remaining, itemCount, tip };
-  }, [products, quantities, discount, paid]);
+    return { subtotal, total, remaining, itemCount, tip, lineDiscountTotal, allDiscounts };
+  }, [products, quantities, discount, paid, linePrices, lineDiscounts, quickCash]);
 
 
   // Proposal 2 list: table-like rows with status filter + search.
@@ -474,12 +508,66 @@ export function SalesScreen() {
 
   const clearInvoice = () => {
     setQuantities({});
+    setLinePrices({});
+    setLineDiscounts({});
     setDiscount('');
     setPaid('');
+    setPaymentMethod('cash');
+    setInvoiceNote('');
+    setQuickCash(false);
+    setDueDays(0);
     setProductSearch('');
     setCustomerSearch('');
+    setCustomerId('');
     setInvoiceDate(todayText());
     setMessage(null);
+  };
+
+  // Quick cash sale: no customer, paid in full in cash, amount follows total.
+  const toggleQuickCash = () => {
+    setQuickCash((current) => {
+      if (!current) {
+        setCustomerId('');
+        setCustomerSearch('');
+        setPaymentMethod('cash');
+      }
+      return !current;
+    });
+  };
+
+  // Add a brand-new product from the invoice screen and put it on the invoice.
+  const addNewProduct = async () => {
+    const name = newProductName.trim() || productSearch.trim();
+    const price = parseAmount(newProductPrice);
+    if (!name) { setMessage('اكتب اسم المنتج الجديد.'); return; }
+    if (!Number.isSafeInteger(price)) { setMessage('أدخل سعر بيع صحيحاً للمنتج الجديد.'); return; }
+    if (addingProduct) return;
+    setAddingProduct(true);
+    setMessage(null);
+    try {
+      const id = await productRepository().create(companyId, {
+        name, unit: newProductUnit.trim() || 'قطعة', barcode: newProductBarcode.trim(),
+        description: '', notes: '', categoryId: '', purchasePrice: '',
+        salePrice: String(price), minimumStock: '', status: 'active', itemType: 'product',
+      }, user.uid);
+      setProducts((current) => [...current, {
+        id, sku: 'جديد',
+        input: {
+          name, unit: newProductUnit.trim() || 'قطعة', barcode: newProductBarcode.trim(),
+          description: '', notes: '', categoryId: '', purchasePrice: '',
+          salePrice: String(price), minimumStock: '', status: 'active', itemType: 'product',
+        },
+      }]);
+      addProductLine(id);
+      setShowNewProduct(false);
+      setNewProductName(''); setNewProductPrice(''); setNewProductBarcode('');
+      setProductSearch('');
+      setSuccess(`أُضيف المنتج «${name}» وانضاف للفاتورة. أدخل كميته بالمخزون لاحقاً من خانة المخزون.`);
+    } catch {
+      setMessage('تعذر إضافة المنتج الجديد. تحقق من الاتصال والصلاحيات وقواعد Firebase.');
+    } finally {
+      setAddingProduct(false);
+    }
   };
 
   // First field of the invoice is the customer name: an existing customer is
@@ -578,9 +666,11 @@ export function SalesScreen() {
       }
       // A typed name with no chosen customer becomes a new customer
       // automatically, so the remaining amount lands on their debts.
-      let effectiveCustomerId = customerId;
-      let effectiveCustomerName = customers.find((c) => c.id === customerId)?.values.name;
-      if (!effectiveCustomerId && typedCustomerName) {
+      let effectiveCustomerId = quickCash ? '' : customerId;
+      let effectiveCustomerName = quickCash
+        ? 'زبون نقدي'
+        : customers.find((c) => c.id === customerId)?.values.name;
+      if (!quickCash && !effectiveCustomerId && typedCustomerName) {
         effectiveCustomerId = await addTypedCustomer();
         effectiveCustomerName = typedCustomerName;
         setCustomerId(effectiveCustomerId);
@@ -591,6 +681,8 @@ export function SalesScreen() {
           productId: product.id,
           quantity: parseAmount(quantities[product.id] ?? ''),
           warehouseId: chosenWarehouseFor(product),
+          unitPrice: linePriceOf(product),
+          discount: lineDiscountOf(product),
         }))
         .filter((item) => item.quantity > 0);
       const firstProductLine = lineItems.find((item) => products.find((p) => p.id === item.productId)?.input.itemType !== 'service');
@@ -599,10 +691,15 @@ export function SalesScreen() {
         customerId: effectiveCustomerId || undefined,
         items: lineItems,
         discount: parseAmount(discount),
-        paidAmount: parseAmount(paid),
+        paidAmount: quickCash ? totals.total : parseAmount(paid),
         allowStockOverride: isOwnerOrAdmin && stockOverrideApproved,
-        dueDate: dueDays > 0 ? new Date(Date.now() + dueDays * 24 * 60 * 60 * 1000) : undefined,
+        // Due date counts from the invoice date the user picked.
+        dueDate: dueDays > 0 && totals.remaining > 0
+          ? new Date(parsedInvoiceDate.getTime() + dueDays * 24 * 60 * 60 * 1000)
+          : undefined,
         invoiceDate: parsedInvoiceDate,
+        paymentMethod: quickCash ? 'cash' : paymentMethod,
+        note: invoiceNote.trim() || undefined,
       }, {
         createdByName: displayName,
         customerName: effectiveCustomerName,
@@ -613,15 +710,21 @@ export function SalesScreen() {
             productId: product.id, productName: product.input.name,
             unit: product.input.unit ?? '',
             quantity: parseAmount(quantities[product.id] ?? ''),
-            unitPrice: parseAmount(product.input.salePrice) || 0, discount: 0,
-            total: (parseAmount(product.input.salePrice) || 0) * parseAmount(quantities[product.id] ?? ''),
+            unitPrice: linePriceOf(product) || 0, discount: lineDiscountOf(product) || 0,
+            total: Math.max(0, (linePriceOf(product) || 0)
+              * parseAmount(quantities[product.id] ?? '') - (lineDiscountOf(product) || 0)),
           }))
           .filter((item) => item.quantity > 0),
       });
       if (!mounted.current) return;
       setQuantities({});
+      setLinePrices({});
+      setLineDiscounts({});
       setDiscount('');
       setPaid('');
+      setPaymentMethod('cash');
+      setInvoiceNote('');
+      setQuickCash(false);
       setDueDays(0);
       setInvoiceDate(todayText());
       setStockOverrideApproved(false);
@@ -633,6 +736,9 @@ export function SalesScreen() {
         : `تم حفظ الفاتورة ${result.invoiceNumber} في قاعدة البيانات بمبلغ ${numberFormat.format(result.total)} د.ع` +
         (result.remainingAmount > 0
           ? `، والباقي ${numberFormat.format(result.remainingAmount)} د.ع أُضيف ديناً على ${result.customerName} تلقائياً.`
+            + (result.dueDate
+              ? ` تنبيه الاستحقاق ${result.dueDate.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad' })} يظهر بخانة الديون قبل الموعد وعند التأخير.`
+              : '')
           : '، مدفوعة بالكامل.'),
       );
       refresh();
@@ -871,7 +977,10 @@ export function SalesScreen() {
                   <View style={styles.scanRow}>
                     <ActionButton label="👥 كل العملاء" secondary
                       onPress={() => { setPickerSearch(''); setPicker('customers'); }} />
-                    <Chip label="زبون نقدي" active={!customerId} onPress={() => setCustomerId('')} />
+                    <Chip label="زبون نقدي" active={!customerId && !quickCash}
+                      onPress={() => { setCustomerId(''); setQuickCash(false); }} />
+                    <Chip label="⚡ بيع سريع نقدي بدون عميل" active={quickCash}
+                      onPress={toggleQuickCash} />
                   </View>
                 </>
               )}
@@ -927,16 +1036,48 @@ export function SalesScreen() {
                 </Pressable>
               ))}
               {productSearch.trim() && productMatches.length === 0 && (
-                <Text style={styles.detail}>لا يوجد منتج مطابق. جرّب «كل المنتجات».</Text>
+                <Text style={styles.detail}>
+                  لا يوجد منتج مطابق. أضفه كمنتج جديد من نفس الشاشة أو جرّب «كل المنتجات».
+                </Text>
               )}
               <View style={styles.scanRow}>
                 <ActionButton label="📦 كل المنتجات" secondary
                   onPress={() => { setPickerSearch(''); setPicker('products'); }} />
                 <ActionButton label="▦ مسح باركود بالكاميرا" secondary onPress={() => void scanBarcode()} />
+                <ActionButton label="➕ منتج جديد" secondary
+                  onPress={() => {
+                    setNewProductName(productSearch.trim());
+                    setShowNewProduct((v) => !v);
+                  }} />
                 {invoiceLines.length > 0 && (
                   <ActionButton label="إفراغ الفاتورة" secondary onPress={clearInvoice} />
                 )}
               </View>
+
+              {showNewProduct && (
+                <View style={styles.stockWarning}>
+                  <Text style={styles.stockWarningTitle}>➕ منتج جديد من نفس الشاشة</Text>
+                  <Text style={styles.label}>اسم المنتج</Text>
+                  <TextInput accessibilityLabel="اسم المنتج الجديد" value={newProductName}
+                    onChangeText={setNewProductName} placeholder="اسم المنتج"
+                    placeholderTextColor="#718096" style={styles.input} />
+                  <Text style={styles.label}>سعر البيع (د.ع)</Text>
+                  <TextInput accessibilityLabel="سعر المنتج الجديد" value={newProductPrice}
+                    onChangeText={setNewProductPrice} keyboardType="number-pad" placeholder="0"
+                    placeholderTextColor="#718096" style={styles.input} />
+                  <Text style={styles.label}>الوحدة</Text>
+                  <TextInput accessibilityLabel="وحدة المنتج الجديد" value={newProductUnit}
+                    onChangeText={setNewProductUnit} placeholder="قطعة"
+                    placeholderTextColor="#718096" style={styles.input} />
+                  <Text style={styles.label}>الباركود (اختياري)</Text>
+                  <TextInput accessibilityLabel="باركود المنتج الجديد" value={newProductBarcode}
+                    onChangeText={setNewProductBarcode} placeholder="الباركود"
+                    placeholderTextColor="#718096" style={styles.input} />
+                  <ActionButton
+                    label={addingProduct ? 'جارٍ إضافة المنتج...' : 'حفظ المنتج وإضافته للفاتورة'}
+                    disabled={addingProduct} onPress={() => void addNewProduct()} />
+                </View>
+              )}
 
               {invoiceLines.length === 0
                 ? <Text style={styles.detail}>لم تُضف منتجات بعد. ابحث أو افتح «كل المنتجات» واختر واحداً، ثم الثاني والثالث.</Text>
@@ -948,9 +1089,27 @@ export function SalesScreen() {
                       {product.input.itemType === 'service' ? '🛎️' : '📦'} {product.input.name}
                     </Text>
                     <Text style={styles.detail}>
-                      السعر {numberFormat.format(parseAmount(product.input.salePrice) || 0)} د.ع
-                      {' · '}المجموع {numberFormat.format((parseAmount(product.input.salePrice) || 0) * (parseAmount(quantities[product.id] ?? '') || 0))} د.ع
+                      مجموع السطر {numberFormat.format(Math.max(0,
+                        (linePriceOf(product) || 0) * (parseAmount(quantities[product.id] ?? '') || 0)
+                        - (lineDiscountOf(product) || 0)))} د.ع
                     </Text>
+                    <View style={styles.searchRow}>
+                      <TextInput
+                        accessibilityLabel={`سعر سطر ${product.input.name}`}
+                        value={linePrices[product.id] ?? product.input.salePrice}
+                        onChangeText={(text) => setLinePrices(
+                          (current) => ({ ...current, [product.id]: text }))}
+                        keyboardType="number-pad" placeholder="سعر السطر"
+                        placeholderTextColor="#718096" style={styles.input} />
+                      <TextInput
+                        accessibilityLabel={`خصم سطر ${product.input.name}`}
+                        value={lineDiscounts[product.id] ?? ''}
+                        onChangeText={(text) => setLineDiscounts(
+                          (current) => ({ ...current, [product.id]: text }))}
+                        keyboardType="number-pad" placeholder="خصم السطر"
+                        placeholderTextColor="#718096" style={styles.input} />
+                    </View>
+                    <Text style={styles.detail}>السعر قابل للتعديل لهذه الفاتورة فقط، وخصم السطر اختياري.</Text>
                     <Text style={styles.detail}>{stockSummary(product)}</Text>
                     {product.input.itemType !== 'service' && (
                       <View style={styles.warehouseLine}>
@@ -1036,8 +1195,8 @@ export function SalesScreen() {
               <Text style={styles.label}>الواصل (د.ع)</Text>
               <TextInput
                 accessibilityLabel="الواصل"
-                value={paid}
-                onChangeText={setPaid}
+                value={quickCash ? String(totals.total) : paid}
+                onChangeText={(text) => { setQuickCash(false); setPaid(text); }}
                 keyboardType="number-pad"
                 placeholder="0"
                 placeholderTextColor="#718096"
@@ -1047,7 +1206,37 @@ export function SalesScreen() {
                 label="دفع كامل"
                 secondary
                 disabled={totals.total <= 0}
-                onPress={() => setPaid(String(totals.total))}
+                onPress={() => { setQuickCash(false); setPaid(String(totals.total)); }}
+              />
+              <Text style={styles.label}>طريقة الدفع</Text>
+              <View style={styles.chips}>
+                {([
+                  { key: 'cash', label: '💵 نقدي' },
+                  { key: 'transfer', label: '🏦 تحويل' },
+                  { key: 'debt', label: '📒 دين' },
+                ] as Array<{ key: PaymentMethod; label: string }>).map((option) => (
+                  <Chip key={option.key} label={option.label}
+                    active={(quickCash ? 'cash' : paymentMethod) === option.key}
+                    onPress={() => {
+                      setQuickCash(false);
+                      setPaymentMethod(option.key);
+                      if (option.key === 'debt') setPaid('');
+                    }} />
+                ))}
+              </View>
+              {paymentMethod === 'debt' && !quickCash && (
+                <Text style={styles.detail}>
+                  الدين يحتاج عميلاً، والباقي كله ينضاف بديونه. للواصل الجزئي اختر نقدي أو تحويل.
+                </Text>
+              )}
+              <Text style={styles.label}>ملاحظة على الفاتورة (اختياري)</Text>
+              <TextInput
+                accessibilityLabel="ملاحظة الفاتورة"
+                value={invoiceNote}
+                onChangeText={setInvoiceNote}
+                placeholder="مثال: توصيل غداً"
+                placeholderTextColor="#718096"
+                style={styles.input}
               />
 
               {totals.remaining > 0 && (
@@ -1069,6 +1258,13 @@ export function SalesScreen() {
                     ))}
                   </View>
                 </>
+              )}
+
+              {totals.remaining > 0 && dueDays > 0 && (
+                <Text style={styles.detail}>
+                  🔔 تنبيه: الاستحقاق بعد {numberFormat.format(dueDays)} يوم من تاريخ الفاتورة،
+                  ويظهر بخانة الديون قبل الموعد بـ3 أيام وعند التأخير.
+                </Text>
               )}
 
               {shortages.length > 0 && (
@@ -1111,8 +1307,15 @@ export function SalesScreen() {
 
               <View style={styles.totals}>
                 <Text style={styles.totalLine}>المجموع قبل الخصم: {numberFormat.format(totals.subtotal)} د.ع</Text>
+                {totals.allDiscounts > 0 && (
+                  <Text style={styles.totalLine}>
+                    الخصم الكلي: {numberFormat.format(totals.allDiscounts)} د.ع
+                    {totals.lineDiscountTotal > 0
+                      ? ` (منه خصم أسطر ${numberFormat.format(totals.lineDiscountTotal)})` : ''}
+                  </Text>
+                )}
                 <Text style={styles.totalStrong}>المبلغ الكلي: {numberFormat.format(totals.total)} د.ع</Text>
-                <Text style={styles.totalLine}>الواصل: {numberFormat.format(Math.min(parseAmount(paid) || 0, totals.total))} د.ع</Text>
+                <Text style={styles.totalLine}>الواصل ({paymentMethodLabel(quickCash ? 'cash' : paymentMethod)}): {numberFormat.format(Math.min(quickCash ? totals.total : parseAmount(paid) || 0, totals.total))} د.ع</Text>
                 <Text style={styles.totalLine}>
                   الباقي: {numberFormat.format(totals.remaining)} د.ع
                   {totals.remaining > 0 ? ' — ينضاف ديناً على العميل تلقائياً' : ''}
@@ -1338,6 +1541,13 @@ export function SalesScreen() {
                                   {(sale.invoiceDate ?? sale.createdAt)
                                     ? ` · ${(sale.invoiceDate ?? sale.createdAt)!.toLocaleString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium', timeStyle: 'short' })}`
                                     : ''}
+                                </Text>
+                                <Text style={styles.detail}>
+                                  طريقة الدفع: {paymentMethodLabel(sale.paymentMethod)}
+                                  {sale.remainingAmount > 0 && sale.dueDate
+                                    ? ` · 🔔 الاستحقاق ${sale.dueDate.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad' })}${sale.dueDate.getTime() < Date.now() ? ' (متأخر)' : sale.dueDate.getTime() <= Date.now() + 3 * 24 * 60 * 60 * 1000 ? ' (يستحق خلال 3 أيام)' : ''}`
+                                    : ''}
+                                  {sale.note ? ` · ملاحظة: ${sale.note}` : ''}
                                 </Text>
                                 {sale.status === 'returned' && (
                                   <Text style={styles.returnedText}>هذه الفاتورة مرتجعة ورجعت كمياتها للمخزون.</Text>

@@ -630,7 +630,7 @@ export function createSalesRepository(db: Firestore) {
               stockOverrideBy: String(member.data()?.displayName ?? userId),
             }
             : {}),
-          ...(member.data()?.displayName ? { servedByName: String(member.data().displayName) } : {}),
+          ...(member.data()?.displayName ? { servedByName: String(member.data()?.displayName) } : {}),
           cashAmount: paidPortion,
           creditAmount: remainingAmount,
           createdBy: userId,
@@ -679,7 +679,7 @@ export function createSalesRepository(db: Firestore) {
           tipAmount,
           paymentMethod,
           note: note || undefined,
-          servedByName: member.data()?.displayName ? String(member.data().displayName) : undefined,
+          servedByName: member.data()?.displayName ? String(member.data()?.displayName) : undefined,
           itemCount: saleItems.length,
           status: 'posted',
           createdAt: new Date(),

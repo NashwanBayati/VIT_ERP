@@ -53,9 +53,9 @@ function normalizePhone(phone?: string): string {
 export function DebtsScreen() {
   const session = useCompanySession();
   const allowed = session.permissions.sales || session.permissions.customers;
-  const [sales, setSales] = useState<RecentSale[]>([]);
-  const [companyName, setCompanyName] = useState('');
-  const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [loaded, setLoaded] = useState<{ key: string; sales: RecentSale[]; state: 'ready' | 'error'; now: Date } | null>(null);
+  const [branding, setBranding] = useState<{ companyId: string; name: string } | null>(null);
+  const [initialNow] = useState(() => new Date());
   const [attempt, setAttempt] = useState(0);
   const [search, setSearch] = useState('');
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -64,24 +64,28 @@ export function DebtsScreen() {
   const [message, setMessage] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
+  const requestKey = `${session.companyId}:${session.user.uid}:${attempt}`;
+  const current = loaded?.key === requestKey ? loaded : null;
+  const reportNow = current?.now ?? initialNow;
+  const companyName = branding?.companyId === session.companyId ? branding.name : '';
+  const sales = current?.sales;
+  const state = !allowed ? 'ready' : current?.state ?? 'loading';
+
   useEffect(() => {
-    if (!allowed) { setState('ready'); return; }
+    if (!allowed) return;
     let active = true;
-    setState('loading');
-    setSales([]);
     salesRepository().load(session.companyId, session.user.uid, true)
-      .then((data) => { if (active) { setSales(data.sales); setState('ready'); } })
-      .catch(() => { if (active) setState('error'); });
+      .then((data) => { if (active) setLoaded({ key: requestKey, sales: data.sales, state: 'ready', now: new Date() }); })
+      .catch(() => { if (active) setLoaded({ key: requestKey, sales: [], state: 'error', now: new Date() }); });
     companyRepository().branding(session.companyId)
-      .then((branding) => { if (active) setCompanyName(branding.name); })
+      .then((brand) => { if (active) setBranding({ companyId: session.companyId, name: brand.name }); })
       .catch(() => undefined);
     return () => { active = false; };
-  }, [allowed, session.companyId, session.user.uid, attempt]);
+  }, [allowed, session.companyId, session.user.uid, requestKey]);
 
   const debts = useMemo<CustomerDebt[]>(() => {
-    const now = new Date();
     const groups = new Map<string, CustomerDebt>();
-    for (const sale of sales) {
+    for (const sale of sales ?? []) {
       if (sale.status !== 'posted' || sale.remainingAmount <= 0) continue;
       const key = sale.customerId || sale.customerName;
       const group = groups.get(key) ?? {
@@ -98,7 +102,7 @@ export function DebtsScreen() {
       if (invoiceDate && (!group.oldest || invoiceDate < group.oldest)) {
         group.oldest = invoiceDate;
       }
-      const timing = debtTiming(sale.dueDate, now);
+      const timing = debtTiming(sale.dueDate, reportNow);
       if (timing === 'overdue') {
         group.overdueTotal += sale.remainingAmount;
         group.overdueCount += 1;
@@ -122,7 +126,7 @@ export function DebtsScreen() {
         if (aOld !== bOld) return aOld - bOld;
         return b.total - a.total;
       });
-  }, [sales, search]);
+  }, [sales, search, reportNow]);
 
   const totals = useMemo(() => ({
     total: debts.reduce((sum, debt) => sum + debt.total, 0),
@@ -132,7 +136,7 @@ export function DebtsScreen() {
     dueSoonCount: debts.reduce((sum, debt) => sum + debt.dueSoonCount, 0),
   }), [debts]);
 
-  const run = async (action: () => Promise<void>, ok: string, onSuccess?: () => void) => {
+  const run = async (action: () => Promise<unknown>, ok: string, onSuccess?: () => void) => {
     if (busy) return;
     setBusy(true); setMessage(null); setSuccess(null);
     try {
@@ -279,7 +283,7 @@ export function DebtsScreen() {
                 </View>
 
                 {expanded === debt.key && debt.invoices.map((sale) => {
-                  const overdue = debtTiming(sale.dueDate, new Date()) === 'overdue';
+                  const overdue = debtTiming(sale.dueDate, reportNow) === 'overdue';
                   return (
                     <View key={sale.id} style={styles.invoice}>
                       <Text style={styles.invoiceTitle}>

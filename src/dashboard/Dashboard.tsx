@@ -23,7 +23,7 @@ const nf = new Intl.NumberFormat('en-US');
 
 type ExpenseRow = ExpenseRecord;
 
-type Data = { companyId?: string;
+type Data = { companyId: string; requestKey: string;
   customers: MasterRecord[]; warehouses: MasterRecord[]; suppliers: MasterRecord[];
   products: ProductRecord[]; stock: StockBalance[]; sales: RecentSale[];
   expenses: ExpenseRow[]; expensesLoaded: boolean; suppliersLoaded: boolean;
@@ -79,47 +79,52 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
 }) {
   const session = useCompanySession();
   const canDashboard = session.permissions.dashboard;
-  const [data, setData] = useState<Data | null>(null);
-  const [error, setError] = useState(false);
+  const [loadedData, setData] = useState<Data | null>(null);
+  const [errorKey, setErrorKey] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [now, setNow] = useState(() => new Date());
+  const requestKey = `${companyId}:${attempt}`;
+  // Never render another company's report or a previous refresh as current.
+  const data = loadedData?.requestKey === requestKey ? loadedData : null;
+  const error = errorKey === requestKey;
 
   useEffect(() => {
     if (!canDashboard) return;
     let active = true;
-    setError(false);
-    setData(null);
     salesRepository().load(companyId, undefined, true).then((salesData) => {
       if (!active) return;
-      setData((previous) => ({
-        companyId,
+      setNow(new Date());
+      setErrorKey(null);
+      setData({
+        companyId, requestKey,
         customers: salesData.customers,
         warehouses: salesData.warehouses,
-        suppliers: previous?.suppliers ?? [],
+        suppliers: [],
         products: salesData.products,
         stock: salesData.stock,
         sales: salesData.sales,
-        expenses: previous?.expenses ?? [],
-        expensesLoaded: previous?.expensesLoaded ?? false,
-        suppliersLoaded: previous?.suppliersLoaded ?? false,
-      }));
+        expenses: [],
+        expensesLoaded: false,
+        suppliersLoaded: false,
+      });
       salesRepository().loadExpenses(companyId, true)
         .then((expenses) => {
           if (!active) return;
-          setData((previous) => previous ? { ...previous, expenses, expensesLoaded: true } : previous);
+          setData((previous) => previous?.requestKey === requestKey ? { ...previous, expenses, expensesLoaded: true } : previous);
         })
         .catch(() => undefined);
       collectPages((after) => masterDataRepository().list(companyId, 'suppliers', after,
         { requireLive: true, includeEditorNames: false }))
         .then((suppliers) => {
           if (!active) return;
-          setData((previous) => previous
+          setData((previous) => previous?.requestKey === requestKey
             ? { ...previous, suppliers: suppliers.filter((r) => !r.incomplete), suppliersLoaded: true }
             : previous);
         })
         .catch(() => undefined);
-    }).catch(() => { if (active) setError(true); });
+    }).catch(() => { if (active) setErrorKey(requestKey); });
     return () => { active = false; };
-  }, [companyId, attempt, canDashboard]);
+  }, [companyId, requestKey, canDashboard]);
 
   const firstFocus = useRef(true);
   useFocusEffect(useCallback(() => {
@@ -131,7 +136,6 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
   }, []));
 
   const stats = useMemo(() => {
-    const now = new Date();
     const sales = (data?.sales ?? []).filter((s) => s.status === 'posted');
     const today = sales.filter((sale) => isAccountingPeriod(accountingDate(sale), now, 'day'));
     const byId = new Map((data?.products ?? []).map((p) => [p.id, p]));
@@ -218,7 +222,7 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
       })(),
       maxDay: Math.max(1, ...days.map((d) => d.total)),
     };
-  }, [data]);
+  }, [data, now]);
 
   const openWhatsApp = async () => {
     try {
@@ -260,7 +264,7 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
             <Text style={styles.greeting}>مرحباً بك</Text>
             {email && <Text style={styles.email}>{email}</Text>}
             <Text style={styles.date}>
-              {new Date().toLocaleDateString('ar-IQ-u-nu-latn', {
+              {now.toLocaleDateString('ar-IQ-u-nu-latn', {
                 timeZone: 'Asia/Baghdad', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric',
               })}
             </Text>
@@ -378,7 +382,7 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
               </View>
               {data && summary.missingCostInvoices > 0 && <Text style={styles.periodNote}>
                 الربح غير متاح: {nf.format(summary.missingCostInvoices)} فاتورة دون تكلفة تاريخية كاملة.
-              </Text>
+              </Text>}
             </View>
           ))}
         </View>
@@ -521,7 +525,7 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
               {(() => {
                 const freeUntil = new Date('2027-12-31T23:59:59+03:00');
                 const effective = trialEndsAt && trialEndsAt > freeUntil ? trialEndsAt : freeUntil;
-                const days = Math.ceil((effective.getTime() - Date.now()) / 86400000);
+                const days = Math.ceil((effective.getTime() - now.getTime()) / 86400000);
                 return days > 0
                   ? `مجاني حتى نهاية 2027 (${effective.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad' })}) — متبقي ${nf.format(days)} يوم`
                   : 'انتهت الفترة المجانية. بياناتك محفوظة ولا تُحذف؛ تواصل لشراء ترخيص للاستمرار.';

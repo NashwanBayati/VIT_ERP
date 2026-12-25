@@ -20,4 +20,9 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck
+        if: ${{ !cancelled() }}
       - run: npm run test:finance
+        if: ${{ !cancelled() }}
+      - name: Export web build (no deployment)
+        if: ${{ !cancelled() }}
+        run: npx expo export --platform web --output-dir dist

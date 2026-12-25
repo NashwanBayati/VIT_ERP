@@ -2,6 +2,14 @@ import { getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, Timestamp, getFirestore } from 'firebase-admin/firestore';
 import { HttpsError, onCall, type CallableRequest } from 'firebase-functions/v2/https';
+import { randomInt, randomUUID } from 'node:crypto';
+import {
+  isActiveCompanyAdmin, isRecoveryCode, normalizeWhatsAppNumber,
+  readRecoveryChallenge, recordRecoveryFailure, recoveryCanVerify,
+  recoveryChallengeMatches, recoveryCodeDigest, recoveryPolicy,
+  recoveryStateId, reserveRecoveryRequest,
+  type RecoveryChallenge,
+} from './recoveryPolicy';
 
 if (getApps().length === 0) {
   initializeApp();
@@ -30,12 +38,15 @@ function requireSuperAdmin(request: CallableRequest<unknown>) {
   return authContext;
 }
 
+function assertCompanyAdmin(member: unknown): void {
+  if (!isActiveCompanyAdmin(member)) {
+    throw new HttpsError('permission-denied', 'Nur der aktive Firmen-Admin darf Benutzer verwalten.');
+  }
+}
+
 async function requireCompanyAdmin(companyId: string, uid: string) {
   const memberSnapshot = await db.doc(`companies/${companyId}/members/${uid}`).get();
-  const role = memberSnapshot.data()?.role;
-  if (!memberSnapshot.exists || (role !== 'owner' && role !== 'admin')) {
-    throw new HttpsError('permission-denied', 'Nur der Firmen-Admin darf Benutzer verwalten.');
-  }
+  assertCompanyAdmin(memberSnapshot.data());
   return memberSnapshot;
 }
 
@@ -134,7 +145,11 @@ export const createDirectMember = onCall(async (request) => {
 
   try {
     await db.runTransaction(async (transaction) => {
+      // Recheck within the mutation transaction in case membership changed
+      // while the external Auth user was being created.
       const companySnapshot = await transaction.get(companyRef);
+      const requester = await transaction.get(companyRef.collection('members').doc(authContext.uid));
+      assertCompanyAdmin(requester.data());
       const company = companySnapshot.data();
       if (!companySnapshot.exists || company?.status !== 'active') {
         throw new HttpsError('failed-precondition', 'Die Firma ist nicht aktiv.');
@@ -177,12 +192,19 @@ export const createMemberInvitation = onCall(async (request) => {
   const invitationRef = db.collection(`companies/${companyId}/invitations`).doc();
   const expiresAt = Timestamp.fromMillis(Date.now() + invitationLifetimeMs);
   const userRecord = await auth.createUser({ email, displayName });
-  const inviteLink = await auth.generatePasswordResetLink(email, authActionCodeSettings());
+  let inviteLink: string;
 
   try {
+    // Cleanup the Auth user if link creation itself fails as well as if the
+    // member transaction fails after creation.
+    inviteLink = await auth.generatePasswordResetLink(email, authActionCodeSettings());
     await db.runTransaction(async (transaction) => {
       const companyRef = db.doc(`companies/${companyId}`);
+      // Recheck within the mutation transaction in case membership changed
+      // while the external Auth user was being created.
       const companySnapshot = await transaction.get(companyRef);
+      const requester = await transaction.get(companyRef.collection('members').doc(authContext.uid));
+      assertCompanyAdmin(requester.data());
       const company = companySnapshot.data();
       if (!companySnapshot.exists || company?.status !== 'active') {
         throw new HttpsError('failed-precondition', 'Die Firma ist nicht aktiv.');
@@ -258,62 +280,82 @@ export const notifySupportMessage = onDocumentCreated(
 // ---------------------------------------------------------------------
 // WhatsApp password recovery.
 //
-// Iraq-first: most shop owners/workers have WhatsApp, not email. The
-// owner registers a verification number in the company profile
-// (recoveryContacts/{uid}); a worker's number is set on their
-// invitation and copied to their member doc. From the login screen
-// they type that registered number; if it matches an account, a
-// 6-digit code is sent to it via WhatsApp and, once verified, a
-// Firebase password-reset link is returned so they set a new password.
-//
-// Activation requirements (NOT active until all are done):
-//   1. Deploy these functions (firebase deploy --only functions).
-//   2. A WhatsApp Business API provider account + approved template
-//      message for authentication codes (Meta WhatsApp Business
-//      Platform or a provider such as Twilio/360dialog).
-//   3. Server env: WHATSAPP_PROVIDER_URL (HTTPS endpoint accepting
-//      POST {to, code} with Bearer WHATSAPP_PROVIDER_TOKEN), or adapt
-//      sendWhatsAppCode() to the chosen provider's API.
-// Until then requestWhatsAppPasswordRecovery answers
-// {status:'not_configured'} and the app tells the user honestly that
-// the service is not active yet. No code is generated or sent.
-import { createHash, randomInt } from 'node:crypto';
+// Activation still requires a provider account, an approved authentication
+// template and WHATSAPP_PROVIDER_URL (HTTPS) + WHATSAPP_PROVIDER_TOKEN.
+// Keep credentials server-side. See functions/RECOVERY_SECURITY.md for
+// rollout steps (including contact verification) and operational limits.
 
-function normalizeWhatsAppNumber(raw: unknown): string {
-  let digits = typeof raw === 'string' ? raw.replace(/[^0-9]/g, '') : '';
-  if (digits.startsWith('00964')) digits = digits.slice(2);
-  if (digits.startsWith('0')) digits = `964${digits.slice(1)}`;
-  return /^9647[0-9]{9}$/.test(digits) ? digits : '';
-}
-
-async function findRecoveryAccount(phone: string) {
-  const contacts = await db.collection('recoveryContacts')
-    .where('phone', '==', phone).limit(1).get();
-  if (!contacts.empty) {
-    return { uid: contacts.docs[0].id };
-  }
-  const members = await db.collectionGroup('members')
-    .where('recoveryWhatsApp', '==', phone)
-    .where('status', '==', 'active').limit(1).get();
-  if (!members.empty) {
-    return { uid: members.docs[0].id };
-  }
-  return null;
-}
-
-function codeHash(phone: string, code: string): string {
-  return createHash('sha256').update(`${phone}:${code}`).digest('hex');
-}
-
-async function sendWhatsAppCode(phone: string, code: string): Promise<boolean> {
+function recoveryProvider(): { url: string; token: string } | null {
   const url = process.env.WHATSAPP_PROVIDER_URL;
   const token = process.env.WHATSAPP_PROVIDER_TOKEN;
-  if (!url || !token) return false;
-  const response = await fetch(url, {
+  if (!url || !token) return null;
+  try {
+    if (new URL(url).protocol !== 'https:') return null;
+  } catch {
+    return null;
+  }
+  return { url, token };
+}
+
+async function findRecoveryAccount(phone: string): Promise<{ uid: string } | null> {
+  const [contacts, members] = await Promise.all([
+    db.collection('recoveryContacts').where('phone', '==', phone).limit(3).get(),
+    db.collectionGroup('members').where('recoveryWhatsApp', '==', phone)
+      .where('status', '==', 'active').limit(3).get(),
+  ]);
+
+  // A phone-only recovery request cannot safely identify which account to
+  // reset if the number belongs to multiple accounts. Fail closed instead
+  // of letting query order choose an unintended account.
+  if (contacts.size === 3 || members.size === 3) return null;
+  const uids = new Set<string>();
+  for (const contact of contacts.docs) {
+    const companyId = contact.data().companyId;
+    if (typeof companyId !== 'string' || !companyId || companyId.includes('/')) continue;
+    const membership = await db.doc(`companies/${companyId}/members/${contact.id}`).get();
+    if (isActiveCompanyAdmin(membership.data())) uids.add(contact.id);
+  }
+  for (const member of members.docs) {
+    const segments = member.ref.path.split('/');
+    if (segments.length === 4 && segments[0] === 'companies' && segments[2] === 'members') {
+      uids.add(member.id);
+    }
+  }
+  if (uids.size !== 1) return null;
+  const uid = uids.values().next().value;
+  if (!uid) return null;
+  // Do not send a code for a disabled or deleted account.
+  try {
+    const user = await auth.getUser(uid);
+    return user.disabled || !user.email ? null : { uid };
+  } catch {
+    return null;
+  }
+}
+
+function recoveryRef(token: string, scope: 'phone' | 'account', identity: string) {
+  // Existing rules deny all client access to this server-only collection.
+  return db.collection('passwordRecoveryCodes').doc(recoveryStateId(token, scope, identity));
+}
+
+function stateExpiry(now: number): Timestamp {
+  // Set a collection TTL policy for this field before enabling public use.
+  // Retain the rate budget even after the ten-minute challenge expires.
+  return Timestamp.fromMillis(now + recoveryPolicy.stateRetentionMs);
+}
+
+async function sendWhatsAppCode(
+  provider: { url: string; token: string },
+  phone: string,
+  code: string,
+): Promise<boolean> {
+  const response = await fetch(provider.url, {
     method: 'POST',
+    redirect: 'error',
+    signal: AbortSignal.timeout(10_000),
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
+      Authorization: `Bearer ${provider.token}`,
     },
     body: JSON.stringify({
       to: phone,
@@ -329,45 +371,131 @@ export const requestWhatsAppPasswordRecovery = onCall(async (request) => {
   if (!phone) {
     throw new HttpsError('invalid-argument', 'رقم الواتساب غير صحيح.');
   }
-  if (!process.env.WHATSAPP_PROVIDER_URL || !process.env.WHATSAPP_PROVIDER_TOKEN) {
-    return { status: 'not_configured' };
+  const provider = recoveryProvider();
+  // This response depends only on service-wide configuration, never the number.
+  if (!provider) return { status: 'not_configured' };
+
+  const generic = { status: 'sent' };
+  const phoneRef = recoveryRef(provider.token, 'phone', phone);
+  const challengeId = randomUUID();
+  try {
+    // Reserve a phone request even for an unknown phone. Check this before
+    // account queries, so replays don't repeatedly hit the lookup indexes.
+    const reserved = await db.runTransaction(async (transaction) => {
+      const current = (await transaction.get(phoneRef)).data();
+      const now = Date.now();
+      const budget = reserveRecoveryRequest(current?.budget, now);
+      if (!budget) return false;
+      transaction.set(phoneRef, { budget, reservationId: challengeId, expiresAt: stateExpiry(now) }, { merge: true });
+      return true;
+    });
+    if (!reserved) return generic;
+
+    const account = await findRecoveryAccount(phone);
+    if (!account) return generic;
+
+    const accountRef = recoveryRef(provider.token, 'account', account.uid);
+    const code = String(randomInt(100000, 1000000));
+    // Reserve the account's independent budget and publish one challenge
+    // atomically. A second request cannot reset failed attempts or replace
+    // a challenge during the cooldown.
+    const issued = await db.runTransaction(async (transaction) => {
+      const phoneState = (await transaction.get(phoneRef)).data();
+      const accountState = (await transaction.get(accountRef)).data();
+      const now = Date.now();
+      if (phoneState?.reservationId !== challengeId || !recoveryCanVerify(phoneState?.budget, now)) return false;
+      const budget = reserveRecoveryRequest(accountState?.budget, now);
+      if (!budget) return false;
+      const challenge: RecoveryChallenge = {
+        uid: account.uid,
+        id: challengeId,
+        digest: recoveryCodeDigest(provider.token, phone, challengeId, code),
+        expiresAtMs: now + recoveryPolicy.codeLifetimeMs,
+        failedAttempts: 0,
+      };
+      transaction.set(accountRef, { budget, expiresAt: stateExpiry(now) }, { merge: true });
+      transaction.update(phoneRef, { challenge, reservationId: null, expiresAt: stateExpiry(now) });
+      return true;
+    });
+    if (!issued) return generic;
+
+    let sent = false;
+    try {
+      sent = await sendWhatsAppCode(provider, phone, code);
+    } catch {
+      // Do not log provider responses, phone numbers, OTPs, or tokens.
+    }
+    if (!sent) {
+      // Never expose delivery failures as an account-existence signal.
+      // Invalidate only our own challenge, not a subsequent successful one.
+      await db.runTransaction(async (transaction) => {
+        const current = (await transaction.get(phoneRef)).data();
+        if (current?.challenge?.id === challengeId) {
+          transaction.update(phoneRef, { challenge: null });
+        }
+      });
+      console.warn('VIT recovery: provider delivery failed');
+    }
+    return generic;
+  } catch {
+    console.warn('VIT recovery: request could not be completed');
+    return generic;
   }
-  const account = await findRecoveryAccount(phone);
-  // Generic answer either way: never reveal whether the number exists.
-  if (!account) return { status: 'sent' };
-  const code = String(randomInt(100000, 1000000));
-  await db.doc(`passwordRecoveryCodes/${phone}`).set({
-    uid: account.uid,
-    codeHash: codeHash(phone, code),
-    attempts: 0,
-    expiresAt: Timestamp.fromMillis(Date.now() + 10 * 60 * 1000),
-    createdAt: FieldValue.serverTimestamp(),
-  });
-  const sent = await sendWhatsAppCode(phone, code);
-  return { status: sent ? 'sent' : 'not_configured' };
 });
 
 export const verifyWhatsAppPasswordRecovery = onCall(async (request) => {
   const phone = normalizeWhatsAppNumber(request.data?.phone);
-  const code = typeof request.data?.code === 'string' ? request.data.code.trim() : '';
+  const rawCode = request.data?.code;
+  const code = typeof rawCode === 'string' && rawCode.length <= 16 ? rawCode.trim() : '';
   if (!phone || !code) {
     throw new HttpsError('invalid-argument', 'أدخل الرقم وكود التحقق.');
   }
-  const ref = db.doc(`passwordRecoveryCodes/${phone}`);
-  const snapshot = await ref.get();
-  const data = snapshot.data();
-  const expiresAt = data?.expiresAt as Timestamp | undefined;
-  if (!snapshot.exists || !data || !expiresAt || expiresAt.toMillis() < Date.now()
-    || (data.attempts as number) >= 5) {
-    return { status: 'invalid' };
+  const invalid = { status: 'invalid' };
+  if (!isRecoveryCode(code)) return invalid;
+  const provider = recoveryProvider();
+  if (!provider) return invalid;
+  const phoneRef = recoveryRef(provider.token, 'phone', phone);
+
+  try {
+    const uid = await db.runTransaction(async (transaction) => {
+      const phoneState = (await transaction.get(phoneRef)).data();
+      const now = Date.now();
+      const challenge = readRecoveryChallenge(phoneState?.challenge, now);
+      if (!challenge || !phoneState?.budget || !recoveryCanVerify(phoneState.budget, now)) return null;
+
+      const accountRef = recoveryRef(provider.token, 'account', challenge.uid);
+      const accountState = (await transaction.get(accountRef)).data();
+      if (!accountState?.budget || !recoveryCanVerify(accountState.budget, now)) return null;
+
+      if (!recoveryChallengeMatches(challenge, provider.token, phone, code)) {
+        transaction.update(phoneRef, {
+          budget: recordRecoveryFailure(phoneState?.budget, now),
+          challenge: { ...challenge, failedAttempts: challenge.failedAttempts + 1 },
+          expiresAt: stateExpiry(now),
+        });
+        transaction.set(accountRef, {
+          budget: recordRecoveryFailure(accountState?.budget, now), expiresAt: stateExpiry(now),
+        }, { merge: true });
+        return null;
+      }
+
+      // Consume in the same transaction that checks the code. Concurrent
+      // calls cannot both receive the UID from a previously used challenge.
+      transaction.update(phoneRef, { challenge: null, expiresAt: stateExpiry(now) });
+      return challenge.uid;
+    });
+    if (!uid) return invalid;
+
+    // A changed contact, disabled account or ambiguous mapping cannot be
+    // reset using an old challenge. Revalidate after consuming the code.
+    const account = await findRecoveryAccount(phone);
+    if (account?.uid !== uid) return invalid;
+    const user = await auth.getUser(uid);
+    if (user.disabled || !user.email) return invalid;
+    const resetLink = await auth.generatePasswordResetLink(user.email);
+    return { status: 'verified', resetLink };
+  } catch {
+    console.warn('VIT recovery: verification could not be completed');
+    return invalid;
   }
-  if (data.codeHash !== codeHash(phone, code)) {
-    await ref.update({ attempts: FieldValue.increment(1) });
-    return { status: 'invalid' };
-  }
-  await ref.delete();
-  const user = await auth.getUser(data.uid as string);
-  if (!user.email) return { status: 'invalid' };
-  const resetLink = await auth.generatePasswordResetLink(user.email);
-  return { status: 'verified', resetLink };
 });

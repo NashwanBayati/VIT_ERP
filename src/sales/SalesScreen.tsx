@@ -18,6 +18,7 @@ import { productRepository, type ProductRecord } from '../products/repository';
 import { loadProductImage } from '../products/productImages';
 import { matchesSearch } from '../searchText';
 import { ErpMaskHeader } from '../components/ErpMask';
+import { addBaghdadDays, baghdadDateKey, debtTiming, parseBaghdadDate } from '../finance/reporting';
 
 const numberFormat = new Intl.NumberFormat('en-US');
 
@@ -36,18 +37,10 @@ function parseAmount(text: string): number {
 }
 
 function todayText(offsetDays = 0): string {
-  const date = new Date(Date.now() + offsetDays * 24 * 60 * 60 * 1000);
-  const pad = (value: number) => String(value).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  return baghdadDateKey(addBaghdadDays(new Date(), offsetDays));
 }
 
-function parseInvoiceDate(text: string): Date | null {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text.trim());
-  if (!match) return null;
-  const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 12, 0, 0);
-  return date.getFullYear() === Number(match[1]) && date.getMonth() === Number(match[2]) - 1
-    && date.getDate() === Number(match[3]) ? date : null;
-}
+const parseInvoiceDate = parseBaghdadDate;
 
 function Chip({ label, active, onPress }: { label: string; active: boolean; onPress: () => void }) {
   return (
@@ -108,7 +101,7 @@ function invoiceText(invoice: SavedInvoice, branding?: Branding): string {
     `العميل: ${invoice.customerName}`,
     ...(invoice.warehouseName ? [`المخزن: ${invoice.warehouseName}`] : []),
     ...((invoice.invoiceDate ?? invoice.createdAt)
-      ? [`التاريخ: ${(invoice.invoiceDate ?? invoice.createdAt)!.toLocaleString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium', timeStyle: 'short' })}`]
+      ? [`التاريخ: ${(invoice.invoiceDate ?? invoice.createdAt)!.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium' })}`]
       : []),
     '------------------------------',
     ...invoice.items.map((item, index) =>
@@ -177,7 +170,7 @@ ${branding?.logoUrl?.startsWith('https://') ? `<div style="text-align:center"><i
 <div class="meta">
   العميل: ${escapeHtml(invoice.customerName)}<br>
   ${invoice.warehouseName ? `المخزن: ${escapeHtml(invoice.warehouseName)}<br>` : ''}
-  ${(invoice.invoiceDate ?? invoice.createdAt) ? `التاريخ: ${escapeHtml((invoice.invoiceDate ?? invoice.createdAt)!.toLocaleString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium', timeStyle: 'short' }))}` : ''}
+  ${(invoice.invoiceDate ?? invoice.createdAt) ? `التاريخ: ${escapeHtml((invoice.invoiceDate ?? invoice.createdAt)!.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium' }))}` : ''}
 </div>
 <table><thead><tr><th>#</th><th>المنتج</th><th>الكمية</th><th>السعر</th><th>المجموع</th></tr></thead>
 <tbody>${rows}</tbody></table>
@@ -284,7 +277,8 @@ export function SalesScreen() {
   const { view: viewParam } = useLocalSearchParams<{ view?: string }>();
   const view = viewParam === 'new' || viewParam === 'invoices' || viewParam === 'stock'
     ? viewParam : 'hub';
-  const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [loadResult, setLoadResult] = useState<{ key: string; state: 'ready' | 'error' } | null>(null);
+  const [reportNow, setReportNow] = useState(() => new Date());
   const [role, setRole] = useState<SalesRole>(null);
   const [permissions, setPermissions] = useState<Permissions | undefined>(undefined);
   const [branding, setBranding] = useState<Branding | undefined>(undefined);
@@ -333,11 +327,12 @@ export function SalesScreen() {
   const [lastInvoice, setLastInvoice] = useState<SavedInvoice | null>(null);
   const [attempt, setAttempt] = useState(0);
   const mounted = useRef(false);
+  const requestKey = `${companyId}:${user.uid}:${attempt}`;
+  const state = loadResult?.key === requestKey ? loadResult.state : 'loading';
 
   useEffect(() => {
     let active = true;
     mounted.current = true;
-    setState('loading');
     salesRepository().load(companyId, user.uid)
       .then((data) => {
         if (!active) return;
@@ -351,10 +346,11 @@ export function SalesScreen() {
         setNextInvoiceNumber(data.nextInvoiceNumber);
         setWarehouseId((current) => current || data.warehouses[0]?.id || '');
         setStockProductId((current) => data.products.some(p=>p.id===current&&p.input.itemType!=='service') ? current : data.products.find(p=>p.input.itemType!=='service')?.id || '');
-        setState('ready');
+        setReportNow(new Date());
+        setLoadResult({ key: requestKey, state: 'ready' });
       })
       .catch(() => {
-        if (active) setState('error');
+        if (active) setLoadResult({ key: requestKey, state: 'error' });
       });
     salesRepository().processPending(companyId, user.uid)
       .then(() => salesRepository().loadPending(companyId))
@@ -369,7 +365,7 @@ export function SalesScreen() {
       active = false;
       mounted.current = false;
     };
-  }, [companyId, user.uid, attempt]);
+  }, [companyId, user.uid, requestKey]);
 
   const stockQuantityFor = (productId: string) =>
     stock.find((item) => item.warehouseId === warehouseId && item.productId === productId)?.quantity ?? 0;
@@ -699,7 +695,7 @@ export function SalesScreen() {
         allowStockOverride: isOwnerOrAdmin && stockOverrideApproved,
         // Due date counts from the invoice date the user picked.
         dueDate: dueDays > 0 && totals.remaining > 0
-          ? new Date(parsedInvoiceDate.getTime() + dueDays * 24 * 60 * 60 * 1000)
+          ? addBaghdadDays(parsedInvoiceDate, dueDays)
           : undefined,
         invoiceDate: parsedInvoiceDate,
         paymentMethod: quickCash ? 'cash' : paymentMethod,
@@ -1559,13 +1555,13 @@ export function SalesScreen() {
                                 <Text style={styles.detail}>
                                   {sale.warehouseName} · {numberFormat.format(sale.itemCount)} صنف
                                   {(sale.invoiceDate ?? sale.createdAt)
-                                    ? ` · ${(sale.invoiceDate ?? sale.createdAt)!.toLocaleString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium', timeStyle: 'short' })}`
+                                    ? ` · ${(sale.invoiceDate ?? sale.createdAt)!.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium' })}`
                                     : ''}
                                 </Text>
                                 <Text style={styles.detail}>
                                   طريقة الدفع: {paymentMethodLabel(sale.paymentMethod)}
                                   {sale.remainingAmount > 0 && sale.dueDate
-                                    ? ` · 🔔 الاستحقاق ${sale.dueDate.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad' })}${sale.dueDate.getTime() < Date.now() ? ' (متأخر)' : sale.dueDate.getTime() <= Date.now() + 3 * 24 * 60 * 60 * 1000 ? ' (يستحق خلال 3 أيام)' : ''}`
+                                    ? ` · 🔔 الاستحقاق ${sale.dueDate.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad' })}${debtTiming(sale.dueDate, reportNow) === 'overdue' ? ' (متأخر)' : debtTiming(sale.dueDate, reportNow) === 'soon' ? ' (يستحق خلال 3 أيام)' : ''}`
                                     : ''}
                                   {sale.note ? ` · ملاحظة: ${sale.note}` : ''}
                                 </Text>

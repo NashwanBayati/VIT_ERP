@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
+import { router, useRootNavigationState } from 'expo-router';
 import {
   ActivityIndicator,
   Linking,
@@ -63,9 +64,23 @@ export default function App({ children }: { children: ReactNode }) {
   const pendingInvite = useRef<InviteRef | null>(null);
   const pendingOwnerSetup = useRef<OwnerSetup | null>(null);
   const [inviteFromLink, setInviteFromLink] = useState<InviteRef | null>(null);
+  const postOnboardingRoute = useRef<{ uid: string; href: string } | null>(null);
+  const rootNavigation = useRootNavigationState();
+  useEffect(() => {
+    const pending = postOnboardingRoute.current;
+    if (!pending || !rootNavigation?.key || companyState?.status !== 'ready'
+      || companyState.onboardingStatus === 'pending') return;
+    postOnboardingRoute.current = null;
+    if (companyState.uid === pending.uid) {
+      // The setup screen is outside the authenticated Stack. Wait for the
+      // Stack to mount before opening a form selected in first-run setup.
+      router.navigate(pending.href as never);
+    }
+  }, [rootNavigation?.key, companyState?.status, companyState?.uid, companyState?.onboardingStatus]);
+
 
   useEffect(() => {
-    const capture = (url: string | null) => {
+    const capture = (url: string | null | undefined) => {
       if (!url) return;
       const invite = parseInvite(url);
       if (invite) {
@@ -221,9 +236,12 @@ export default function App({ children }: { children: ReactNode }) {
         companyName={companyState.companyName ?? 'شركتي'}
         username={companyState.ownerUsername}
         initialStep={companyState.onboardingStep ?? 0}
-        onDone={(status) => setCompanyState((current) => current && ({
-          ...current, onboardingStatus: status, onboardingStep: 3,
-        }))}
+        onDone={(status, href) => {
+          if (href) postOnboardingRoute.current = { uid: authUser.uid, href };
+          setCompanyState((current) => current && ({
+            ...current, onboardingStatus: status, onboardingStep: 3,
+          }));
+        }}
       />
     );
   }
@@ -411,17 +429,17 @@ function LoginScreen({
       const result = await callRecovery('requestWhatsAppPasswordRecovery', { phone });
       if (result.status === 'sent') {
         setCodeRequested(true);
-        setNotice('أرسلنا كود تحقق إلى رقم الواتساب المسجل. اكتبه هنا خلال 10 دقائق.');
+        setNotice('إذا كان الرقم مسجلاً ومتاحاً للاستعادة، سيصلك كود تحقق عبر واتساب صالح لمدة 10 دقائق. انتظر دقيقة قبل إعادة الطلب.');
       } else {
         setNotice(
           'خدمة كود الواتساب بعدها غير مفعّلة (تحتاج ربط WhatsApp Business API). ' +
-          'حالياً: صاحب المحل يستعيد بالإيميل، والعامل يطلب دعوة جديدة من المدير.',
+          'حالياً يمكن استرجاع الحساب المرتبط ببريد حقيقي بالإيميل؛ ويمكن للعامل طلب المساعدة من المدير.',
         );
       }
     } catch {
       setNotice(
-        'خدمة كود الواتساب بعدها غير مفعّلة (تحتاج ربط WhatsApp Business API ونشر دالة الاستعادة). ' +
-        'حالياً: صاحب المحل يستعيد بالإيميل، والعامل يطلب دعوة جديدة من المدير.',
+        'تعذر طلب الكود حالياً. حاول لاحقاً، أو استخدم طريقة الاستعادة المتاحة لحسابك. ' +
+        'حالياً يمكن استرجاع الحساب المرتبط ببريد حقيقي بالإيميل؛ ويمكن للعامل طلب المساعدة من المدير.',
       );
     } finally { setIsBusy(false); }
   };
@@ -429,8 +447,8 @@ function LoginScreen({
   const verifyWhatsAppCode = async () => {
     setNotice(null); onError(null);
     const phone = normalizeWhatsApp(recoveryPhone);
-    if (!phone || recoveryCode.trim().length < 4) {
-      onError('اكتب رقم الواتساب المسجل وكود التحقق الذي وصلك.');
+    if (!phone || !/^[0-9]{6}$/.test(recoveryCode.trim())) {
+      onError('اكتب رقم الواتساب المسجل وكود التحقق المكوّن من 6 أرقام.');
       return;
     }
     setIsBusy(true);
@@ -442,7 +460,7 @@ function LoginScreen({
         setNotice('تم التحقق من رقمك ✓ نفتح لك رابط وضع كلمة مرور جديدة.');
         await Linking.openURL(result.resetLink);
       } else {
-        onError('الكود غير صحيح أو منتهي. اطلب كوداً جديداً وحاول مجدداً.');
+        onError('الكود غير صحيح أو منتهي أو تجاوزت حد المحاولات. انتظر قبل طلب كود جديد.');
       }
     } catch {
       onError('تعذر التحقق من الكود. تأكد من الرقم والكود وحاول مجدداً.');

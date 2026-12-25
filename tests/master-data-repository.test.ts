@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { deleteApp, initializeApp } from 'firebase/app';
 import { collection, connectFirestoreEmulator, doc, getDoc, getFirestore, serverTimestamp, terminate, writeBatch } from 'firebase/firestore';
-import { createMasterDataRepository } from '../src/masterData/repository';
+import { createMasterDataRepository, DEFAULT_WAREHOUSE_ID } from '../src/masterData/repository';
 
 test('master-data repository pages, saves and keeps writes disabled by default', async (t) => {
   const host = process.env.FIRESTORE_EMULATOR_HOST;
@@ -33,6 +33,28 @@ test('master-data repository pages, saves and keeps writes disabled by default',
   assert.equal(await repo.canEdit('repo-shop', 'repo-admin'), true);
   await assert.rejects(disabled.save('repo-shop', 'customers', { status: 'active', name: 'Disabled' }));
   assert.deepEqual(await repo.list('repo-shop', 'customers'), { records: [], nextId: null });
+  // A new shop receives exactly one default warehouse, even if first-run
+  // setup retries from two sessions. Inactive/existing records are preserved.
+  await assert.rejects(disabled.ensureDefaultWarehouse('repo-shop'));
+  const defaults = await Promise.all([
+    repo.ensureDefaultWarehouse('repo-shop'),
+    repo.ensureDefaultWarehouse('repo-shop'),
+  ]);
+  assert.deepEqual(defaults, [DEFAULT_WAREHOUSE_ID, DEFAULT_WAREHOUSE_ID]);
+  const defaultWarehouses = await repo.list('repo-shop', 'warehouses');
+  assert.equal(defaultWarehouses.records.length, 1);
+  assert.deepEqual(defaultWarehouses.records[0].values, {
+    status: 'active', name: 'المخزن الرئيسي', code: 'MAIN',
+  });
+  assert.equal(await repo.ensureDefaultWarehouse('repo-shop'), DEFAULT_WAREHOUSE_ID);
+  await repo.save('repo-shop', 'warehouses', { status: 'inactive', name: 'المخزن الرئيسي', code: 'MAIN' }, DEFAULT_WAREHOUSE_ID);
+  assert.equal(await repo.ensureDefaultWarehouse('repo-shop'), null);
+  const manual = await repo.save('repo-shop', 'warehouses', { status: 'active', name: 'مخزن آخر', code: 'B' });
+  assert.equal(await repo.ensureDefaultWarehouse('repo-shop'), manual);
+  const unchanged = await repo.list('repo-shop', 'warehouses');
+  assert.equal(unchanged.records.length, 2);
+  assert.equal(unchanged.records.find((row) => row.id === DEFAULT_WAREHOUSE_ID)?.values.status, 'inactive');
+
   await repo.save('repo-shop', 'customers', {
     status: 'active', name: 'First', phoneNumber: '1', address: 'A',
     email: 'test@example.invalid', businessName: 'Business', customerCategory: 'Retail',

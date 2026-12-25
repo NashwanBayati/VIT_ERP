@@ -1,8 +1,9 @@
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { router } from 'expo-router';
+import { ErpIcon, type ErpIconName } from './ErpIcon';
 
 // APplus-style unified data mask: every section shares the same clean
-// structure and icon-only toolbar (جديد، حفظ، تعديل، حذف، بحث، طباعة),
+// structure and a compact labeled toolbar (جديد، حفظ، تعديل، حذف، بحث، طباعة),
 // plus direct record navigation (الأول/السابق/التالي/الأخير + الموضع + ID).
 
 export type ErpAction = {
@@ -12,21 +13,25 @@ export type ErpAction = {
   disabled?: boolean;
 };
 
-const ACTION_META: Record<ErpAction['key'], { icon: string; label: string }> = {
-  new: { icon: '➕', label: 'جديد' },
-  save: { icon: '💾', label: 'حفظ' },
-  edit: { icon: '✏️', label: 'تعديل' },
-  delete: { icon: '🗑️', label: 'حذف' },
-  search: { icon: '🔎', label: 'بحث' },
-  print: { icon: '🖨️', label: 'طباعة' },
+const ACTION_META: Record<ErpAction['key'], { icon: ErpIconName; label: string }> = {
+  new: { icon: 'plus', label: 'جديد' },
+  save: { icon: 'save', label: 'حفظ' },
+  edit: { icon: 'edit', label: 'تعديل' },
+  delete: { icon: 'delete', label: 'حذف' },
+  search: { icon: 'search', label: 'بحث' },
+  print: { icon: 'print', label: 'طباعة' },
 };
 
 export function ErpToolbar({ actions }: { actions: ErpAction[] }) {
+  const { width } = useWindowDimensions();
+  const wide = width >= 900;
   return (
     <View style={styles.toolbar} accessibilityLabel="شريط أدوات موحد">
       {actions.map((action) => {
         const meta = ACTION_META[action.key];
         const disabled = action.disabled || !action.onPress;
+        const color = action.key === 'save' ? '#FFFFFF'
+          : action.key === 'delete' ? '#B3261E' : '#283B55';
         return (
           <Pressable
             key={action.key}
@@ -35,14 +40,17 @@ export function ErpToolbar({ actions }: { actions: ErpAction[] }) {
             accessibilityState={{ disabled }}
             disabled={disabled}
             onPress={action.onPress}
-            style={[
+            style={({ pressed }) => [
               styles.toolButton,
+              wide && styles.toolButtonWide,
               action.key === 'save' && styles.toolSave,
               action.key === 'delete' && styles.toolDelete,
+              pressed && styles.pressed,
               disabled && styles.disabled,
             ]}
           >
-            <Text style={styles.toolIcon}>{meta.icon}</Text>
+            <ErpIcon name={meta.icon} color={color} size={18} />
+            <Text numberOfLines={1} style={[styles.toolLabel, { color }]}>{meta.label}</Text>
           </Pressable>
         );
       })}
@@ -67,10 +75,10 @@ export function ErpRecordNav({
   const canFirst = index > 0 && !!onFirst;
   const canLast = index < total - 1 && !!onLast;
   const buttons = [
-    { key: 'first', icon: '⏭️', label: 'السجل الأول', enabled: canFirst, onPress: onFirst },
-    { key: 'prev', icon: '▶️', label: 'السجل السابق', enabled: canPrev, onPress: onPrev },
-    { key: 'next', icon: '◀️', label: 'السجل التالي', enabled: canNext, onPress: onNext },
-    { key: 'last', icon: '⏮️', label: 'السجل الأخير', enabled: canLast, onPress: onLast },
+    { key: 'first', icon: 'first' as const, label: 'السجل الأول', enabled: canFirst, onPress: onFirst },
+    { key: 'prev', icon: 'previous' as const, label: 'السجل السابق', enabled: canPrev, onPress: onPrev },
+    { key: 'next', icon: 'next' as const, label: 'السجل التالي', enabled: canNext, onPress: onNext },
+    { key: 'last', icon: 'last' as const, label: 'السجل الأخير', enabled: canLast, onPress: onLast },
   ];
   return (
     <View style={styles.recordNav} accessibilityLabel="تنقل بين السجلات">
@@ -82,7 +90,7 @@ export function ErpRecordNav({
           onPress={button.onPress}
           style={[styles.navButton, !button.enabled && styles.disabled]}
         >
-          <Text style={styles.navIcon}>{button.icon}</Text>
+          <ErpIcon name={button.icon} size={18} color={button.key === 'next' ? '#FFFFFF' : '#283B55'} />
         </Pressable>
       ))}
       <View style={styles.navMiddle}>
@@ -99,14 +107,14 @@ export function ErpRecordNav({
           onPress={button.onPress}
           style={[styles.navButton, button.key === 'next' && styles.navNext, !button.enabled && styles.disabled]}
         >
-          <Text style={styles.navIcon}>{button.icon}</Text>
+          <ErpIcon name={button.icon} size={18} color={button.key === 'next' ? '#FFFFFF' : '#283B55'} />
         </Pressable>
       ))}
     </View>
   );
 }
 
-// Whole mask header: title + icon toolbar, identical in every section.
+// Whole mask header: title + action toolbar, identical in every section.
 export function ErpMaskHeader({
   title, actions,
 }: {
@@ -118,10 +126,11 @@ export function ErpMaskHeader({
       <View style={styles.maskTop}>
         <Pressable
           accessibilityRole="button" accessibilityLabel="الرئيسية"
-          onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))}
+          onPress={() => router.navigate('/')}
           style={styles.homeButton}
         >
-          <Text style={styles.homeText}>الرئيسية ‹</Text>
+          <ErpIcon name="home" size={14} color="#246BFD" />
+          <Text style={styles.homeText}>الرئيسية</Text>
         </Pressable>
         <Text style={styles.maskTitle} numberOfLines={1}>{title}</Text>
       </View>
@@ -136,22 +145,24 @@ const styles = StyleSheet.create({
     borderRadius: 14, padding: 10, marginTop: 10, gap: 8, width: '100%', maxWidth: '100%', overflow: 'hidden',
   },
   maskTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  homeButton: { paddingVertical: 4, paddingRight: 6 },
+  homeButton: { flexDirection: 'row', alignItems: 'center', gap: 5, minHeight: 36, paddingHorizontal: 6 },
   homeText: { color: '#246BFD', fontWeight: '700', fontSize: 11 },
   maskTitle: {
     color: '#14213D', fontSize: 15, fontWeight: '900',
     textAlign: 'right', writingDirection: 'rtl', flexShrink: 1,
   },
-  toolbar: { flexDirection: 'row-reverse', flexWrap: 'nowrap', gap: 5, width: '100%' },
+  toolbar: { flexDirection: 'row-reverse', alignItems: 'center', flexWrap: 'nowrap', gap: 5, width: '100%' },
   toolButton: {
-    flex: 1, flexBasis: 0, minWidth: 0, minHeight: 46,
+    flex: 1, flexBasis: 0, minWidth: 0, minHeight: 48,
     flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 3,
     backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#D8E0EB',
-    borderRadius: 9, paddingHorizontal: 2, paddingVertical: 6,
+    borderRadius: 8, paddingHorizontal: 2, paddingVertical: 4,
   },
+  toolButtonWide: { flex: 0, flexBasis: 'auto', minWidth: 74, minHeight: 40, flexDirection: 'row-reverse', paddingHorizontal: 12, gap: 6 },
   toolSave: { backgroundColor: '#246BFD', borderColor: '#246BFD' },
   toolDelete: { backgroundColor: '#FDECEA', borderColor: '#F3C2BE' },
-  toolIcon: { fontSize: 20, lineHeight: 24, textAlign: 'center' },
+  toolLabel: { fontSize: 11, lineHeight: 15, fontWeight: '700', textAlign: 'center' },
+  pressed: { opacity: 0.78 },
   disabled: { opacity: 0.45 },
   recordNav: {
     flexDirection: 'row-reverse', flexWrap: 'nowrap', alignItems: 'center',
@@ -159,10 +170,9 @@ const styles = StyleSheet.create({
   },
   navButton: {
     backgroundColor: '#E8F0FF', borderRadius: 10,
-    paddingHorizontal: 8, paddingVertical: 7, flexShrink: 0, minWidth: 42, alignItems: 'center',
+    paddingHorizontal: 8, paddingVertical: 7, flexShrink: 0, minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center',
   },
   navNext: { backgroundColor: '#246BFD' },
-  navIcon: { fontSize: 16, lineHeight: 20, textAlign: 'center' },
   navMiddle: { alignItems: 'center', flex: 1, flexShrink: 1, minWidth: 0 },
   navCounter: { color: '#43516A', fontWeight: '800', fontSize: 12 },
   navId: { color: '#718096', fontWeight: '700', fontSize: 10 },

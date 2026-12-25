@@ -11,8 +11,9 @@ import {
   salesRepository, SalesValidationError, type RecentSale,
 } from '../sales/repository';
 
+import { accountingDate, addBaghdadDays, debtTiming } from '../finance/reporting';
+
 const nf = new Intl.NumberFormat('en-US');
-const DAY = 24 * 60 * 60 * 1000;
 
 type CustomerDebt = {
   key: string;
@@ -52,9 +53,9 @@ function normalizePhone(phone?: string): string {
 export function DebtsScreen() {
   const session = useCompanySession();
   const allowed = session.permissions.sales || session.permissions.customers;
-  const [sales, setSales] = useState<RecentSale[]>([]);
-  const [companyName, setCompanyName] = useState('');
-  const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [loaded, setLoaded] = useState<{ key: string; sales: RecentSale[]; state: 'ready' | 'error'; now: Date } | null>(null);
+  const [branding, setBranding] = useState<{ companyId: string; name: string } | null>(null);
+  const [initialNow] = useState(() => new Date());
   const [attempt, setAttempt] = useState(0);
   const [search, setSearch] = useState('');
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -63,23 +64,28 @@ export function DebtsScreen() {
   const [message, setMessage] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
+  const requestKey = `${session.companyId}:${session.user.uid}:${attempt}`;
+  const current = loaded?.key === requestKey ? loaded : null;
+  const reportNow = current?.now ?? initialNow;
+  const companyName = branding?.companyId === session.companyId ? branding.name : '';
+  const sales = current?.sales;
+  const state = !allowed ? 'ready' : current?.state ?? 'loading';
+
   useEffect(() => {
-    if (!allowed) { setState('ready'); return; }
+    if (!allowed) return;
     let active = true;
-    setState('loading');
-    salesRepository().load(session.companyId, session.user.uid)
-      .then((data) => { if (active) { setSales(data.sales); setState('ready'); } })
-      .catch(() => { if (active) setState('error'); });
+    salesRepository().load(session.companyId, session.user.uid, true)
+      .then((data) => { if (active) setLoaded({ key: requestKey, sales: data.sales, state: 'ready', now: new Date() }); })
+      .catch(() => { if (active) setLoaded({ key: requestKey, sales: [], state: 'error', now: new Date() }); });
     companyRepository().branding(session.companyId)
-      .then((branding) => { if (active) setCompanyName(branding.name); })
+      .then((brand) => { if (active) setBranding({ companyId: session.companyId, name: brand.name }); })
       .catch(() => undefined);
     return () => { active = false; };
-  }, [allowed, session.companyId, session.user.uid, attempt]);
+  }, [allowed, session.companyId, session.user.uid, requestKey]);
 
   const debts = useMemo<CustomerDebt[]>(() => {
-    const now = Date.now();
     const groups = new Map<string, CustomerDebt>();
-    for (const sale of sales) {
+    for (const sale of sales ?? []) {
       if (sale.status !== 'posted' || sale.remainingAmount <= 0) continue;
       const key = sale.customerId || sale.customerName;
       const group = groups.get(key) ?? {
@@ -92,18 +98,17 @@ export function DebtsScreen() {
       group.total += sale.remainingAmount;
       group.invoices.push(sale);
       if (sale.customerPhone) group.customerPhone = sale.customerPhone;
-      if (sale.createdAt && (!group.oldest || sale.createdAt < group.oldest)) {
-        group.oldest = sale.createdAt;
+      const invoiceDate = accountingDate(sale);
+      if (invoiceDate && (!group.oldest || invoiceDate < group.oldest)) {
+        group.oldest = invoiceDate;
       }
-      if (sale.dueDate) {
-        const due = sale.dueDate.getTime();
-        if (due < now) {
-          group.overdueTotal += sale.remainingAmount;
-          group.overdueCount += 1;
-        } else if (due <= now + 3 * DAY) {
-          group.dueSoonTotal += sale.remainingAmount;
-          group.dueSoonCount += 1;
-        }
+      const timing = debtTiming(sale.dueDate, reportNow);
+      if (timing === 'overdue') {
+        group.overdueTotal += sale.remainingAmount;
+        group.overdueCount += 1;
+      } else if (timing === 'soon') {
+        group.dueSoonTotal += sale.remainingAmount;
+        group.dueSoonCount += 1;
       }
       groups.set(key, group);
     }
@@ -121,7 +126,7 @@ export function DebtsScreen() {
         if (aOld !== bOld) return aOld - bOld;
         return b.total - a.total;
       });
-  }, [sales, search]);
+  }, [sales, search, reportNow]);
 
   const totals = useMemo(() => ({
     total: debts.reduce((sum, debt) => sum + debt.total, 0),
@@ -131,7 +136,7 @@ export function DebtsScreen() {
     dueSoonCount: debts.reduce((sum, debt) => sum + debt.dueSoonCount, 0),
   }), [debts]);
 
-  const run = async (action: () => Promise<void>, ok: string, onSuccess?: () => void) => {
+  const run = async (action: () => Promise<unknown>, ok: string, onSuccess?: () => void) => {
     if (busy) return;
     setBusy(true); setMessage(null); setSuccess(null);
     try {
@@ -278,14 +283,14 @@ export function DebtsScreen() {
                 </View>
 
                 {expanded === debt.key && debt.invoices.map((sale) => {
-                  const overdue = sale.dueDate && sale.dueDate.getTime() < Date.now();
+                  const overdue = debtTiming(sale.dueDate, reportNow) === 'overdue';
                   return (
                     <View key={sale.id} style={styles.invoice}>
                       <Text style={styles.invoiceTitle}>
                         {sale.invoiceNumber} — متبقي {nf.format(sale.remainingAmount)} د.ع
                       </Text>
                       <Text style={overdue ? styles.overdueText : styles.meta}>
-                        تاريخ الفاتورة {dateLabel(sale.createdAt)} · الاستحقاق {dateLabel(sale.dueDate)}
+                        تاريخ الفاتورة {dateLabel(accountingDate(sale))} · الاستحقاق {dateLabel(sale.dueDate)}
                         {overdue ? ' (متأخر)' : ''}
                       </Text>
                       <View style={styles.chips}>
@@ -299,7 +304,7 @@ export function DebtsScreen() {
                             onPress={() => void run(
                               () => salesRepository().setDueDate(
                                 session.companyId, session.user.uid, sale.id,
-                                new Date(Date.now() + option.days * DAY),
+                                addBaghdadDays(new Date(), option.days),
                               ),
                               `تم تعيين استحقاق ${sale.invoiceNumber} بعد ${option.days} يوماً وحفظه في Firebase.`,
                             )}>

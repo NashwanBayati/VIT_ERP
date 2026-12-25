@@ -69,12 +69,15 @@ export function createProductRepository(db: Firestore) {
         name, status: 'active', createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
       });
     },
-    async list(companyId: string, afterId?: string): Promise<{ records: ProductRecord[]; nextId: string | null }> {
+    async list(companyId: string, afterId?: string, options?: { requireLive?: boolean; includeEditorNames?: boolean }): Promise<{ records: ProductRecord[]; nextId: string | null }> {
       const base = collection(db, 'companies', companyId, 'products');
       const constraints = afterId
         ? [orderBy(documentId()), startAfter(afterId), limit(50)]
         : [orderBy(documentId()), limit(50)];
       const snapshot = await getDocsFromServer(query(base, ...constraints));
+      if (options?.requireLive && (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites)) {
+        throw new Error('Complete report requires an up-to-date connection');
+      }
       const editorIds = new Set<string>();
       const records = snapshot.docs.map((item) => {
         const data = item.data();
@@ -85,7 +88,7 @@ export function createProductRepository(db: Firestore) {
           (data.imageId !== undefined && (typeof data.imageId !== 'string' || !/^[A-Za-z0-9]{20}$/.test(data.imageId)))
         ) throw new Error('Invalid product record');
         const updatedBy = text(data.updatedBy);
-        if (updatedBy && !updatedBy.includes('/')) editorIds.add(updatedBy);
+        if (options?.includeEditorNames !== false && updatedBy && !updatedBy.includes('/')) editorIds.add(updatedBy);
         return {
           id: item.id,
           sku: data.sku,

@@ -157,7 +157,7 @@ function ScopedSuperAdmin() {
           ]}
         />
       </View>
-      <ScrollView contentContainerStyle={styles.content}>
+      <ScrollView key={`${tab}:${licenseEditId ? 'edit' : 'record'}`} contentContainerStyle={styles.content}>
 
         {allowed === null && <ActivityIndicator color="#246BFD" style={styles.loading} />}
         {allowed === false && (

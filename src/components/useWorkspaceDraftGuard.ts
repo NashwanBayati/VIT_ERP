@@ -2,6 +2,7 @@ import { useCallback } from 'react';
 import { Alert, Platform } from 'react-native';
 import { useFocusEffect, usePreventRemove } from 'expo-router';
 import { confirmRecordAction } from './confirmRecordAction';
+import { draftNavigationDecision } from './recordWorkspaceModel';
 
 // Only the focused route can register a draft. Side-menu navigation and
 // toolbar navigation must not silently discard a form (push may not remove
@@ -30,8 +31,9 @@ export function useWorkspaceDraftGuard(dirty: boolean, busy: boolean, discard: (
     });
   });
   const guard = useCallback((next: () => void) => {
-    if (busy) { warnBusy(); return; }
-    if (!dirty) { next(); return; }
+    const decision = draftNavigationDecision(dirty, busy);
+    if (decision === 'block') { warnBusy(); return; }
+    if (decision === 'allow') { next(); return; }
     confirmRecordAction('مغادرة النموذج', 'لديك بيانات غير محفوظة. هل تريد تجاهلها؟', () => {
       discard();
       disablePrevention();

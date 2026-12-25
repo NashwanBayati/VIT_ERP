@@ -198,7 +198,7 @@ export function DebtsScreen() {
           ]}
         />
       </View>
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <ScrollView key={tab} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
 
 
         {!allowed && (

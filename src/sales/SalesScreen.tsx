@@ -380,8 +380,6 @@ function CompanySalesScreen() {
     };
   }, [companyId, user.uid, requestKey]);
 
-  const stockQuantityFor = (productId: string) =>
-    stock.find((item) => item.warehouseId === warehouseId && item.productId === productId)?.quantity ?? 0;
   // Stock of one product in every warehouse, largest first.
   const stockByWarehouse = (productId: string) => warehouses
     .map((warehouse) => ({
@@ -672,7 +670,7 @@ function CompanySalesScreen() {
       return;
     }
     const detectorCtor = (globalThis as Record<string, unknown>).BarcodeDetector as
-      (new () => { detect: (source: unknown) => Promise<Array<{ rawValue?: string }>> }) | undefined;
+      (new () => { detect: (source: unknown) => Promise<{ rawValue?: string }[]> }) | undefined;
     if (!detectorCtor || !navigator.mediaDevices?.getUserMedia) {
       Alert.alert('مسح الباركود', 'هذا المتصفح لا يدعم مسح الباركود. اكتب الباركود في البحث.');
       return;
@@ -939,7 +937,7 @@ function CompanySalesScreen() {
           { key: 'view', label: 'قائمة الفواتير', onPress: () => requestWorkspaceNavigation(() => router.push('/sales?view=invoices')) },
         ]} />}
       </View>
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <ScrollView key={`${view}:${view === 'stock' ? stockTab : view === 'invoices' ? invoiceTab : 'form'}`} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <Text style={styles.intro}>
           {view === 'new'
             ? 'اكتب اسم العميل أولاً، ثم أضف المنتجات واحداً واحداً، وسيُخصم المخزون تلقائياً عند الحفظ.'
@@ -1003,7 +1001,7 @@ function CompanySalesScreen() {
             )}
 
             {view === 'new' && (
-            <View style={styles.card}>
+            <View style={styles.card} pointerEvents={busy !== null ? 'none' : 'auto'}>
               <View style={styles.invoiceHead}>
                 <Text style={styles.cardTitle}>فاتورة بيع جديدة</Text>
                 <Text style={styles.invoiceNumberBadge}>
@@ -1028,7 +1026,7 @@ function CompanySalesScreen() {
               ) : (
                 <>
                   <View style={styles.searchRow}>
-                    <TextInput
+                    <TextInput editable={busy === null}
                       accessibilityLabel="اسم العميل"
                       value={customerSearch}
                       onChangeText={setCustomerSearch}
@@ -1078,7 +1076,7 @@ function CompanySalesScreen() {
 
               <Text style={styles.label}>تاريخ الفاتورة</Text>
               <View style={styles.searchRow}>
-                <TextInput
+                <TextInput editable={busy === null}
                   accessibilityLabel="تاريخ الفاتورة"
                   value={invoiceDate}
                   onChangeText={setInvoiceDate}
@@ -1097,7 +1095,7 @@ function CompanySalesScreen() {
 
               <Text style={styles.label}>المنتجات والخدمات</Text>
               <View style={styles.searchRow}>
-                <TextInput
+                <TextInput editable={busy === null}
                   accessibilityLabel="بحث عن منتج"
                   value={productSearch}
                   onChangeText={setProductSearch}
@@ -1149,19 +1147,19 @@ function CompanySalesScreen() {
                 <View style={styles.stockWarning}>
                   <Text style={styles.stockWarningTitle}>➕ منتج جديد من نفس الشاشة</Text>
                   <Text style={styles.label}>اسم المنتج</Text>
-                  <TextInput accessibilityLabel="اسم المنتج الجديد" value={newProductName}
+                  <TextInput editable={busy === null} accessibilityLabel="اسم المنتج الجديد" value={newProductName}
                     onChangeText={setNewProductName} placeholder="اسم المنتج"
                     placeholderTextColor="#718096" style={styles.input} />
                   <Text style={styles.label}>سعر البيع (د.ع)</Text>
-                  <TextInput accessibilityLabel="سعر المنتج الجديد" value={newProductPrice}
+                  <TextInput editable={busy === null} accessibilityLabel="سعر المنتج الجديد" value={newProductPrice}
                     onChangeText={setNewProductPrice} keyboardType="number-pad" placeholder="0"
                     placeholderTextColor="#718096" style={styles.input} />
                   <Text style={styles.label}>الوحدة</Text>
-                  <TextInput accessibilityLabel="وحدة المنتج الجديد" value={newProductUnit}
+                  <TextInput editable={busy === null} accessibilityLabel="وحدة المنتج الجديد" value={newProductUnit}
                     onChangeText={setNewProductUnit} placeholder="قطعة"
                     placeholderTextColor="#718096" style={styles.input} />
                   <Text style={styles.label}>الباركود (اختياري)</Text>
-                  <TextInput accessibilityLabel="باركود المنتج الجديد" value={newProductBarcode}
+                  <TextInput editable={busy === null} accessibilityLabel="باركود المنتج الجديد" value={newProductBarcode}
                     onChangeText={setNewProductBarcode} placeholder="الباركود"
                     placeholderTextColor="#718096" style={styles.input} />
                   <ActionButton
@@ -1185,14 +1183,14 @@ function CompanySalesScreen() {
                         - (lineDiscountOf(product) || 0)))} د.ع
                     </Text>
                     <View style={styles.searchRow}>
-                      <TextInput
+                      <TextInput editable={busy === null}
                         accessibilityLabel={`سعر سطر ${product.input.name}`}
                         value={linePrices[product.id] ?? product.input.salePrice}
                         onChangeText={(text) => setLinePrices(
                           (current) => ({ ...current, [product.id]: text }))}
                         keyboardType="number-pad" placeholder="سعر السطر"
                         placeholderTextColor="#718096" style={styles.input} />
-                      <TextInput
+                      <TextInput editable={busy === null}
                         accessibilityLabel={`خصم سطر ${product.input.name}`}
                         value={lineDiscounts[product.id] ?? ''}
                         onChangeText={(text) => setLineDiscounts(
@@ -1241,7 +1239,7 @@ function CompanySalesScreen() {
                     >
                       <Text style={styles.stepText}>+</Text>
                     </Pressable>
-                    <TextInput
+                    <TextInput editable={busy === null}
                       accessibilityLabel={`كمية ${product.input.name}`}
                       value={quantities[product.id] ?? ''}
                       onChangeText={(text) => setQuantities((current) => ({ ...current, [product.id]: text }))}
@@ -1274,7 +1272,7 @@ function CompanySalesScreen() {
               ))}
 
               <Text style={styles.label}>الخصم (د.ع)</Text>
-              <TextInput
+              <TextInput editable={busy === null}
                 accessibilityLabel="الخصم"
                 value={discount}
                 onChangeText={setDiscount}
@@ -1284,7 +1282,7 @@ function CompanySalesScreen() {
                 style={styles.input}
               />
               <Text style={styles.label}>الواصل (د.ع)</Text>
-              <TextInput
+              <TextInput editable={busy === null}
                 accessibilityLabel="الواصل"
                 value={quickCash ? String(totals.total) : paid}
                 onChangeText={(text) => { setQuickCash(false); setPaid(text); }}
@@ -1305,7 +1303,7 @@ function CompanySalesScreen() {
                   { key: 'cash', label: '💵 نقدي' },
                   { key: 'transfer', label: '🏦 تحويل' },
                   { key: 'debt', label: '📒 دين' },
-                ] as Array<{ key: PaymentMethod; label: string }>).map((option) => (
+                ] as { key: PaymentMethod; label: string }[]).map((option) => (
                   <Chip key={option.key} label={option.label}
                     active={(quickCash ? 'cash' : paymentMethod) === option.key}
                     onPress={() => {
@@ -1321,7 +1319,7 @@ function CompanySalesScreen() {
                 </Text>
               )}
               <Text style={styles.label}>ملاحظة على الفاتورة (اختياري)</Text>
-              <TextInput
+              <TextInput editable={busy === null}
                 accessibilityLabel="ملاحظة الفاتورة"
                 value={invoiceNote}
                 onChangeText={setInvoiceNote}
@@ -1454,7 +1452,7 @@ function CompanySalesScreen() {
               </View>
               <Text style={styles.label}>الكمية المضافة</Text>
               <TextInput
-                accessibilityLabel="الكمية المضافة للمخزون"
+                accessibilityLabel="الكمية المضافة للمخزون" editable={busy === null}
                 value={stockQuantity}
                 onChangeText={setStockQuantity}
                 keyboardType="number-pad"

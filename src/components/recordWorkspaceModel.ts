@@ -22,6 +22,10 @@ export function upsertVisibleRecord<T extends RecordIdentity>(records: readonly 
     : [saved, ...records];
 }
 
+export function draftNavigationDecision(dirty: boolean, busy: boolean): 'allow' | 'confirm' | 'block' {
+  return busy ? 'block' : dirty ? 'confirm' : 'allow';
+}
+
 export function recordLayout(width: number) {
   return { compact: width < 440, wide: width >= 900 };
 }
@@ -32,11 +36,11 @@ export function recordLayout(width: number) {
 export function invoiceCommands(status: string | undefined, canSell: boolean, busy: boolean) {
   return {
     create: canSell && !busy,
-    view: !!status,
+    view: !!status && !busy,
     edit: false,
     remove: false,
     return: status === 'posted' && canSell && !busy,
-    print: !!status,
+    print: !!status && !busy,
   };
 }
 

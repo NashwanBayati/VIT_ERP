@@ -113,10 +113,14 @@ function CompanyProductScreen() {
     if (action !== 'new' || state !== 'ready' || !canEdit || !PRODUCT_WRITES_ENABLED) return;
     const key = `${companyId}-new-${t ?? ''}`;
     if (handledAction.current === key) return;
-    handledAction.current = key;
-    if (form || saving) return;
-    setEditing(null); setForm(emptyProduct()); setSelectedImage(null);
-    setRemoveImage(false); setMessage(null);
+    if (form || saving) { handledAction.current = key; return; }
+    // Handle the external route event once, without overriding an active form.
+    const timer = setTimeout(() => {
+      handledAction.current = key;
+      setEditing(null); setForm(emptyProduct()); setSelectedImage(null);
+      setRemoveImage(false); setMessage(null);
+    }, 0);
+    return () => clearTimeout(timer);
   }, [action, t, state, canEdit, companyId, form, saving]);
 
   const refresh = () => {
@@ -305,7 +309,7 @@ function CompanyProductScreen() {
           <Button label="إلغاء" onPress={() => { setForm(null); setEditing(null); setMessage(null); if (!currentRecord) workspace.list(); }} disabled={saving} secondary />
         </View>
       )}
-      {message && <Text accessibilityRole="alert" style={styles.error}>{message}</Text>}
+      {message && <Text accessibilityRole="alert" style={message.startsWith('تم الحفظ وعرض') ? styles.success : styles.error}>{message}</Text>}
       {state === 'loading' && <ActivityIndicator style={styles.loading} color="#246BFD" />}
       {state === 'error' && <View style={styles.card}><Text style={styles.error}>تعذر تحميل المنتجات أو التصنيفات. تحقق من الاتصال والصلاحيات.</Text><Button label="إعادة المحاولة" onPress={refresh} secondary /></View>}
       {state === 'ready' && tab === 'list' && (
@@ -390,6 +394,7 @@ const styles = StyleSheet.create({
   detail: { color: '#43516A', textAlign: 'right', marginTop: 5 },
   muted: { color: '#718096', textAlign: 'right', marginTop: 8 },
   notice: { color: '#806018', backgroundColor: '#FFF8E7', borderRadius: 10, padding: 12, textAlign: 'right', marginTop: 12 },
+  success: { color: '#137047', textAlign: 'right', lineHeight: 20, marginTop: 10, fontWeight: '700' },
   error: { color: '#B3261E', textAlign: 'right', marginTop: 10 },
   loading: { margin: 20 },
   image: { width: 120, height: 120, borderRadius: 10, alignSelf: 'flex-end', marginTop: 10 },

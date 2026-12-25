@@ -191,7 +191,7 @@ function CompanyExpensesForm({ companyId, userId, canWrite }: { companyId: strin
           ]}
         />
       </View>
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <ScrollView key={`${tab}:${formOpen ? 'form' : 'record'}`} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
 
         <Text style={styles.intro}>اختر مصروفاً ثم اعرضه أو عدّله. لا يسمح بحذف المصروفات المسجلة لحماية حسابات الربح.</Text>
 
@@ -214,16 +214,16 @@ function CompanyExpensesForm({ companyId, userId, canWrite }: { companyId: strin
         {formOpen && <View style={styles.card}>
           <Text style={styles.cardTitle}>{editing ? 'تعديل مصروف' : 'إضافة مصروف'}</Text>
           <Text style={styles.label}>عنوان المصروف *</Text>
-          <TextInput value={title} onChangeText={setTitle}
+          <TextInput value={title} editable={!busy} onChangeText={setTitle}
             placeholder="مثال: إيجار المحل" placeholderTextColor="#718096" style={styles.input} />
           <Text style={styles.label}>المبلغ (د.ع) *</Text>
-          <TextInput value={amount} onChangeText={setAmount} keyboardType="number-pad"
+          <TextInput value={amount} editable={!busy} onChangeText={setAmount} keyboardType="number-pad"
             placeholder="مثال: 250000" placeholderTextColor="#718096" style={styles.input} />
           <Text style={styles.label}>التصنيف</Text>
           <View style={styles.chips}>
             {categories.map((item) => (
               <Pressable key={item} accessibilityRole="button"
-                accessibilityState={{ selected: category === item }}
+                accessibilityState={{ selected: category === item, disabled: busy }} disabled={busy}
                 onPress={() => setCategory(item)}
                 style={[styles.chip, category === item && styles.chipActive]}>
                 <Text style={[styles.chipText, category === item && styles.chipTextActive]}>{item}</Text>
@@ -234,7 +234,7 @@ function CompanyExpensesForm({ companyId, userId, canWrite }: { companyId: strin
           <View style={styles.chips}>
             {recurrenceOptions.map((option) => (
               <Pressable key={option.key} accessibilityRole="button"
-                accessibilityState={{ selected: recurrence === option.key }}
+                accessibilityState={{ selected: recurrence === option.key, disabled: busy }} disabled={busy}
                 onPress={() => setRecurrence(option.key)}
                 style={[styles.chip, recurrence === option.key && styles.chipActive]}>
                 <Text style={[styles.chipText, recurrence === option.key && styles.chipTextActive]}>
@@ -246,7 +246,7 @@ function CompanyExpensesForm({ companyId, userId, canWrite }: { companyId: strin
           {recurrence === 'custom' && (
             <>
               <Text style={styles.label}>يتكرر كل كم يوم؟ (يحدده صاحب الشركة)</Text>
-              <TextInput value={intervalDays} onChangeText={setIntervalDays} keyboardType="number-pad"
+              <TextInput value={intervalDays} editable={!busy} onChangeText={setIntervalDays} keyboardType="number-pad"
                 placeholder="مثال: 10" placeholderTextColor="#718096" style={styles.input} />
             </>
           )}
@@ -260,7 +260,7 @@ function CompanyExpensesForm({ companyId, userId, canWrite }: { companyId: strin
             </Text>
           )}
           <Text style={styles.label}>ملاحظة</Text>
-          <TextInput value={note} onChangeText={setNote}
+          <TextInput value={note} editable={!busy} onChangeText={setNote}
             placeholder="ملاحظة اختيارية" placeholderTextColor="#718096" style={styles.input} />
           <Pressable accessibilityRole="button" disabled={busy}
             onPress={() => void save()} style={[styles.save, busy && styles.disabled]}>

@@ -85,6 +85,7 @@ function CompanyProfileForm({ session, admin }: { session: CompanySession; admin
       <TextInput
         accessibilityLabel={label}
         value={profile[key]}
+        editable={!busy}
         onChangeText={(value) => setProfile((current) => ({ ...current, [key]: value }))}
         placeholder={placeholder}
         placeholderTextColor="#8A94A6"
@@ -101,7 +102,7 @@ function CompanyProfileForm({ session, admin }: { session: CompanySession; admin
     { label: 'البريد الإلكتروني', value: value.email || '—' },
     { label: 'العنوان', value: value.address || '—' },
   ];
-  useWorkspaceDraftGuard(editing && JSON.stringify(profile) !== JSON.stringify(savedProfile), busy, () => { setProfile(savedProfile); setEditing(false); setMessage(null); });
+  useWorkspaceDraftGuard(editing, busy, () => { setProfile(savedProfile); setEditing(false); setMessage(null); });
   return (
     <SafeAreaView style={styles.safe}>
       <View style={styles.fixedCommands}>

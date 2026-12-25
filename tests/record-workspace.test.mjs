@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  resolveSelection, selectRecord, upsertVisibleRecord, recordLayout, invoiceCommands, masterCommands,
+  resolveSelection, selectRecord, upsertVisibleRecord, draftNavigationDecision, recordLayout, invoiceCommands, masterCommands,
   expenseCommands, recordPrintHtml,
 } from '../src/components/recordWorkspaceModel.ts';
 
@@ -90,4 +90,13 @@ test('verified save remains visible outside the loaded page and updates only its
   assert.equal(replaced.length, page.length);
   assert.equal(replaced.filter(row => row.id === 'two').length, 1);
   assert.equal(resolveSelection(replaced, selectRecord('scope', 'two'), 'scope'), updated);
+});
+
+test('navigation requires explicit confirmation for drafts and is blocked during writes', () => {
+  assert.equal(draftNavigationDecision(false, false), 'allow');
+  assert.equal(draftNavigationDecision(true, false), 'confirm');
+  assert.equal(draftNavigationDecision(true, true), 'block');
+  assert.equal(draftNavigationDecision(false, true), 'block');
+  assert.equal(invoiceCommands('posted', true, true).view, false);
+  assert.equal(invoiceCommands('posted', true, true).print, false);
 });

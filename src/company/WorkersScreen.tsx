@@ -20,7 +20,7 @@ import {
 } from './repository';
 
 function PermissionChecks({
-  value, onChange,
+  value, onChange, disabled = false,
 }: {
   value: Permissions;
   onChange: (next: Permissions) => void;
@@ -33,7 +33,7 @@ function PermissionChecks({
           <Pressable
             key={key}
             accessibilityRole="checkbox"
-            accessibilityState={{ checked }}
+            accessibilityState={{ checked, disabled }} disabled={disabled}
             accessibilityLabel={label}
             onPress={() => onChange({ ...value, [key]: !checked })}
             style={styles.checkRow}
@@ -197,7 +197,7 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
           ]}
         />
       </View>
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <ScrollView key={`${tab}:${inviteOpen ? 'invite' : editingId ? 'permissions' : 'record'}`} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
 
 
         {!admin && (
@@ -251,6 +251,7 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
               <TextInput
                 accessibilityLabel="اسم العامل"
                 value={name}
+                editable={!busy}
                 onChangeText={setName}
                 placeholder="مثال: أحمد"
                 placeholderTextColor="#8A94A6"
@@ -260,6 +261,7 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
               <TextInput
                 accessibilityLabel="رقم واتساب العامل"
                 value={workerWhatsApp}
+                editable={!busy}
                 onChangeText={setWorkerWhatsApp}
                 placeholder="07701234567"
                 placeholderTextColor="#8A94A6"
@@ -271,7 +273,7 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
                 (بعد تفعيل خدمة الإرسال)، أو تطلب له دعوة جديدة من هنا.
               </Text>
               <Text style={styles.label}>صلاحيات العامل</Text>
-              <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: makeAdmin }}
+              <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: makeAdmin, disabled: busy }} disabled={busy}
                 accessibilityLabel="مدير admin بكل الصلاحيات"
                 onPress={() => setMakeAdmin(!makeAdmin)} style={styles.checkRow}>
                 <View style={[styles.checkBox, makeAdmin && styles.checkBoxOn]}>
@@ -282,7 +284,7 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
                   <Text style={styles.checkCaption}>يدير العمال والدعوات وكل الأقسام مثل صاحب المحل</Text>
                 </View>
               </Pressable>
-              {!makeAdmin && <PermissionChecks value={permissions} onChange={setPermissions} />}
+              {!makeAdmin && <PermissionChecks disabled={busy} value={permissions} onChange={setPermissions} />}
               <Pressable accessibilityRole="button" disabled={busy}
                 onPress={() => void createInvite()}
                 style={[styles.primary, busy && styles.disabled]}>
@@ -329,7 +331,7 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
                   <>
                     {editingId === member.id ? (
                       <>
-                        <PermissionChecks value={editingPermissions} onChange={setEditingPermissions} />
+                        <PermissionChecks disabled={busy} value={editingPermissions} onChange={setEditingPermissions} />
                         <Pressable accessibilityRole="button" disabled={busy} style={styles.primary}
                           onPress={() => void run(async () => {
                             await companyRepository().updateMemberPermissions(

@@ -84,11 +84,14 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
     if (action !== 'new' || loadState !== 'ready' || !canEdit || !MASTER_DATA_WRITES_ENABLED) return;
     const key = `${kind}-new-${t ?? ''}`;
     if (handledAction.current === key) return;
-    handledAction.current = key;
-    if (form || saving) return;
-    setEditingId(undefined);
-    setForm(emptyForm(kind));
-    setMessage(null);
+    if (form || saving) { handledAction.current = key; return; }
+    // This is an external navigation event, processed after the current
+    // focused render. Cancel if a newer route or form state arrives first.
+    const timer = setTimeout(() => {
+      handledAction.current = key;
+      setEditingId(undefined); setForm(emptyForm(kind)); setMessage(null);
+    }, 0);
+    return () => clearTimeout(timer);
   }, [action, t, loadState, canEdit, kind, form, saving]);
 
   const refresh = () => {
@@ -182,7 +185,7 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
 
       <Text style={styles.intro}>بيانات الشركة الحالية فقط</Text>
       {kind === 'warehouses' && (
-        <Text style={styles.notice}>المخازن معرّفة بشكل مستقل؛ كميات المخزون وحركات البيع والشراء ستُربط في المرحلة التالية.</Text>
+        <Text style={styles.notice}>تُدار تعريفات المخازن هنا؛ راجع الأرصدة في قسم المخزون.</Text>
       )}
       {!MASTER_DATA_WRITES_ENABLED && (
         <Text style={styles.notice}>العرض متاح؛ الحفظ متوقف إلى أن تُراجع قواعد الحماية وتُنشر بموافقتك.</Text>
@@ -199,6 +202,7 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
               <TextInput
                 accessibilityLabel={field.label}
                 value={form[field.name] ?? ''}
+                editable={!saving}
                 onChangeText={(text) => setForm((current) => current && { ...current, [field.name]: text })}
                 keyboardType={field.numeric ? 'number-pad' : field.name === 'phoneNumber' ? 'phone-pad' : field.name === 'email' ? 'email-address' : 'default'}
                 autoCapitalize={field.name === 'email' ? 'none' : 'sentences'}
@@ -209,7 +213,7 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
             </View>
           ))}
           {kind === 'products' && (
-            <Pressable accessibilityRole="button" style={styles.secondaryButton}
+            <Pressable accessibilityRole="button" style={styles.secondaryButton} disabled={saving}
               onPress={() => setForm({ ...form, itemType: form.itemType === 'service' ? 'product' : 'service' })}>
               <Text style={styles.secondaryText}>
                 النوع: {form.itemType === 'service' ? 'خدمة (بدون مخزون) ✂' : 'منتج (يخصم مخزون)'} — اضغط للتغيير
@@ -217,7 +221,7 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
             </Pressable>
           )}
           {kind === 'customers' && <Text style={styles.muted}>الموظف المسؤول: يُسجّل تلقائياً عند الحفظ.</Text>}
-          <Pressable accessibilityRole="button" style={styles.secondaryButton} onPress={() => setForm({ ...form, status: form.status === 'active' ? 'inactive' : 'active' })}>
+          <Pressable accessibilityRole="button" style={styles.secondaryButton} disabled={saving} onPress={() => setForm({ ...form, status: form.status === 'active' ? 'inactive' : 'active' })}>
             <Text style={styles.secondaryText}>الحالة: {form.status === 'active' ? 'نشط' : 'غير نشط'} (تغيير)</Text>
           </Pressable>
           <Pressable accessibilityRole="button" accessibilityState={{ disabled: !MASTER_DATA_WRITES_ENABLED || saving }}
@@ -229,7 +233,7 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
           </Pressable>
         </View>
       )}
-      {message && <Text accessibilityRole="alert" style={styles.error}>{message}</Text>}
+      {message && <Text accessibilityRole="alert" style={message.startsWith('تم الحفظ وعرض') ? styles.success : styles.error}>{message}</Text>}
       {loadState === 'loading' && <ActivityIndicator style={styles.loading} color="#246BFD" />}
       {loadState === 'error' && (
         <View style={styles.card}>
@@ -321,6 +325,7 @@ const styles = StyleSheet.create({
   secondaryButton: { backgroundColor: '#E8F0FF', borderRadius: 12, padding: 12, alignItems: 'center', marginTop: 12 },
   secondaryText: { color: '#246BFD', fontWeight: '700', textAlign: 'center' },
   disabled: { opacity: 0.5 },
+  success: { color: '#137047', textAlign: 'right', lineHeight: 20, marginTop: 10, fontWeight: '700' },
   error: { color: '#AF3131', textAlign: 'right', writingDirection: 'rtl', lineHeight: 20, marginTop: 10 },
   loading: { marginTop: 24 },
 

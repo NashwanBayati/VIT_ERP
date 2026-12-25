@@ -384,11 +384,16 @@ export function SalesScreen() {
       )?.quantity ?? 0,
     }))
     .sort((a, b) => b.quantity - a.quantity);
-  const stockSummary = (product: ProductRecord) => product.input.itemType === 'service'
-    ? 'خدمة بدون مخزون'
-    : `🏬 ${stockByWarehouse(product.id)
-      .map((entry) => `${entry.warehouseName}: ${numberFormat.format(entry.quantity)}`)
-      .join(' · ') || 'لا مخزون'} ${product.input.unit}`;
+  const stockSummary = (product: ProductRecord) => {
+    if (product.input.itemType === 'service') return 'خدمة بدون مخزون';
+    if (warehouses.length === 0) {
+      return `🏬 لا يوجد مخزن مسجل بعد · المخزون: 0 ${product.input.unit}`;
+    }
+    const balances = stockByWarehouse(product.id)
+      .map((entry) => `${entry.warehouseName.trim() || 'مخزن بدون اسم'}: ${numberFormat.format(entry.quantity)}`)
+      .join(' · ');
+    return `🏬 المخزون في ${balances} ${product.input.unit}`;
+  };
   // Warehouse a line deducts from: manual override, else first warehouse
   // with enough stock, else the largest balance, else the default warehouse.
   const chosenWarehouseFor = (product: ProductRecord) => {
@@ -483,7 +488,7 @@ export function SalesScreen() {
         product,
         requested: parseAmount(quantities[product.id] ?? '') || 0,
         available,
-        warehouseName: warehouses.find((w) => w.id === warehouseIdForLine)?.values.name ?? '',
+        warehouseName: warehouses.find((w) => w.id === warehouseIdForLine)?.values.name?.trim() || 'لا يوجد مخزن مسجل',
       };
     })
     .filter((entry) => entry.requested > entry.available);
@@ -866,8 +871,8 @@ export function SalesScreen() {
             { key: 'new', onPress: () => router.push('/sales?view=new') },
             { key: 'save', disabled: view !== 'new' || busy !== null || totals.itemCount === 0 || saveBlockedByStock,
               onPress: () => void saveSale() },
-            { key: 'edit', label: 'تعديل (الفواتير)', onPress: () => router.push('/sales?view=invoices') },
-            { key: 'delete', label: 'حذف (إفراغ)', disabled: view !== 'new' || totals.itemCount === 0,
+            { key: 'edit', label: 'تعديل', onPress: () => router.push('/sales?view=invoices') },
+            { key: 'delete', label: 'حذف', disabled: view !== 'new' || totals.itemCount === 0,
               onPress: clearInvoice },
             { key: 'search', onPress: () => router.push('/sales?view=invoices') },
             { key: 'print', disabled: !lastInvoice,
@@ -925,7 +930,17 @@ export function SalesScreen() {
 
         {state === 'ready' && view !== 'hub' && (
           <>
-            {view === 'new' && (warehouses.length === 0 || products.length === 0) && (
+            {view === 'new' && warehouses.length === 0 && products.length > 0 && (
+              <Text style={styles.notice}>
+                المنتج موجود، لكن لا يوجد مخزن مسجل بعد. أضف مخزناً واحداً من إدارة النشاط في الرئيسية حتى تُحفظ الفاتورة ويُخصم المخزون منه.
+              </Text>
+            )}
+            {view === 'new' && warehouses.length > 0 && products.length === 0 && (
+              <Text style={styles.notice}>
+                المخزن موجود، لكن لا يوجد منتج بعد. أضف منتجاً واحداً على الأقل أو أنشئه من خانة «منتج جديد» هنا.
+              </Text>
+            )}
+            {view === 'new' && warehouses.length === 0 && products.length === 0 && (
               <Text style={styles.notice}>
                 قبل إنشاء فاتورة، أضف مخزناً ومنتجاً واحداً على الأقل من إدارة النشاط في الرئيسية.
               </Text>
@@ -1137,7 +1152,7 @@ export function SalesScreen() {
                     {product.input.itemType !== 'service' && (
                       <View style={styles.warehouseLine}>
                         <Text style={styles.warehouseInfo}>
-                          يُخصم من: {warehouses.find((w) => w.id === chosenWarehouseFor(product))?.values.name ?? '—'}
+                          يُخصم من: {warehouses.find((w) => w.id === chosenWarehouseFor(product))?.values.name?.trim() || 'لا يوجد مخزن مسجل بعد'}
                         </Text>
                         {warehouses.length > 1 && (
                           <Pressable accessibilityRole="button"
@@ -1295,10 +1310,7 @@ export function SalesScreen() {
                   <Text style={styles.stockWarningTitle}>⚠️ تحذير: المخزون غير كافٍ</Text>
                   {shortages.map((entry) => (
                     <Text key={entry.product.id} style={styles.stockWarningText}>
-                      «{entry.product.input.name}» — المطلوب {numberFormat.format(entry.requested)}،
-                      المتوفر {numberFormat.format(entry.available)} {entry.product.input.unit}
-                      {entry.available <= 0 ? ' (غير موجود بالمخزون حالياً)' : ''}
-                      {' '}في مخزن {entry.warehouseName}.
+                      {`«${entry.product.input.name}» — المطلوب: ${numberFormat.format(entry.requested)} ${entry.product.input.unit} · المتوفر: ${numberFormat.format(entry.available)} ${entry.product.input.unit}${entry.available <= 0 ? ' (غير موجود بالمخزون حالياً)' : ''} · المخزن: ${entry.warehouseName}.`}
                     </Text>
                   ))}
                   {isOwnerOrAdmin ? (
@@ -1614,7 +1626,7 @@ export function SalesScreen() {
 
       {state === 'ready' && view === 'new' && totals.itemCount > 0 && (
         <View style={styles.stickyBar}>
-          <View>
+          <View style={styles.stickyInfo}>
             <Text style={styles.stickyTotal}>{numberFormat.format(totals.total)} د.ع</Text>
             <Text style={styles.stickyMeta}>
               {numberFormat.format(totals.itemCount)} صنف · متبقي {numberFormat.format(totals.remaining)} د.ع
@@ -1700,19 +1712,19 @@ export function SalesScreen() {
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: '#F6F8FC' },
+  safe: { flex: 1, width: '100%', maxWidth: '100%', overflow: 'hidden', backgroundColor: '#F6F8FC' },
   content: {
     width: '100%', maxWidth: 720, alignSelf: 'center',
-    paddingHorizontal: 20, paddingTop: 24, paddingBottom: 36,
+    paddingHorizontal: 14, paddingTop: 18, paddingBottom: 32,
   },
-  top: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 12 },
-  title: { color: '#14213D', fontSize: 20, fontWeight: '800', textAlign: 'right', writingDirection: 'rtl' },
-  intro: { color: '#718096', textAlign: 'right', marginTop: 8, lineHeight: 21 },
-  card: { backgroundColor: '#fff', borderRadius: 16, padding: 16, marginTop: 14 },
+  top: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10, width: '100%' },
+  title: { flex: 1, minWidth: 0, color: '#14213D', fontSize: 18, fontWeight: '800', textAlign: 'right', writingDirection: 'rtl' },
+  intro: { color: '#718096', fontSize: 13, textAlign: 'right', writingDirection: 'rtl', marginTop: 8, lineHeight: 19 },
+  card: { backgroundColor: '#fff', borderRadius: 16, padding: 12, marginTop: 14, width: '100%', maxWidth: '100%', overflow: 'hidden' },
   pendingRow: { borderTopColor: '#E8ECF3', borderTopWidth: 1, paddingTop: 12, marginTop: 12 },
   pendingTitle: { color: '#A85B16', fontWeight: '900', textAlign: 'right', writingDirection: 'rtl' },
   pendingConflict: { color: '#B3261E', fontWeight: '900', textAlign: 'right', writingDirection: 'rtl' },
-  cardTitle: { color: '#14213D', fontSize: 17, fontWeight: '700', textAlign: 'right' },
+  cardTitle: { flexShrink: 1, minWidth: 0, color: '#14213D', fontSize: 15, fontWeight: '700', textAlign: 'right', writingDirection: 'rtl' },
   hubCard: {
     flexDirection: 'row-reverse', alignItems: 'center', gap: 14,
     backgroundColor: '#fff', borderRadius: 18, padding: 18, marginTop: 14,
@@ -1724,8 +1736,8 @@ const styles = StyleSheet.create({
     alignItems: 'center', justifyContent: 'center',
   },
   hubIconText: { fontSize: 26 },
-  hubText: { flex: 1 },
-  hubLabel: { color: '#14213D', fontSize: 16, fontWeight: '800', textAlign: 'right' },
+  hubText: { flex: 1, minWidth: 0 },
+  hubLabel: { color: '#14213D', fontSize: 14, fontWeight: '800', textAlign: 'right', writingDirection: 'rtl' },
   hubArrow: { color: '#246BFD', fontSize: 22, fontWeight: '900' },
   invoiceHead: {
     flexDirection: 'row-reverse', justifyContent: 'space-between',
@@ -1733,12 +1745,12 @@ const styles = StyleSheet.create({
   },
   invoiceNumberBadge: {
     color: '#246BFD', backgroundColor: '#EEF4FF', borderRadius: 999,
-    paddingHorizontal: 12, paddingVertical: 6, fontWeight: '800', overflow: 'hidden',
+    paddingHorizontal: 10, paddingVertical: 5, fontSize: 12, fontWeight: '800', overflow: 'hidden', flexShrink: 1,
   },
   warehouseLine: {
-    flexDirection: 'row-reverse', alignItems: 'center', gap: 10, marginTop: 8,
+    flexDirection: 'row-reverse', alignItems: 'center', gap: 10, marginTop: 8, flexWrap: 'wrap',
   },
-  warehouseInfo: { color: '#718096', fontSize: 12, textAlign: 'right' },
+  warehouseInfo: { flexShrink: 1, minWidth: 0, color: '#718096', fontSize: 12, textAlign: 'right', writingDirection: 'rtl' },
   changeWarehouse: { color: '#246BFD', fontSize: 12, fontWeight: '800' },
   selectedRow: {
     flexDirection: 'row-reverse', alignItems: 'center', gap: 12,
@@ -1750,7 +1762,7 @@ const styles = StyleSheet.create({
   },
   pickerContent: {
     flex: 1, width: '100%', maxWidth: 720, alignSelf: 'center',
-    paddingHorizontal: 20, paddingTop: 24, paddingBottom: 24,
+    paddingHorizontal: 14, paddingTop: 18, paddingBottom: 24,
   },
   pickerSearch: { marginTop: 14, marginBottom: 6, flexGrow: 0 },
   productThumb: {
@@ -1762,53 +1774,54 @@ const styles = StyleSheet.create({
     borderRadius: 12, padding: 14, marginTop: 16,
   },
   stockWarningTitle: { color: '#A85B16', fontSize: 14, fontWeight: '900', textAlign: 'right' },
-  stockWarningText: { color: '#7A4A12', textAlign: 'right', marginTop: 6, lineHeight: 21 },
-  label: { color: '#263853', fontWeight: '700', textAlign: 'right', marginTop: 16, marginBottom: 8 },
-  chips: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 8 },
+  stockWarningText: { color: '#7A4A12', fontSize: 12, textAlign: 'right', writingDirection: 'rtl', marginTop: 6, lineHeight: 19, flexShrink: 1 },
+  label: { color: '#263853', fontSize: 13, fontWeight: '700', textAlign: 'right', writingDirection: 'rtl', marginTop: 14, marginBottom: 7 },
+  chips: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 7, width: '100%' },
   chip: {
     backgroundColor: '#EEF4FF', borderColor: '#D8E0EB', borderWidth: 1,
-    borderRadius: 999, paddingHorizontal: 14, paddingVertical: 9,
+    borderRadius: 999, paddingHorizontal: 11, paddingVertical: 8, maxWidth: '100%', flexShrink: 1,
   },
   chipActive: { backgroundColor: '#246BFD', borderColor: '#246BFD' },
-  chipText: { color: '#246BFD', fontWeight: '700' },
+  chipText: { color: '#246BFD', fontSize: 12, fontWeight: '700', textAlign: 'center', flexShrink: 1 },
   chipTextActive: { color: '#fff' },
   productRow: {
     flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between',
-    gap: 12, borderTopColor: '#E8ECF3', borderTopWidth: 1, paddingVertical: 12,
+    flexWrap: 'wrap', width: '100%', maxWidth: '100%',
+    gap: 10, borderTopColor: '#E8ECF3', borderTopWidth: 1, paddingVertical: 12,
   },
-  productInfo: { flex: 1 },
-  productName: { color: '#14213D', fontSize: 14, fontWeight: '700', textAlign: 'right' },
-  detail: { color: '#43516A', textAlign: 'right', marginTop: 5, lineHeight: 20 },
-  stepper: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  productInfo: { flexGrow: 1, flexShrink: 1, flexBasis: 210, minWidth: 0, maxWidth: '100%' },
+  productName: { color: '#14213D', fontSize: 13, fontWeight: '700', textAlign: 'right', writingDirection: 'rtl', flexShrink: 1 },
+  detail: { color: '#43516A', fontSize: 12, textAlign: 'right', writingDirection: 'rtl', marginTop: 5, lineHeight: 18, flexShrink: 1 },
+  stepper: { flexDirection: 'row', alignItems: 'center', gap: 5, flexShrink: 0, maxWidth: '100%' },
   stepButton: {
-    width: 40, height: 44, borderRadius: 10, backgroundColor: '#246BFD',
+    width: 36, height: 42, borderRadius: 10, backgroundColor: '#246BFD',
     alignItems: 'center', justifyContent: 'center',
   },
   stepText: { color: '#fff', fontSize: 19, fontWeight: '900' },
   quantityInput: {
-    width: 58, borderWidth: 1, borderColor: '#D8E0EB', borderRadius: 10,
+    width: 52, minWidth: 0, borderWidth: 1, borderColor: '#D8E0EB', borderRadius: 10,
     padding: 11, color: '#14213D', textAlign: 'center', fontSize: 15, fontWeight: '700',
     backgroundColor: '#F6F8FC',
   },
-  searchRow: { flexDirection: 'row-reverse', alignItems: 'center', gap: 8 },
-  clearSearch: { width: 42, height: 42, borderRadius: 10, backgroundColor: '#FDECEA', alignItems: 'center', justifyContent: 'center' },
+  searchRow: { flexDirection: 'row-reverse', alignItems: 'center', gap: 7, width: '100%', maxWidth: '100%' },
+  clearSearch: { width: 40, height: 40, flexShrink: 0, borderRadius: 10, backgroundColor: '#FDECEA', alignItems: 'center', justifyContent: 'center' },
   clearSearchText: { color: '#C0394B', fontSize: 19, fontWeight: '900' },
   scanRow: { flexDirection: 'row-reverse', gap: 8, marginTop: 10, flexWrap: 'wrap' },
-  input: { flex: 1,
-    borderWidth: 1, borderColor: '#D8E0EB', borderRadius: 10, padding: 12,
-    color: '#14213D', textAlign: 'right', fontSize: 14, backgroundColor: '#F6F8FC',
+  input: { flex: 1, flexShrink: 1, minWidth: 0, maxWidth: '100%',
+    borderWidth: 1, borderColor: '#D8E0EB', borderRadius: 10, padding: 10,
+    color: '#14213D', textAlign: 'right', fontSize: 13, backgroundColor: '#F6F8FC',
   },
-  primaryButton: { backgroundColor: '#246BFD', borderRadius: 12, padding: 14, marginTop: 16, alignItems: 'center' },
-  primaryText: { color: '#fff', fontWeight: '800', fontSize: 14 },
-  secondaryButton: { backgroundColor: '#EEF4FF', borderRadius: 12, padding: 12, marginTop: 10, alignItems: 'center' },
-  secondaryText: { color: '#246BFD', fontWeight: '700' },
+  primaryButton: { backgroundColor: '#246BFD', borderRadius: 12, padding: 13, marginTop: 14, alignItems: 'center', width: '100%', maxWidth: '100%' },
+  primaryText: { color: '#fff', fontWeight: '800', fontSize: 13, textAlign: 'center', flexShrink: 1 },
+  secondaryButton: { backgroundColor: '#EEF4FF', borderRadius: 12, padding: 11, marginTop: 10, alignItems: 'center', maxWidth: '100%', flexShrink: 1 },
+  secondaryText: { color: '#246BFD', fontSize: 12, fontWeight: '700', textAlign: 'center', flexShrink: 1 },
   disabled: { opacity: 0.5 },
   totals: { backgroundColor: '#F6F8FC', borderRadius: 12, padding: 14, marginTop: 16 },
-  totalLine: { color: '#43516A', textAlign: 'right', marginTop: 4 },
-  totalStrong: { color: '#14213D', fontSize: 16, fontWeight: '800', textAlign: 'right', marginTop: 6 },
+  totalLine: { color: '#43516A', fontSize: 13, textAlign: 'right', writingDirection: 'rtl', marginTop: 4 },
+  totalStrong: { color: '#14213D', fontSize: 14, fontWeight: '800', textAlign: 'right', writingDirection: 'rtl', marginTop: 6 },
   notice: {
     color: '#806018', backgroundColor: '#FFF8E7', borderRadius: 10,
-    padding: 12, textAlign: 'right', marginTop: 12, lineHeight: 21,
+    padding: 11, fontSize: 12, textAlign: 'right', writingDirection: 'rtl', marginTop: 12, lineHeight: 19,
   },
   success: {
     color: '#0B6B4F', backgroundColor: '#E4F8F1', borderRadius: 10,
@@ -1873,12 +1886,12 @@ const styles = StyleSheet.create({
   thermalAction: { backgroundColor: '#43516A' },
   invoiceActionText: { color: '#fff', fontWeight: '800' },
 
-  paymentRow: { flexDirection: 'row-reverse', gap: 8, marginTop: 12, alignItems: 'center' },
+  paymentRow: { flexDirection: 'row-reverse', gap: 8, marginTop: 12, alignItems: 'center', width: '100%', maxWidth: '100%' },
   paymentInput: {
-    flex: 1, borderWidth: 1, borderColor: '#D8E0EB', borderRadius: 10,
+    flex: 1, flexShrink: 1, minWidth: 0, borderWidth: 1, borderColor: '#D8E0EB', borderRadius: 10,
     padding: 11, color: '#14213D', textAlign: 'right', backgroundColor: '#F6F8FC',
   },
-  paymentButton: { backgroundColor: '#16A878', borderRadius: 10, paddingHorizontal: 14, paddingVertical: 12 },
+  paymentButton: { backgroundColor: '#16A878', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 12, flexShrink: 1 },
   paymentButtonText: { color: '#fff', fontWeight: '800' },
   returnButton: {
     borderColor: '#C0394B', borderWidth: 1, borderRadius: 10,
@@ -1889,10 +1902,12 @@ const styles = StyleSheet.create({
 
   stickyBar: {
     flexDirection: 'row-reverse', justifyContent: 'space-between', alignItems: 'center',
-    backgroundColor: '#14213D', paddingHorizontal: 16, paddingVertical: 12, gap: 12,
+    width: '100%', maxWidth: '100%',
+    backgroundColor: '#14213D', paddingHorizontal: 14, paddingVertical: 11, gap: 10,
   },
-  stickyTotal: { color: '#FFFFFF', fontSize: 18, fontWeight: '900', textAlign: 'right' },
-  stickyMeta: { color: '#C7D2E8', fontSize: 10, marginTop: 2, textAlign: 'right' },
-  stickySave: { backgroundColor: '#16A878', borderRadius: 12, paddingHorizontal: 18, paddingVertical: 13 },
-  stickySaveText: { color: '#FFFFFF', fontWeight: '900' },
+  stickyInfo: { flex: 1, flexShrink: 1, minWidth: 0 },
+  stickyTotal: { color: '#FFFFFF', fontSize: 16, fontWeight: '900', textAlign: 'right', writingDirection: 'rtl' },
+  stickyMeta: { color: '#C7D2E8', fontSize: 10, marginTop: 2, textAlign: 'right', writingDirection: 'rtl', flexShrink: 1 },
+  stickySave: { backgroundColor: '#16A878', borderRadius: 12, paddingHorizontal: 16, paddingVertical: 12, flexShrink: 0 },
+  stickySaveText: { color: '#FFFFFF', fontSize: 13, fontWeight: '900', textAlign: 'center' },
 });

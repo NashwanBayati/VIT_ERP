@@ -1,4 +1,4 @@
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
 
 // APplus-style unified data mask: every section shares the same structure,
@@ -59,12 +59,7 @@ export type ErpTab = { label: string; href?: string; active?: boolean; onPress?:
 
 export function ErpTabs({ tabs }: { tabs: ErpTab[] }) {
   return (
-    <ScrollView
-      horizontal
-      showsHorizontalScrollIndicator={false}
-      contentContainerStyle={styles.tabs}
-      accessibilityLabel="تبويبات البيانات المرتبطة"
-    >
+    <View style={styles.tabs} accessibilityLabel="تبويبات البيانات المرتبطة">
       {tabs.map((tab) => (
         <Pressable
           key={tab.label}
@@ -79,7 +74,7 @@ export function ErpTabs({ tabs }: { tabs: ErpTab[] }) {
           <Text style={[styles.tabText, tab.active && styles.tabTextActive]}>{tab.label}</Text>
         </Pressable>
       ))}
-    </ScrollView>
+    </View>
   );
 }
 
@@ -150,35 +145,36 @@ export function ErpMaskHeader({
 const styles = StyleSheet.create({
   mask: {
     backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#D8E0EB',
-    borderRadius: 14, padding: 10, marginTop: 10, gap: 8,
+    borderRadius: 14, padding: 10, marginTop: 10, gap: 8, width: '100%', maxWidth: '100%', overflow: 'hidden',
   },
   maskTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   homeButton: { paddingVertical: 4, paddingRight: 6 },
-  homeText: { color: '#246BFD', fontWeight: '700', fontSize: 12 },
+  homeText: { color: '#246BFD', fontWeight: '700', fontSize: 11 },
   maskTitle: {
-    color: '#14213D', fontSize: 16, fontWeight: '900',
+    color: '#14213D', fontSize: 15, fontWeight: '900',
     textAlign: 'right', writingDirection: 'rtl', flexShrink: 1,
   },
-  toolbar: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 6 },
+  toolbar: { flexDirection: 'row-reverse', flexWrap: 'nowrap', gap: 5, width: '100%' },
   toolButton: {
-    flexDirection: 'row-reverse', alignItems: 'center', gap: 4,
-    backgroundColor: '#EEF4FF', borderWidth: 1, borderColor: '#D8E0EB',
-    borderRadius: 9, paddingHorizontal: 10, paddingVertical: 7,
+    flex: 1, flexBasis: 0, minWidth: 0, minHeight: 54,
+    flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 3,
+    backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#D8E0EB',
+    borderRadius: 9, paddingHorizontal: 2, paddingVertical: 6,
   },
   toolSave: { backgroundColor: '#246BFD', borderColor: '#246BFD' },
   toolDelete: { backgroundColor: '#FDECEA', borderColor: '#F3C2BE' },
-  toolIcon: { fontSize: 12 },
-  toolText: { color: '#14213D', fontWeight: '800', fontSize: 12 },
+  toolIcon: { fontSize: 16, lineHeight: 19, textAlign: 'center' },
+  toolText: { color: '#14213D', fontWeight: '800', fontSize: 11, textAlign: 'center' },
   toolSaveText: { color: '#FFFFFF' },
   toolDeleteText: { color: '#B3261E' },
   disabled: { opacity: 0.45 },
-  tabs: { flexDirection: 'row-reverse', gap: 6, paddingVertical: 2 },
+  tabs: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 6, paddingVertical: 2, width: '100%' },
   tab: {
     backgroundColor: '#F6F8FC', borderWidth: 1, borderColor: '#D8E0EB',
-    borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6,
+    borderRadius: 999, paddingHorizontal: 10, paddingVertical: 5, maxWidth: '100%',
   },
   tabActive: { backgroundColor: '#14213D', borderColor: '#14213D' },
-  tabText: { color: '#43516A', fontWeight: '800', fontSize: 12 },
+  tabText: { color: '#43516A', fontWeight: '800', fontSize: 11, textAlign: 'center' },
   tabTextActive: { color: '#FFFFFF' },
   recordNav: {
     flexDirection: 'row-reverse', alignItems: 'center',
@@ -186,12 +182,12 @@ const styles = StyleSheet.create({
   },
   navButton: {
     backgroundColor: '#E8F0FF', borderRadius: 10,
-    paddingHorizontal: 14, paddingVertical: 9,
+    paddingHorizontal: 10, paddingVertical: 8, flexShrink: 1,
   },
   navNext: { backgroundColor: '#246BFD' },
   navText: { color: '#246BFD', fontWeight: '800', fontSize: 12 },
   navNextText: { color: '#FFFFFF', fontWeight: '900', fontSize: 12 },
-  navMiddle: { alignItems: 'center', flexShrink: 1 },
+  navMiddle: { alignItems: 'center', flex: 1, flexShrink: 1, minWidth: 0 },
   navCounter: { color: '#43516A', fontWeight: '800', fontSize: 12 },
   navId: { color: '#718096', fontWeight: '700', fontSize: 10 },
 });

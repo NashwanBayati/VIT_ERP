@@ -376,8 +376,9 @@ export function AppShell({ children }: { children: ReactNode }) {
           style={styles.backdrop}
         />
       )}
+      {drawerOpen && (
       <Animated.View
-        pointerEvents={drawerOpen ? 'auto' : 'none'}
+        pointerEvents="auto"
         style={[styles.drawer, { transform: [{ translateX: slide }] }]}
       >
         <Pressable
@@ -391,6 +392,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         </Pressable>
         {menu}
       </Animated.View>
+      )}
     </View>
   );
 }
@@ -400,9 +402,9 @@ const styles = StyleSheet.create({
   bannerOnlineText: { color: '#12805C', fontSize: 11, fontWeight: '800', textAlign: 'center', writingDirection: 'rtl' },
   bannerOffline: { backgroundColor: '#FFF4E0', paddingVertical: 7, paddingHorizontal: 12 },
   bannerOfflineText: { color: '#A85B16', fontSize: 11, fontWeight: '800', textAlign: 'center', writingDirection: 'rtl' },
-  rootRow: { flex: 1, flexDirection: 'row', height: '100%' },
-  rootCol: { flex: 1, height: '100%' },
-  content: { flex: 1, minHeight: 0, minWidth: 0 },
+  rootRow: { flex: 1, flexDirection: 'row', height: '100%', width: '100%', maxWidth: '100%', overflow: 'hidden' },
+  rootCol: { flex: 1, height: '100%', width: '100%', maxWidth: '100%', overflow: 'hidden' },
+  content: { flex: 1, minHeight: 0, minWidth: 0, maxWidth: '100%', overflow: 'hidden' },
   sidebar: {
     width: 284,
     backgroundColor: '#FFFFFF',
@@ -418,7 +420,7 @@ const styles = StyleSheet.create({
     paddingTop: 14,
     paddingBottom: 12,
   },
-  topTitle: { color: '#FFFFFF', fontSize: 16, fontWeight: '900' },
+  topTitle: { flex: 1, minWidth: 0, color: '#FFFFFF', fontSize: 15, fontWeight: '900' },
   burger: {
     backgroundColor: 'rgba(255,255,255,0.16)',
     borderRadius: 10,
@@ -454,7 +456,7 @@ const styles = StyleSheet.create({
   },
   brandMarkText: { color: '#FFFFFF', fontSize: 18, fontWeight: '900' },
   brandLogo: { width: 44, height: 44, borderRadius: 12, backgroundColor: '#EEF2F8' },
-  brandTitle: { color: '#14213D', fontSize: 17, fontWeight: '900', textAlign: 'right' },
+  brandTitle: { color: '#14213D', fontSize: 15, fontWeight: '900', textAlign: 'right', flexShrink: 1 },
   brandSub: { color: '#718096', fontSize: 11, textAlign: 'right', marginTop: 1 },
   search: {
     borderWidth: 1, borderColor: '#DDE4EF', borderRadius: 10,
@@ -477,7 +479,7 @@ const styles = StyleSheet.create({
   },
   itemIcon: { fontSize: 18, textAlign: 'center' },
   itemLabel: {
-    flex: 1, color: '#26324A', fontSize: 13, fontWeight: '700',
+    flex: 1, minWidth: 0, color: '#26324A', fontSize: 12, fontWeight: '700',
     textAlign: 'right', writingDirection: 'rtl',
   },
   chevron: { color: '#8A94A6', fontSize: 13, width: 16, textAlign: 'center' },
@@ -488,7 +490,7 @@ const styles = StyleSheet.create({
     marginRight: 26, marginTop: 1,
   },
   childLabel: {
-    flex: 1, color: '#4A5568', fontSize: 13,
+    flex: 1, minWidth: 0, color: '#4A5568', fontSize: 12,
     textAlign: 'right', writingDirection: 'rtl',
   },
   childDot: { color: '#B6C2D6', fontSize: 11 },

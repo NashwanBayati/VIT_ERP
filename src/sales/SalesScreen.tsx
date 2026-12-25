@@ -657,7 +657,7 @@ function CompanySalesScreen() {
       confirmRecordAction('بيع نقدي بدون عميل', 'سيتم إلغاء بيانات العميل المختار غير المحفوظة في الفاتورة.', change);
     } else change();
   };
-  const useCashCustomer = () => {
+  const selectCashCustomer = () => {
     const change = () => { clearCustomerForCash(); setQuickCash(false); };
     if (customerId || customerSearch.trim() || customerPhone.trim()) {
       confirmRecordAction('زبون نقدي', 'سيتم إلغاء بيانات العميل المختار للفاتورة.', change);
@@ -1153,7 +1153,7 @@ function CompanySalesScreen() {
                   <View style={styles.scanRow}>
                     <ActionButton label="👥 كل العملاء" secondary onPress={() => { setPickerSearch(''); setPicker('customers'); }} />
                     <Chip label="زبون نقدي" active={!customerId && !quickCash && !customerSearch.trim() && !customerPhone.trim()}
-                      onPress={useCashCustomer} />
+                      onPress={selectCashCustomer} />
                     <Chip label="⚡ بيع سريع نقدي بدون عميل" active={quickCash} onPress={toggleQuickCash} />
                   </View>
                 </>
@@ -1750,7 +1750,7 @@ function CompanySalesScreen() {
             <ScrollView keyboardShouldPersistTaps="handled">
               {picker === 'customers' && (
                 <Pressable accessibilityRole="button"
-                  onPress={() => { useCashCustomer(); setPicker(null); }}
+                  onPress={() => { selectCashCustomer(); setPicker(null); }}
                   style={styles.matchRow}>
                   <Text style={styles.productName}>💵 زبون نقدي</Text>
                   <Text style={styles.detail}>بدون عميل مسجل</Text>

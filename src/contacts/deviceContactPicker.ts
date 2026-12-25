@@ -1,5 +1,4 @@
-import { selectBrowserContact, supportedWebPicker, type BrowserContactPicker } from './contactModel';
-import type { ContactPickResult } from './contactModel';
+import { selectBrowserContact, supportedWebPicker, type BrowserContactPicker, type ContactPickResult } from './contactModel';
 
 function picker(): BrowserContactPicker | null {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') return null;

@@ -14,7 +14,7 @@ export function sectionForPath(path: string, view?: string): string {
   if (pathname === '/master-data/customers') return 'customers';
   if (pathname === '/master-data/suppliers') return 'suppliers';
   if (pathname === '/super-admin') return 'superAdmin';
-  if (['/expenses', '/debts', '/workers', '/profile', '/support'].includes(pathname)) return pathname.slice(1);
+  if (['/procurement', '/expenses', '/debts', '/workers', '/profile', '/support'].includes(pathname)) return pathname.slice(1);
   return '';
 }
 

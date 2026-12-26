@@ -79,6 +79,7 @@ const SECTIONS: MenuSection[] = [
       { label: 'إنشاء مورد جديد', href: '/master-data/suppliers', actionNew: true },
     ],
   },
+  { id: 'procurement', label: 'المشتريات وذمم الموردين', icon: 'truck', href: '/procurement', adminOnly: true },
   {
     id: 'expenses', permission: 'expenses', label: 'المصروفات', icon: 'expenses',
     children: [{ label: 'عرض وإضافة المصروفات', href: '/expenses' }],

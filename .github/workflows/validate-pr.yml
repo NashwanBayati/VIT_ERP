@@ -31,6 +31,8 @@ jobs:
         if: ${{ !cancelled() }}
       - run: node --experimental-strip-types --test tests/sales-ux.test.mjs tests/list-pagination.test.mjs tests/navigation-model.test.mjs tests/direct-search.test.mjs tests/recurrence-plan.test.mjs
         if: ${{ !cancelled() }}
+      - run: npm run test:procurement
+        if: ${{ !cancelled() }}
       - name: Export web build (no deployment)
         if: ${{ !cancelled() }}
         run: npx expo export --platform web --output-dir dist
@@ -65,3 +67,4 @@ jobs:
       - run: npm ci --prefix functions
       - run: npm run build --prefix functions
       - run: npx --yes firebase-tools@14.19.1 emulators:exec --config firebase.finance.emulator.json --only firestore,auth --project demo-vit-finance "VIT_REQUIRE_FINANCE_EMULATOR=1 node --test functions/tests/finance-emulator.test.cjs"
+      - run: npx --yes firebase-tools@14.19.1 emulators:exec --config firebase.finance.emulator.json --only firestore,auth --project demo-vit-finance "VIT_REQUIRE_PROCUREMENT_EMULATOR=1 node --test functions/tests/procurement-emulator.test.cjs"

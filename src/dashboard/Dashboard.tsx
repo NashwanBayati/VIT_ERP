@@ -10,6 +10,7 @@ import {
   expensePeriodShare, salesRepository,
   type ExpenseRecord, type RecentSale, type StockBalance,
 } from '../sales/repository';
+import { customerDocumentName } from '../sales/invoiceDocument';
 import type { ProductRecord } from '../products/repository';
 import { useCompanySession } from '../session/CompanySession';
 import { ErpMaskHeader } from '../components/ErpMask';
@@ -185,7 +186,7 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
       month: periodSummary('month'),
       year: periodSummary('year'),
       todayTotal: today.reduce((sum, s) => sum + s.total, 0),
-      todayCash: today.reduce((sum, s) => sum + s.paidAmount, 0),
+      todayPaid: today.reduce((sum, s) => sum + s.paidAmount, 0),
       todayCredit: today.reduce((sum, s) => sum + s.remainingAmount, 0),
       todayCount: today.length,
       receivables: sales.reduce((sum, s) => sum + s.remainingAmount, 0),
@@ -203,11 +204,13 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
         return [...totals.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3);
       })(),
       topDebtors: (() => {
-        const totals = new Map<string, number>();
+        const totals = new Map<string, { name: string; total: number }>();
         for (const sale of sales) if (sale.remainingAmount > 0) {
-          totals.set(sale.customerName, (totals.get(sale.customerName) ?? 0) + sale.remainingAmount);
+          const key = sale.customerId ? `customer:${sale.customerId}` : `invoice:${sale.id}`;
+          const name = sale.customerId ? customerDocumentName(sale) : `${customerDocumentName(sale)} (${sale.invoiceNumber})`;
+          totals.set(key, { name, total: (totals.get(key)?.total ?? 0) + sale.remainingAmount });
         }
-        return [...totals.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3);
+        return [...totals.entries()].sort((a, b) => b[1].total - a[1].total).slice(0, 3);
       })(),
       maxDay: Math.max(1, ...days.map((d) => d.total)),
     };
@@ -299,7 +302,7 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
               <Text style={styles.heroStatLabel}>فاتورة اليوم</Text>
             </View>
             <View style={styles.heroStat}>
-              <Text style={styles.heroStatValue}>{data ? `${nf.format(stats.todayCash)} د.ع` : '—'}</Text>
+              <Text style={styles.heroStatValue}>{data ? `${nf.format(stats.todayPaid)} د.ع` : '—'}</Text>
               <Text style={styles.heroStatLabel}>واصل الفواتير</Text>
             </View>
             <View style={styles.heroStat}>
@@ -449,8 +452,8 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
                     <Text style={styles.invoiceTotal}>{nf.format(total)} د.ع</Text>
                   </View>
                 ))}
-                {stats.topDebtors.map(([name, total]) => (
-                  <View key={name} style={styles.invoiceRow}>
+                {stats.topDebtors.map(([id, { name, total }]) => (
+                  <View key={id} style={styles.invoiceRow}>
                     <Text style={styles.invoiceTitle}>◉ {name}</Text>
                     <Text style={styles.debt}>دين {nf.format(total)} د.ع</Text>
                   </View>
@@ -468,7 +471,7 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
             : data.sales.slice(0, 5).map((sale) => (
               <View key={sale.id} style={styles.invoiceRow}>
                 <View style={styles.invoiceInfo}>
-                  <Text style={styles.invoiceTitle}>{sale.invoiceNumber} — {sale.customerName}</Text>
+                  <Text style={styles.invoiceTitle}>{sale.invoiceNumber} — {customerDocumentName(sale)}</Text>
                   <Text style={styles.invoiceMeta}>
                     {sale.warehouseName}
                     {accountingDate(sale)

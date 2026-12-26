@@ -3,24 +3,24 @@ const assert=require('node:assert/strict');
 const {initializeApp,deleteApp}=require('firebase-admin/app');
 const {getFirestore}=require('firebase-admin/firestore');
 const {executeFinancialCommand}=require('../lib/financeCommands.js');
-// Load the actual client repository and pure invoice renderer in the same
-// synthetic authenticated session (no browser/npm transpiler dependency).
-const ts=require('typescript'), fileSystem=require('node:fs');
-const previousTs=require.extensions['.ts'];
-require.extensions['.ts']=(mod,filename)=>mod._compile(ts.transpileModule(fileSystem.readFileSync(filename,'utf8'),{
-  compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}
-}).outputText,filename);
-const {createProductRepository}=require('../../src/products/repository.ts');
-const {createSalesRepository}=require('../../src/sales/repository.ts');
-const {renderInvoiceHtml}=require('../../src/sales/invoiceDocument.ts');
-const {reserveRequest,safeFinanceScope}=require('../../src/finance/requestJournalModel.ts');
-if(previousTs)require.extensions['.ts']=previousTs;else delete require.extensions['.ts'];
 const projectId='demo-vit-finance';
 const emulator=Boolean(process.env.FIRESTORE_EMULATOR_HOST&&process.env.FIREBASE_AUTH_EMULATOR_HOST);
 if(process.env.VIT_REQUIRE_FINANCE_EMULATOR==='1'&&!emulator) throw new Error('Finance test needs both emulators; refusing to skip or use production');
 // No application credentials or production fallback. The ordinary unit test
 // job intentionally skips this suite; the dedicated emulator job runs it.
 test('Finance v2 emulator: ledger, atomic stock, retry, roles, cross-tenant and direct-write rules', {skip:!emulator}, async()=>{
+  // Load the actual client repository and pure invoice renderer in the same
+  // synthetic authenticated session (no browser/npm transpiler dependency).
+  const ts=require('typescript'), fileSystem=require('node:fs');
+  const previousTs=require.extensions['.ts'];
+  require.extensions['.ts']=(mod,filename)=>mod._compile(ts.transpileModule(fileSystem.readFileSync(filename,'utf8'),{
+    compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}
+  }).outputText,filename);
+  const {createProductRepository}=require('../../src/products/repository.ts');
+  const {createSalesRepository}=require('../../src/sales/repository.ts');
+  const {renderInvoiceHtml}=require('../../src/sales/invoiceDocument.ts');
+  const {reserveRequest,safeFinanceScope}=require('../../src/finance/requestJournalModel.ts');
+  if(previousTs)require.extensions['.ts']=previousTs;else delete require.extensions['.ts'];
   const admin=initializeApp({projectId},'test-finance');
   const db=getFirestore(admin);
   const firebase=require('firebase/app'), authSdk=require('firebase/auth'), fs=require('firebase/firestore');

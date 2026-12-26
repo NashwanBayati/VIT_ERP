@@ -66,9 +66,10 @@ function ScopedSuperAdmin() {
   const [licenseEditId, setLicenseEditId] = useState<string | null>(null);
 
   useEffect(() => {
-    let active = true; generation.current += 1; setMoreBusy(false);
+    let active = true; generation.current += 1;
     superAdminRepository().isSuperAdmin(session.user.uid).then(async (ok) => {
       if (!active) return;
+      setMoreBusy(false);
       setAllowed(ok);
       if (!ok) { setCompanies([]); setSupportMessages([]); setCompanyNext(null); setInboxNext(null); return; }
       setLoadingData(true); setDataError(null);

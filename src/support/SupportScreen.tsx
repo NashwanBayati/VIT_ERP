@@ -29,16 +29,17 @@ function ScopedSupport() {
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    let active = true; generation.current += 1; setMoreBusy(false);
+    let active = true; generation.current += 1;
     Promise.all([
       supportRepository().list(session.companyId),
       companyRepository().branding(session.companyId).catch(() => ({ name: '', logoUrl: '' })),
     ]).then(([rows, branding]) => {
       if (!active) return;
+      setMoreBusy(false);
       setMessages(rows.records); setNext(rows.next);
       setCompanyName(branding.name);
       setState('ready');
-    }).catch(() => { if (active) setState('error'); });
+    }).catch(() => { if (active) { setMoreBusy(false); setState('error'); } });
     return () => { active = false; generation.current += 1; };
   }, [session.companyId, attempt]);
 

@@ -274,7 +274,7 @@ function CompanyProductScreen() {
         listEnabled={!form} onList={workspace.list} onDetails={() => workspace.open()} />
       {form && (
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>{editing ? 'تعديل المنتج / الخدمة' : 'إضافة منتج / خدمة'}</Text>
+          <Text style={styles.cardTitle}>البيانات الأساسية</Text>
           <Text style={styles.label}>النوع *</Text>
           <View style={styles.options}>
             <Button label="منتج يخصم مخزون" onPress={() => setForm({ ...form, itemType: 'product' })}
@@ -310,8 +310,6 @@ function CompanyProductScreen() {
           <Button label={`الحالة: ${form.status === 'active' ? 'نشط' : 'غير نشط'} (تغيير)`}
             onPress={() => setForm({ ...form, status: form.status === 'active' ? 'inactive' : 'active' })} disabled={saving} secondary />
           <Text style={styles.muted}>آخر محرر يُسجّل تلقائياً.</Text>
-          <Button label={saving ? 'جارٍ الحفظ...' : 'حفظ'} onPress={() => void save()} disabled={saving} />
-          <Button label="إلغاء" onPress={() => { setForm(null); setEditing(null); setMessage(null); if (!currentRecord) workspace.list(); }} disabled={saving} secondary />
         </View>
       )}
       {message && <Text accessibilityRole="alert" style={message.startsWith('تم الحفظ وعرض') ? styles.success : styles.error}>{message}</Text>}
@@ -346,19 +344,16 @@ function CompanyProductScreen() {
     <SafeAreaView style={styles.safe}>
       <View style={styles.fixedCommands}>
         <ErpMaskHeader selectedLabel={currentRecord?.input.name}
-        title="📦 المنتجات"
-        actions={[
-          { key: 'new', label: 'إضافة منتج', disabled: !commands.create, onPress: () => startEditing() },
-          { key: 'view', disabled: !currentRecord || !!form, onPress: () => { workspace.open(); listRef.current?.scrollToOffset({ offset: 0, animated: true }); } },
-          ...(form ? [{ key: 'save' as const, disabled: !canWrite || saving, onPress: () => void save() }] : [
-            { key: 'edit' as const, disabled: !commands.edit, onPress: () => { if (currentRecord) startEditing(currentRecord); } },
-            { key: 'delete' as const, label: 'تعطيل', disabled: !commands.deactivate,
-              onPress: () => { if (!currentRecord) return; startEditing(currentRecord);
-                setForm({ ...currentRecord.input, status: 'inactive' });
-                setMessage('راجع الحالة «غير نشط» واضغط حفظ لتأكيد التعطيل. الحذف النهائي ممنوع لحماية الفواتير.');
-              } },
-          ]),
-          { key: 'print', disabled: !commands.print || !!form, onPress: () => { if (currentRecord) void printRecord('بيانات المنتج', fieldsFor(currentRecord)); } },
+        title={form ? editing ? 'تعديل الصنف' : 'إضافة صنف' : 'المنتجات والخدمات'}
+        actions={form ? [
+          { key: 'save', label: saving ? 'جارٍ الحفظ...' : 'حفظ', disabled: !canWrite || saving, onPress: () => void save() },
+          { key: 'cancel', disabled: saving, onPress: () => { setForm(null); setEditing(null); setSelectedImage(null); setRemoveImage(false); setMessage(null); if (!currentRecord) workspace.list(); } },
+        ] : [
+          { key: 'new', label: 'إضافة صنف', disabled: !commands.create, onPress: () => startEditing() },
+          { key: 'view', disabled: !currentRecord, onPress: () => { workspace.open(); listRef.current?.scrollToOffset({ offset: 0, animated: true }); } },
+          { key: 'edit', disabled: !commands.edit, onPress: () => { if (currentRecord) startEditing(currentRecord); } },
+          { key: 'deactivate', label: 'تعطيل', disabled: !commands.deactivate, onPress: () => { if (!currentRecord) return; startEditing(currentRecord); setForm({ ...currentRecord.input, status: 'inactive' }); setMessage('راجع الحالة «غير نشط» واضغط حفظ لتأكيد التعطيل. الحذف النهائي ممنوع لحماية الفواتير.'); } },
+          { key: 'print', disabled: !commands.print, onPress: () => { if (currentRecord) void printRecord('بيانات المنتج', fieldsFor(currentRecord)); } },
         ]}
       />
       </View>

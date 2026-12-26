@@ -220,7 +220,7 @@ function ScopedAppShell({ children }: { children: ReactNode }) {
     const q = query.trim();
     if (!q) return allowedSections;
     return allowedSections
-      .map((section) => {
+      .map((section): MenuSection | null => {
         if (matchesSearch(section.label, q)) return section;
         const kids = (section.children ?? []).filter((c) => matchesSearch(c.label, q));
         return kids.length ? { ...section, children: kids } : null;

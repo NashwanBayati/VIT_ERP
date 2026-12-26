@@ -218,7 +218,7 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
         listEnabled={!form} onList={workspace.list} onDetails={() => workspace.open()} />
       {form && (
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>{editingId ? 'تعديل' : 'إضافة'} {definition.singular}</Text>
+          <Text style={styles.cardTitle}>البيانات الأساسية</Text>
           {contactKind && <ContactPickerButton currentName={form.name} currentPhone={form.phoneNumber}
             disabled={saving} onApply={values => {
               setForm(current => current && fillContactForm(current, values));
@@ -266,13 +266,6 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
               <Text style={styles.secondaryText}>حفظ سجل مستقل رغم التطابق</Text>
             </Pressable>
           </View>}
-          <Pressable accessibilityRole="button" accessibilityState={{ disabled: !MASTER_DATA_WRITES_ENABLED || saving }}
-            disabled={!MASTER_DATA_WRITES_ENABLED || saving} style={[styles.primaryButton, (!MASTER_DATA_WRITES_ENABLED || saving) && styles.disabled]} onPress={() => void save()}>
-            <Text style={styles.primaryButtonText}>{saving ? 'جارٍ الحفظ...' : 'حفظ'}</Text>
-          </Pressable>
-          <Pressable accessibilityRole="button" style={styles.secondaryButton} disabled={saving} onPress={() => { setForm(null); setMessage(null); if (!currentRecord) workspace.list(); }}>
-            <Text style={styles.secondaryText}>إلغاء</Text>
-          </Pressable>
         </View>
       )}
       {message && <Text accessibilityRole="alert" style={(message.startsWith('تم الحفظ وعرض') || message.startsWith('تم العثور')) ? styles.success : styles.error}>{message}</Text>}
@@ -317,15 +310,16 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
     <SafeAreaView style={styles.safe}>
       <View style={styles.fixedCommands}>
         <ErpMaskHeader selectedLabel={currentRecord?.values.name}
-        title={`${definition.icon} ${definition.title}`}
-        actions={[
+        title={form ? `${editingId ? 'تعديل' : 'إضافة'} ${definition.singular}` : definition.title}
+        actions={form ? [
+          { key: 'save', label: saving ? 'جارٍ الحفظ...' : 'حفظ', disabled: !canWrite || saving, onPress: () => void save() },
+          { key: 'cancel', disabled: saving, onPress: () => { setForm(null); setEditingId(undefined); setDuplicateCandidates([]); setDuplicateKey(''); setMessage(null); if (!currentRecord) workspace.list(); } },
+        ] : [
           { key: 'new', label: `إضافة ${definition.singular}`, disabled: !commands.create, onPress: () => begin() },
-          { key: 'view', disabled: !currentRecord || !!form, onPress: () => { workspace.open(); listRef.current?.scrollToOffset({ offset: 0, animated: true }); } },
-          ...(form ? [{ key: 'save' as const, disabled: !canWrite || saving, onPress: () => void save() }] : [
-            { key: 'edit' as const, disabled: !commands.edit, onPress: () => { if (currentRecord) begin(currentRecord); } },
-            { key: 'delete' as const, label: 'تعطيل', disabled: !commands.deactivate, onPress: () => { if (currentRecord) begin(currentRecord, true); } },
-          ]),
-          { key: 'print', disabled: !commands.print || !!form, onPress: () => { if (currentRecord) void printRecord(definition.singular, fieldsFor(currentRecord)); } },
+          { key: 'view', disabled: !currentRecord, onPress: () => { workspace.open(); listRef.current?.scrollToOffset({ offset: 0, animated: true }); } },
+          { key: 'edit', disabled: !commands.edit, onPress: () => { if (currentRecord) begin(currentRecord); } },
+          { key: 'deactivate', label: 'تعطيل', disabled: !commands.deactivate, onPress: () => { if (currentRecord) begin(currentRecord, true); } },
+          { key: 'print', disabled: !commands.print, onPress: () => { if (currentRecord) void printRecord(definition.singular, fieldsFor(currentRecord)); } },
         ]}
       />
       </View>

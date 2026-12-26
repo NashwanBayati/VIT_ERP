@@ -73,13 +73,14 @@ function CompanyExpensesForm({ companyId, userId, canWrite }: { companyId: strin
   const state = loadResult?.attempt === attempt ? loadResult.state : 'loading';
 
   useEffect(() => {
-    let active = true; generation.current += 1; setMoreBusy(false);
+    let active = true; generation.current += 1;
     // Listing is read-only. Recurrence templates are not posted merely by opening a page.
     listExpensePage(companyId).then(page => {
       if (!active) return;
+      setMoreBusy(false);
       setExpenses(page.records); setNext(page.next);
       setLoadResult({ attempt, state: 'ready' });
-    }).catch(() => { if (active) setLoadResult({ attempt, state: 'error' }); });
+    }).catch(() => { if (active) { setMoreBusy(false); setLoadResult({ attempt, state: 'error' }); } });
     return () => { active = false; generation.current += 1; };
   }, [companyId, attempt]);
 
@@ -179,15 +180,14 @@ function CompanyExpensesForm({ companyId, userId, canWrite }: { companyId: strin
       <View style={styles.fixedCommands}>
         <ErpMaskHeader selectedLabel={selectedExpense?.title}
           title="💸 المصروفات"
-          actions={[
+          actions={formOpen ? [
+            { key: 'save', disabled: busy || !canWrite, label: busy ? 'جارٍ الحفظ...' : 'حفظ', onPress: () => void save() },
+            { key: 'cancel', disabled: busy, onPress: () => { setEditing(null); setFormOpen(false); if (!selectedExpense) workspace.list(); } },
+          ] : [
             { key: 'new', label: 'مصروف جديد', disabled: !commands.create, onPress: startNew },
-            { key: 'view', disabled: !commands.view || formOpen, onPress: () => workspace.open() },
-            ...(formOpen ? [{ key: 'save' as const, disabled: busy || !canWrite, onPress: () => void save() }]
-              : [{ key: 'edit' as const, disabled: !commands.edit, onPress: () => { if (selectedExpense) startEdit(selectedExpense); } },
-                { key: 'delete' as const, disabled: !commands.remove }]),
-            { key: 'print', disabled: !commands.print || formOpen, onPress: () => {
-              if (selectedExpense) void printRecord('بيانات المصروف', fieldsFor(selectedExpense));
-            } },
+            { key: 'view', disabled: !commands.view, onPress: () => workspace.open() },
+            { key: 'edit', disabled: !commands.edit, onPress: () => { if (selectedExpense) startEdit(selectedExpense); } },
+            { key: 'print', disabled: !commands.print, onPress: () => { if (selectedExpense) void printRecord('بيانات المصروف', fieldsFor(selectedExpense)); } },
           ]}
         />
       </View>
@@ -262,14 +262,6 @@ function CompanyExpensesForm({ companyId, userId, canWrite }: { companyId: strin
           <Text style={styles.label}>ملاحظة</Text>
           <TextInput value={note} editable={!busy} onChangeText={setNote}
             placeholder="ملاحظة اختيارية" placeholderTextColor="#718096" style={styles.input} />
-          <Pressable accessibilityRole="button" disabled={busy}
-            onPress={() => void save()} style={[styles.save, busy && styles.disabled]}>
-            <Text style={styles.saveText}>{busy ? 'جارٍ الحفظ...' : editing ? 'حفظ التعديل' : 'حفظ المصروف'}</Text>
-          </Pressable>
-          <Pressable accessibilityRole="button" disabled={busy} style={styles.retry}
-            onPress={() => { setEditing(null); setFormOpen(false); if (!selectedExpense) workspace.list(); }}>
-            <Text style={styles.retryText}>إلغاء</Text>
-          </Pressable>
         </View>}
 
         <View style={styles.card}>

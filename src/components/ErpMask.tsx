@@ -165,7 +165,7 @@ const styles = StyleSheet.create({
   createText: { color: '#fff', fontSize: 12, fontWeight: '800' },
   maskTitle: {
     color: '#FFFFFF', fontSize: 18, fontWeight: '900',
-    textAlign: 'right', writingDirection: 'rtl', flexShrink: 1,
+    textAlign: 'right', writingDirection: 'rtl', flex: 1, flexShrink: 1,
   },
   toolbar: { flexDirection: 'row-reverse', alignItems: 'center', flexWrap: 'wrap', gap: 5, width: '100%' },
   toolButton: {

@@ -101,16 +101,17 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
   useEffect(() => {
     if (!admin) return;
     let active = true;
-    pageGeneration.current += 1; setMoreBusy(false);
+    pageGeneration.current += 1;
     Promise.all([
       companyRepository().listMembers(session.companyId),
       companyRepository().listInvitations(session.companyId),
     ]).then(([memberRows, invitationRows]) => {
       if (!active) return;
+      setMoreBusy(false);
       setMembers(memberRows.records); setMemberNext(memberRows.next);
       setInvitations(invitationRows.records); setInviteNext(invitationRows.next);
       setLoadResult({ attempt, state: 'ready' });
-    }).catch(() => { if (active) setLoadResult({ attempt, state: 'error' }); });
+    }).catch(() => { if (active) { setMoreBusy(false); setLoadResult({ attempt, state: 'error' }); } });
     return () => { active = false; pageGeneration.current += 1; };
   }, [admin, session.companyId, attempt]);
 
@@ -220,8 +221,8 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
     <SafeAreaView style={styles.safe}>
       <View style={styles.fixedCommands}>
         <ErpMaskHeader selectedLabel={selection?.record.displayName}
-          title="👷 العمال والصلاحيات"
-          actions={[
+          title={inviteOpen ? 'دعوة عامل' : editingId ? 'تعديل الصلاحيات' : 'العمال والصلاحيات'}
+          actions={inviteOpen || editingId ? [] : [
             { key: 'new', label: 'دعوة جديدة', disabled: !canChange, onPress: () => { setInviteOpen(true); workspace.clear(); setLastLink(''); setLastWorkerId(''); } },
             { key: 'view', disabled: !selection || inviteOpen || !!editingId, onPress: () => workspace.open() },
             { key: 'edit', label: 'الصلاحيات', disabled: !canChange || !canEditMember,

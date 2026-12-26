@@ -179,7 +179,7 @@ function CompanyProfileForm({ session, admin }: { session: CompanySession; admin
             </View>
             {field('أو رابط اللوغو (https)', 'logoUrl', 'https://.../logo.png', 'url')}
             <Text style={styles.hint}>
-              اسم الشركة واللوغو يظهران في ترويسة الفاتورة عند الطباعة والإرسال واتساب.
+              اسم الشركة واللوغو يظهران في ترويسة الفاتورة عند طباعة الفاتورة.
               الهاتف والإيميل والعنوان بيانات خاصة بالمدير.
             </Text>
             {message && <Text style={styles.error}>{message}</Text>}

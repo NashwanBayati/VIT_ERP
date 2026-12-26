@@ -309,11 +309,11 @@ function CompanySalesScreen() {
     let active = true;
     const generation = ++browseGeneration.current;
     stockLoads.current.clear();
-    mounted.current = true; setPageBusy(null);
+    mounted.current = true;
     salesRepository().load(companyId, user.uid, false, { view })
       .then((data) => {
         if (!active) return;
-        setRole(data.role);
+        setPageBusy(null); setRole(data.role);
         setPermissions(data.permissions);
         setCustomers(data.customers);
         setWarehouses(data.warehouses);
@@ -327,7 +327,7 @@ function CompanySalesScreen() {
         setLoadResult({ key: requestKey, state: 'ready' });
       })
       .catch(() => {
-        if (active) setLoadResult({ key: requestKey, state: 'error' });
+        if (active) { setPageBusy(null); setLoadResult({ key: requestKey, state: 'error' }); }
       });
     ((view === 'new' || view === 'invoices') ? salesRepository().processPending(companyId, user.uid) : Promise.resolve())
       .then(() => view === 'new' || view === 'invoices' ? salesRepository().loadPending(companyId) : [])
@@ -371,10 +371,6 @@ function CompanySalesScreen() {
     } catch { if (generation === browseGeneration.current) setMessage('تعذر تحميل نتائج إضافية. حاول مرة أخرى.'); }
     finally { if (generation === browseGeneration.current) setPageBusy(null); }
   };
-  const moreButton = (resource: SalesBrowseResource, label = 'تحميل المزيد') => cursors[resource]
-    ? <ActionButton label={pageBusy === resource ? 'جارٍ التحميل...' : label} secondary disabled={pageBusy !== null || busy !== null} onPress={() => void loadPage(resource)} />
-    : null;
-
   // Resolve only the IDs in a loaded balance page, not the entire catalog.
   const stockMetadataIds = useRef(new Set<string>());
   useEffect(() => { stockMetadataIds.current.clear(); }, [requestKey]);
@@ -1014,16 +1010,12 @@ function CompanySalesScreen() {
           { key: 'back', label: 'قائمة الفواتير', onPress: () => requestWorkspaceNavigation(() => router.push('/sales?view=invoices')) },
           { key: 'cancel', label: 'إلغاء المسودة', disabled: busy !== null || addingCustomer || addingProduct || !invoiceDirty,
             onPress: () => confirmRecordAction('إفراغ المسودة', 'ستُمسح بيانات الفاتورة غير المحفوظة فقط.', clearInvoice) },
-          { key: 'print', label: 'طباعة آخر فاتورة', disabled: !lastInvoice, onPress: () => {
-            if (lastInvoice) void printInvoice(lastInvoice, 'a4', branding).catch(() => setMessage('تعذر تجهيز الفاتورة للطباعة.'));
-          } },
-        ]} /> : view === 'stock' ? <ErpMaskHeader title="أرصدة المخزون" selectedLabel={selectedBalance ? balanceFields(selectedBalance)[0].value : undefined} actions={[
-          { key: 'new', label: 'إدخال كمية', disabled: state !== 'ready' || !canManageStock(role, permissions) || busy !== null || stockFormVisible,
-            onPress: () => { setStockQuantity(''); setStockFormVisible(true); stockWorkspace.clear(); } },
-          ...(stockFormVisible ? [{ key: 'cancel' as const, label: 'إلغاء', disabled: busy !== null, onPress: () => { const cancel = () => { setStockQuantity(''); setStockFormVisible(false); stockWorkspace.list(); }; if (stockDirty) confirmRecordAction('إلغاء إدخال الكمية','ستُمسح الكمية غير المحفوظة.',cancel); else cancel(); } }] : []),
-          { key: 'view', disabled: !selectedBalance || stockFormVisible, onPress: () => stockWorkspace.open() },
-          { key: 'print', disabled: !selectedBalance || stockFormVisible,
-            onPress: () => { if (selectedBalance) void printRecord('رصيد المخزون', balanceFields(selectedBalance)); } },
+        ]} /> : view === 'stock' ? <ErpMaskHeader title={stockFormVisible ? 'إدخال كمية مخزون' : 'أرصدة المخزون'} selectedLabel={selectedBalance ? balanceFields(selectedBalance)[0].value : undefined} actions={stockFormVisible ? [
+          { key: 'cancel', label: 'إلغاء', disabled: busy !== null, onPress: () => { const cancel = () => { setStockQuantity(''); setStockFormVisible(false); stockWorkspace.list(); }; if (stockDirty) confirmRecordAction('إلغاء إدخال الكمية','ستُمسح الكمية غير المحفوظة.',cancel); else cancel(); } },
+        ] : [
+          { key: 'new', label: 'إدخال كمية', disabled: state !== 'ready' || !canManageStock(role, permissions) || busy !== null, onPress: () => { setStockQuantity(''); setStockFormVisible(true); stockWorkspace.clear(); } },
+          { key: 'view', disabled: !selectedBalance, onPress: () => stockWorkspace.open() },
+          { key: 'print', disabled: !selectedBalance, onPress: () => { if (selectedBalance) void printRecord('رصيد المخزون', balanceFields(selectedBalance)); } },
         ]} /> : <ErpMaskHeader title="المبيعات" actions={[
           { key: 'new', label: 'فاتورة جديدة', disabled: state !== 'ready' || !canSell(role, permissions), onPress: () => requestWorkspaceNavigation(() => router.push('/sales?view=new')) },
           { key: 'back', label: 'قائمة الفواتير', onPress: () => requestWorkspaceNavigation(() => router.push('/sales?view=invoices')) },
@@ -1041,7 +1033,7 @@ function CompanySalesScreen() {
         </Text>
 
         {success && <Text accessibilityRole="alert" style={styles.success}>{success}</Text>}
-        {view === 'new' && lastInvoice && <InvoiceActions invoice={lastInvoice} branding={branding} />}
+        {view === 'new' && lastInvoice && !invoiceDirty && <View style={styles.card}><Text style={styles.cardTitle}>آخر فاتورة: {lastInvoice.invoiceNumber}</Text><InvoiceActions invoice={lastInvoice} branding={branding} /></View>}
         {message && <Text accessibilityRole="alert" style={styles.error}>{message}</Text>}
         {state === 'loading' && <ActivityIndicator style={styles.loading} color="#246BFD" size="large" />}
         {state === 'error' && (
@@ -1520,13 +1512,13 @@ function CompanySalesScreen() {
 
             {view === 'stock' && (
             <>
-            <RecordTabs busy={busy !== null} tab={stockTab} count={stockRows.length}
+            {!stockFormVisible && <RecordTabs busy={busy !== null} tab={stockTab} count={stockRows.length}
               detailsEnabled={stockFormVisible || !!selectedBalance} listEnabled={!stockFormVisible} detailsLabel={stockFormVisible ? 'إدخال كمية' : 'تفاصيل الرصيد'}
               onList={() => { const showList = () => { setStockQuantity(''); setStockFormVisible(false); stockWorkspace.list(); };
                 if (stockDirty) confirmRecordAction('ترك إدخال المخزون', 'سيُمسح حقل الكمية غير المحفوظ.', showList); else showList(); }}
-              onDetails={() => { if (selectedBalance) stockWorkspace.open(); }} />
+              onDetails={() => { if (selectedBalance) stockWorkspace.open(); }} />}
             {stockFormVisible && <View style={styles.card}>
-              <Text style={styles.cardTitle}>إدخال كمية مخزون</Text>
+              <Text style={styles.cardTitle}>بيانات حركة المخزون</Text>
               <Text style={styles.detail}>
                 استخدمها للكمية الافتتاحية أو عند استلام بضاعة، وستُسجل كحركة مخزون في المخزن المختار.
               </Text>
@@ -1562,7 +1554,7 @@ function CompanySalesScreen() {
                   return { id: item.id, label: fields[0].value,
                     cells: [{ value: fields[0].value, secondary: fields[1].value }, { value: fields[2].value }, { value: fields[3].value }] };
                 })} />
-              {moreButton('stock', 'تحميل أرصدة إضافية')}
+              {cursors.stock && <ActionButton label={pageBusy === 'stock' ? 'جارٍ التحميل...' : 'تحميل أرصدة إضافية'} secondary disabled={pageBusy !== null || busy !== null} onPress={() => void loadPage('stock')} />}
             </>}
             {stockTab === 'details' && !stockFormVisible && selectedBalance && <>
               <SelectedRecord title={balanceFields(selectedBalance)[0].value} index={stockWorkspace.index}
@@ -1676,7 +1668,7 @@ function CompanySalesScreen() {
                         : (status.key === 'returned' || status.key === 'cancelled' || status.key === 'draft') ? 'neutral' : 'warning' },
                     ] };
                 })} />
-              {moreButton('sales', 'تحميل فواتير أقدم')}
+              {cursors.sales && <ActionButton label={pageBusy === 'sales' ? 'جارٍ التحميل...' : 'تحميل فواتير أقدم'} secondary disabled={pageBusy !== null || busy !== null} onPress={() => void loadPage('sales')} />}
               {selectedSale && <SelectedRecord title={selectedSale.invoiceNumber} subtitle={displayCustomerName(selectedSale)}
                 index={invoiceWorkspace.index} total={scopedSales.length} onMove={invoiceWorkspace.move} busy={busy !== null} />}
               </>}
@@ -1793,7 +1785,7 @@ function CompanySalesScreen() {
               {picker === 'products' && pickerProducts.length === 0 && (
                 <Text style={styles.detail}>لا توجد أصناف مطابقة في السجلات المحمّلة.</Text>
               )}
-              {picker && moreButton(picker, 'تحميل سجلات إضافية')}
+              {picker && cursors[picker] && <ActionButton label={pageBusy === picker ? 'جارٍ التحميل...' : 'تحميل سجلات إضافية'} secondary disabled={pageBusy !== null || busy !== null} onPress={() => void loadPage(picker)} />}
             </ScrollView>
           </View>
         </SafeAreaView>
@@ -2000,6 +1992,6 @@ const styles = StyleSheet.create({
   stickyInfo: { flex: 1, flexShrink: 1, minWidth: 0 },
   stickyTotal: { color: '#FFFFFF', fontSize: 16, fontWeight: '900', textAlign: 'right', writingDirection: 'rtl' },
   stickyMeta: { color: '#C7D2E8', fontSize: 10, marginTop: 2, textAlign: 'right', writingDirection: 'rtl', flexShrink: 1 },
-  stickySave: { backgroundColor: '#16A878', borderRadius: 12, paddingHorizontal: 16, paddingVertical: 12, flexShrink: 0 },
+  stickySave: { backgroundColor: '#246BFD', borderRadius: 12, paddingHorizontal: 16, paddingVertical: 12, flexShrink: 0 },
   stickySaveText: { color: '#FFFFFF', fontSize: 13, fontWeight: '900', textAlign: 'center' },
 });

@@ -1,8 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useRef, useEffect, useState } from 'react';
 import {
   ActivityIndicator, Platform, Pressable, SafeAreaView, ScrollView, Share,
   StyleSheet, Text, TextInput, View,
 } from 'react-native';
+import { DirectSearchPanel, useDirectSearch } from '../components/DirectSearchPanel';
+import { PageContinuation } from '../components/PageContinuation';
+import { mergeRows } from '../components/listPagination';
 import { ErpMaskHeader } from '../components/ErpMask';
 import { useWorkspaceDraftGuard } from '../components/useWorkspaceDraftGuard';
 import { RecordTabs, RecordTable, SelectedRecord, useRecordWorkspace } from '../components/RecordWorkspace';
@@ -13,7 +16,7 @@ import { ContactPickerButton } from '../contacts/ContactPickerButton';
 import { normalizeDigits, fillContactForm } from '../contacts/contactModel';
 import { isCompanyAdmin, useCompanySession, type CompanySession } from '../session/CompanySession';
 import {
-  NO_PERMISSIONS, PERMISSION_LABELS, ROLE_LABELS,
+  ALL_PERMISSIONS, NO_PERMISSIONS, PERMISSION_LABELS, ROLE_LABELS, roleForPermissions,
   type Permissions,
 } from './permissions';
 import {
@@ -71,6 +74,10 @@ export function WorkersScreen() {
 function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin: boolean }) {
   const [members, setMembers] = useState<Member[]>([]);
   const [invitations, setInvitations] = useState<Invitation[]>([]);
+  const [memberNext, setMemberNext] = useState<string | null>(null);
+  const [inviteNext, setInviteNext] = useState<string | null>(null);
+  const [moreBusy, setMoreBusy] = useState(false);
+  const pageGeneration = useRef(0);
   const [loadResult, setLoadResult] = useState<{ attempt: number; state: 'ready' | 'error' } | null>(null);
   const [attempt, setAttempt] = useState(0);
   const state = loadResult?.attempt === attempt ? loadResult.state : 'loading';
@@ -88,23 +95,41 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
   const [editingId, setEditingId] = useState<string | null>(null);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [search, setSearch] = useState('');
+  const direct = useDirectSearch(`${session.companyId}:${session.user.uid}:${attempt}`);
   const [editingPermissions, setEditingPermissions] = useState<Permissions>(NO_PERMISSIONS);
 
   useEffect(() => {
     if (!admin) return;
     let active = true;
+    pageGeneration.current += 1;
     Promise.all([
       companyRepository().listMembers(session.companyId),
       companyRepository().listInvitations(session.companyId),
     ]).then(([memberRows, invitationRows]) => {
       if (!active) return;
-      setMembers(memberRows);
-      setInvitations(invitationRows);
+      setMoreBusy(false);
+      setMembers(memberRows.records); setMemberNext(memberRows.next);
+      setInvitations(invitationRows.records); setInviteNext(invitationRows.next);
       setLoadResult({ attempt, state: 'ready' });
-    }).catch(() => { if (active) setLoadResult({ attempt, state: 'error' }); });
-    return () => { active = false; };
+    }).catch(() => { if (active) { setMoreBusy(false); setLoadResult({ attempt, state: 'error' }); } });
+    return () => { active = false; pageGeneration.current += 1; };
   }, [admin, session.companyId, attempt]);
 
+  const loadMore = async () => {
+    if (!admin || state !== 'ready' || busy || moreBusy || direct.busy || (!memberNext && !inviteNext)) return;
+    const generation = pageGeneration.current;
+    setMoreBusy(true); setMessage(null);
+    try {
+      const [m, i] = await Promise.all([
+        memberNext ? companyRepository().listMembers(session.companyId, memberNext) : null,
+        inviteNext ? companyRepository().listInvitations(session.companyId, inviteNext) : null,
+      ]);
+      if (generation !== pageGeneration.current) return;
+      if (m) { setMembers(rows => mergeRows(rows, m.records, r => r.id)); setMemberNext(m.next); }
+      if (i) { setInvitations(rows => mergeRows(rows, i.records, r => r.id)); setInviteNext(i.next); }
+    } catch { if (generation === pageGeneration.current) setMessage('تعذر تحميل الصفحة التالية. حاول مجدداً.'); }
+    finally { if (generation === pageGeneration.current) setMoreBusy(false); }
+  };
   const scopedRows = admin && state === 'ready' ? [
     ...members.map(member => ({ id: 'member:' + member.id, kind: 'member' as const, record: member })),
     ...invitations.map(invite => ({ id: 'invite:' + invite.id, kind: 'invite' as const, record: invite })),
@@ -115,7 +140,7 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
   const selectedMember = selection?.kind === 'member' ? selection.record : undefined;
   const selectedInvite = selection?.kind === 'invite' ? selection.record : undefined;
   const canEditMember = !!selectedMember && selectedMember.role !== 'owner' && selectedMember.id !== session.user.uid;
-  const canChange = admin && state === 'ready' && !busy && !inviteOpen && !editingId;
+  const canChange = admin && state === 'ready' && !busy && !moreBusy && !direct.busy && !inviteOpen && !editingId;
   const invitationStatus = (invite: Invitation) => invite.status === 'pending' ? 'بانتظار القبول'
     : invite.status === 'accepted' ? 'تم قبولها' : invite.status === 'cancelled' ? 'ملغاة' : 'منتهية';
   const printSelection = () => {
@@ -129,12 +154,11 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
     ]);
   };
   const run = async (action: () => Promise<void>, ok: string) => {
-    if (busy || !admin || state !== 'ready') return;
+    if (busy || moreBusy || direct.busy || !admin || state !== 'ready') return;
     setBusy(true); setMessage(null); setSuccess(null);
     try {
       await action();
       setSuccess(ok);
-      setAttempt((value) => value + 1);
     } catch (error) {
       setMessage(error instanceof CompanyValidationError
         ? error.message
@@ -146,6 +170,9 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
     const invite = await companyRepository().createInvitation(
       session.companyId, session.user.uid, name, permissions, makeAdmin, workerWhatsApp,
     );
+    setInvitations(rows => mergeRows(rows, [{ id: invite.token, displayName: name.trim(), workerId: invite.workerId,
+      role: makeAdmin ? 'admin' : roleForPermissions(permissions), permissions: makeAdmin ? { ...ALL_PERMISSIONS } : permissions,
+      status: 'pending', createdAt: new Date(), expiresAt: new Date(Date.now() + 7 * 86400000) }], row => row.id));
     setLastLink(inviteLink(invite));
     setLastWorkerId(invite.workerId ?? '');
     setName('');
@@ -157,13 +184,20 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
     const deactivate = member.status === 'active';
     confirmRecordAction(deactivate ? 'إيقاف العامل' : 'إعادة تفعيل العامل',
       `${member.displayName} — ${deactivate ? 'سيُمنع من الوصول إلى بيانات الشركة.' : 'سيستعيد الصلاحيات المحددة له.'}`,
-      () => void run(() => companyRepository().setMemberStatus(session.companyId, member.id, deactivate ? 'inactive' : 'active'),
+      () => void run(async () => {
+        const status = deactivate ? 'inactive' : 'active';
+        await companyRepository().setMemberStatus(session.companyId, member.id, status);
+        setMembers(rows => rows.map(row => row.id === member.id ? { ...row, status } : row));
+      },
         deactivate ? 'تم إيقاف العامل.' : 'تمت إعادة تفعيل العامل.'));
   };
   const cancelInvitation = (invitation: Invitation) => {
     if (!admin || busy || invitation.status !== 'pending') return;
     confirmRecordAction('إلغاء الدعوة', `هل تريد إلغاء الدعوة الخاصة بـ ${invitation.displayName}؟ لن يعمل رابطها بعد ذلك.`,
-      () => void run(() => companyRepository().cancelInvitation(session.companyId, invitation.id), 'تم إلغاء الدعوة.'));
+      () => void run(async () => {
+        await companyRepository().cancelInvitation(session.companyId, invitation.id);
+        setInvitations(rows => rows.map(row => row.id === invitation.id ? { ...row, status: 'cancelled' } : row));
+      }, 'تم إلغاء الدعوة.'));
   };
   const shareLink = async (link: string) => {
     try {
@@ -187,8 +221,8 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
     <SafeAreaView style={styles.safe}>
       <View style={styles.fixedCommands}>
         <ErpMaskHeader selectedLabel={selection?.record.displayName}
-          title="👷 العمال والصلاحيات"
-          actions={[
+          title={inviteOpen ? 'دعوة عامل' : editingId ? 'تعديل الصلاحيات' : 'العمال والصلاحيات'}
+          actions={inviteOpen || editingId ? [] : [
             { key: 'new', label: 'دعوة جديدة', disabled: !canChange, onPress: () => { setInviteOpen(true); workspace.clear(); setLastLink(''); setLastWorkerId(''); } },
             { key: 'view', disabled: !selection || inviteOpen || !!editingId, onPress: () => workspace.open() },
             { key: 'edit', label: 'الصلاحيات', disabled: !canChange || !canEditMember,
@@ -230,15 +264,25 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
             <RecordTabs busy={busy} tab={tab} count={scopedRows.length} detailsEnabled={!!selection || inviteOpen}
               listEnabled={!inviteOpen && !editingId} onList={workspace.list} onDetails={() => workspace.open()} />
             {tab === 'list' && <>
-              <TextInput value={search} onChangeText={value => { setSearch(value); workspace.clear(); }}
-                placeholder="بحث عن عامل أو دعوة" accessibilityLabel="بحث في العمال والدعوات" style={styles.input} />
-              <RecordTable disabled={busy} selectedId={selection?.id} onSelect={workspace.select}
+              <TextInput value={search} onChangeText={value => { direct.reset(); setSearch(value); workspace.clear(); }}
+                placeholder="بحث في العمال والدعوات المحمّلة" accessibilityLabel="بحث في العمال والدعوات" style={styles.input} />
+              <DirectSearchPanel fields="بداية الاسم أو رمز العامل المطابق" query={search} busy={direct.busy}
+                disabled={busy || moreBusy} feedback={direct.feedback} onSearch={() => void direct.run(
+                  () => companyRepository().searchWorkerRecords(session.companyId, search), rows => {
+                    const memberHits = rows.flatMap(row => row.kind === 'member' ? [row.record] : []);
+                    const inviteHits = rows.flatMap(row => row.kind === 'invite' ? [row.record] : []);
+                    setMembers(current => mergeRows(current, memberHits, row => row.id));
+                    setInvitations(current => mergeRows(current, inviteHits, row => row.id));
+                  })} />
+              <RecordTable disabled={busy || direct.busy} selectedId={selection?.id} onSelect={workspace.select}
                 columns={[{ label: 'الاسم', flex: 1.5 }, { label: 'النوع' }, { label: 'الحالة' }]}
                 rows={scopedRows.map(row => ({ id: row.id, label: row.record.displayName,
                   cells: [{ value: row.record.displayName, secondary: row.record.workerId },
                     { value: row.kind === 'member' ? ROLE_LABELS[row.record.role] ?? row.record.role : 'دعوة' },
                     { value: row.kind === 'member' ? row.record.status === 'active' ? 'نشط' : 'موقوف' : invitationStatus(row.record),
                       tone: row.record.status === 'active' || row.record.status === 'accepted' ? 'good' : row.record.status === 'pending' ? 'warning' : 'neutral' }] }))} />
+              <PageContinuation shown={scopedRows.length} loaded={members.length + invitations.length} searching={!!search.trim()}
+                busy={busy || moreBusy || direct.busy} hasMore={!!memberNext || !!inviteNext} onMore={() => void loadMore()} />
             </>}
             {tab === 'details' && selection && !inviteOpen && <SelectedRecord title={selection.record.displayName}
               subtitle={selection.record.workerId} index={workspace.index} total={scopedRows.length}
@@ -347,6 +391,7 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
                             await companyRepository().updateMemberPermissions(
                               session.companyId, member.id, editingPermissions,
                             );
+                            setMembers(rows => rows.map(row => row.id === member.id ? { ...row, permissions: editingPermissions, role: roleForPermissions(editingPermissions) } : row));
                             setEditingId(null);
                           }, 'تم تحديث صلاحيات العامل.')}>
                           <Text style={styles.primaryText}>حفظ الصلاحيات</Text>

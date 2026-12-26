@@ -1,7 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View,
 } from 'react-native';
+import { PageContinuation } from '../components/PageContinuation';
+import { mergeRows } from '../components/listPagination';
+import { listExpensePage, type ExpenseCursor } from './listRepository';
 import { ErpMaskHeader } from '../components/ErpMask';
 import { useWorkspaceDraftGuard } from '../components/useWorkspaceDraftGuard';
 import { DetailFields, RecordTabs, RecordTable, SelectedRecord, useRecordWorkspace } from '../components/RecordWorkspace';
@@ -50,6 +53,9 @@ export function ExpensesScreen() {
 
 function CompanyExpensesForm({ companyId, userId, canWrite }: { companyId: string; userId: string; canWrite: boolean }) {
   const [expenses, setExpenses] = useState<Expense[]>([]);
+  const [next, setNext] = useState<ExpenseCursor | null>(null);
+  const [moreBusy, setMoreBusy] = useState(false);
+  const generation = useRef(0);
   const [loadResult, setLoadResult] = useState<{ attempt: number; state: 'ready' | 'error' } | null>(null);
   const [title, setTitle] = useState('');
   const [amount, setAmount] = useState('');
@@ -67,32 +73,27 @@ function CompanyExpensesForm({ companyId, userId, canWrite }: { companyId: strin
   const state = loadResult?.attempt === attempt ? loadResult.state : 'loading';
 
   useEffect(() => {
-    let active = true;
-    salesRepository().loadExpenses(companyId)
-      .then(async (loaded) => {
-        if (!active) return loaded;
-        const created = await salesRepository()
-          .processRecurringExpenses(companyId, userId, loaded).catch(() => 0);
-        return created > 0 ? salesRepository().loadExpenses(companyId) : loaded;
-      })
-      .then((rows) => {
-        if (!active) return;
-        // Keep just-saved expenses that the server query has not caught up
-        // with yet, so totals never lag one step behind a save.
-        setExpenses((current) => {
-          const local = new Map(current.map((row) => [row.id, row]));
-          const merged = rows.map((row) => row.createdAt ? row
-            : { ...row, createdAt: local.get(row.id)?.createdAt ?? new Date() });
-          const known = new Set(rows.map((row) => row.id));
-          const pending = current.filter((row) => !known.has(row.id));
-          return [...pending, ...merged].sort((a, b) =>
-            (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0));
-        });
-        setLoadResult({ attempt, state: 'ready' });
-      })
-      .catch(() => { if (active) setLoadResult({ attempt, state: 'error' }); });
-    return () => { active = false; };
-  }, [companyId, userId, attempt]);
+    let active = true; generation.current += 1;
+    // Listing is read-only. Recurrence templates are not posted merely by opening a page.
+    listExpensePage(companyId).then(page => {
+      if (!active) return;
+      setMoreBusy(false);
+      setExpenses(page.records); setNext(page.next);
+      setLoadResult({ attempt, state: 'ready' });
+    }).catch(() => { if (active) { setMoreBusy(false); setLoadResult({ attempt, state: 'error' }); } });
+    return () => { active = false; generation.current += 1; };
+  }, [companyId, attempt]);
+
+  const loadMore = async () => {
+    if (!next || moreBusy || busy || state !== 'ready') return;
+    const request = generation.current; setMoreBusy(true); setMessage(null);
+    try {
+      const page = await listExpensePage(companyId, next);
+      if (request !== generation.current) return;
+      setExpenses(rows => mergeRows(rows, page.records, row => row.id)); setNext(page.next);
+    } catch { if (request === generation.current) setMessage('تعذر تحميل الصفحة التالية. حاول مجدداً.'); }
+    finally { if (request === generation.current) setMoreBusy(false); }
+  };
 
   const totals = useMemo(() => ({
     // Share of this month only: a yearly expense counts amount/12 here,
@@ -149,7 +150,7 @@ function CompanyExpensesForm({ companyId, userId, canWrite }: { companyId: strin
         ? 'تم تعديل المصروف، والصافي الآن يحسب حصة فترته.'
         : recurrence === 'once'
           ? 'تم حفظ المصروف في قاعدة البيانات.'
-          : 'تم حفظ المصروف المتكرر، وسيُسجَّل تلقائياً كل مرة يحين موعده.');
+          : 'تم حفظ المصروف المتكرر، ويُحتسب حسب الفترة المحددة.');
     } catch (error) {
       setMessage(error instanceof SalesValidationError
         ? error.message
@@ -179,15 +180,14 @@ function CompanyExpensesForm({ companyId, userId, canWrite }: { companyId: strin
       <View style={styles.fixedCommands}>
         <ErpMaskHeader selectedLabel={selectedExpense?.title}
           title="💸 المصروفات"
-          actions={[
+          actions={formOpen ? [
+            { key: 'save', disabled: busy || !canWrite, label: busy ? 'جارٍ الحفظ...' : 'حفظ', onPress: () => void save() },
+            { key: 'cancel', disabled: busy, onPress: () => { setEditing(null); setFormOpen(false); if (!selectedExpense) workspace.list(); } },
+          ] : [
             { key: 'new', label: 'مصروف جديد', disabled: !commands.create, onPress: startNew },
-            { key: 'view', disabled: !commands.view || formOpen, onPress: () => workspace.open() },
-            ...(formOpen ? [{ key: 'save' as const, disabled: busy || !canWrite, onPress: () => void save() }]
-              : [{ key: 'edit' as const, disabled: !commands.edit, onPress: () => { if (selectedExpense) startEdit(selectedExpense); } },
-                { key: 'delete' as const, disabled: !commands.remove }]),
-            { key: 'print', disabled: !commands.print || formOpen, onPress: () => {
-              if (selectedExpense) void printRecord('بيانات المصروف', fieldsFor(selectedExpense));
-            } },
+            { key: 'view', disabled: !commands.view, onPress: () => workspace.open() },
+            { key: 'edit', disabled: !commands.edit, onPress: () => { if (selectedExpense) startEdit(selectedExpense); } },
+            { key: 'print', disabled: !commands.print, onPress: () => { if (selectedExpense) void printRecord('بيانات المصروف', fieldsFor(selectedExpense)); } },
           ]}
         />
       </View>
@@ -197,12 +197,12 @@ function CompanyExpensesForm({ companyId, userId, canWrite }: { companyId: strin
 
         <View style={styles.summary}>
           <View style={styles.summaryBox}>
-            <Text style={styles.summaryValue}>{nf.format(totals.monthTotal)} د.ع</Text>
-            <Text style={styles.summaryLabel}>حصة مصروفات هذا الشهر</Text>
+            <Text style={styles.summaryValue}>{next || state !== 'ready' ? '—' : `${nf.format(totals.monthTotal)} د.ع`}</Text>
+            <Text style={styles.summaryLabel}>{next ? 'إجمالي الشهر غير مكتمل — حمّل باقي السجلات' : 'حصة مصروفات هذا الشهر'}</Text>
           </View>
           <View style={styles.summaryBox}>
             <Text style={styles.summaryValue}>{nf.format(expenses.length)}</Text>
-            <Text style={styles.summaryLabel}>مصروف مسجل</Text>
+            <Text style={styles.summaryLabel}>مصروف محمّل</Text>
           </View>
         </View>
 
@@ -262,14 +262,6 @@ function CompanyExpensesForm({ companyId, userId, canWrite }: { companyId: strin
           <Text style={styles.label}>ملاحظة</Text>
           <TextInput value={note} editable={!busy} onChangeText={setNote}
             placeholder="ملاحظة اختيارية" placeholderTextColor="#718096" style={styles.input} />
-          <Pressable accessibilityRole="button" disabled={busy}
-            onPress={() => void save()} style={[styles.save, busy && styles.disabled]}>
-            <Text style={styles.saveText}>{busy ? 'جارٍ الحفظ...' : editing ? 'حفظ التعديل' : 'حفظ المصروف'}</Text>
-          </Pressable>
-          <Pressable accessibilityRole="button" disabled={busy} style={styles.retry}
-            onPress={() => { setEditing(null); setFormOpen(false); if (!selectedExpense) workspace.list(); }}>
-            <Text style={styles.retryText}>إلغاء</Text>
-          </Pressable>
         </View>}
 
         <View style={styles.card}>
@@ -286,12 +278,14 @@ function CompanyExpensesForm({ companyId, userId, canWrite }: { companyId: strin
           )}
           {state === 'ready' && tab === 'list' && <>
             <TextInput value={search} onChangeText={value => { setSearch(value); workspace.clear(); }}
-              accessibilityLabel="بحث في المصروفات" placeholder="ابحث عن مصروف أو تصنيف" style={styles.input} />
+              accessibilityLabel="بحث في المصروفات" placeholder="بحث في المصروفات المحمّلة" style={styles.input} />
             <RecordTable disabled={busy} selectedId={selectedExpense?.id} onSelect={workspace.select}
               columns={[{ label: 'المصروف', flex: 1.5 }, { label: 'المبلغ' }, { label: 'الفترة' }]}
               rows={scopedExpenses.map(item => ({ id: item.id, label: item.title,
                 cells: [{ value: item.title, secondary: item.category }, { value: nf.format(item.amount) + ' د.ع' },
                   { value: recurrenceLabel(item) || 'مرة واحدة', tone: item.recurringFrom ? 'neutral' : 'good' }] }))} />
+            <PageContinuation shown={scopedExpenses.length} loaded={expenses.length} searching={!!search.trim()}
+              hasMore={!!next} busy={busy || moreBusy} onMore={() => void loadMore()} />
           </>}
           {state === 'ready' && tab === 'details' && !formOpen && selectedExpense && <>
             <SelectedRecord title={selectedExpense.title} subtitle={selectedExpense.category} index={workspace.index}

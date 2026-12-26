@@ -1,7 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View,
 } from 'react-native';
+import { DirectSearchPanel, useDirectSearch } from '../components/DirectSearchPanel';
+import { PageContinuation } from '../components/PageContinuation';
+import { mergeRows } from '../components/listPagination';
 import { ErpMaskHeader } from '../components/ErpMask';
 import { useWorkspaceDraftGuard } from '../components/useWorkspaceDraftGuard';
 import { RecordTabs, RecordTable, SelectedRecord, useRecordWorkspace } from '../components/RecordWorkspace';
@@ -44,6 +47,10 @@ function ScopedSuperAdmin() {
   const session = useCompanySession();
   const [allowed, setAllowed] = useState<boolean | null>(null);
   const [companies, setCompanies] = useState<CompanyLicense[]>([]);
+  const [companyNext, setCompanyNext] = useState<string | null>(null);
+  const [inboxNext, setInboxNext] = useState<string | null>(null);
+  const [moreBusy, setMoreBusy] = useState(false);
+  const generation = useRef(0);
   const [pricing, setPricing] = useState<Pricing | null>(null);
   const [months, setMonths] = useState<Record<string, string>>({});
   const [limits, setLimits] = useState<Record<string, string>>({});
@@ -54,15 +61,17 @@ function ScopedSuperAdmin() {
   const [loadingData, setLoadingData] = useState(false);
   const [dataError, setDataError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
+  const direct = useDirectSearch(`${session.user.uid}:${attempt}`);
   const [savingLicense, setSavingLicense] = useState(false);
   const [licenseEditId, setLicenseEditId] = useState<string | null>(null);
 
   useEffect(() => {
-    let active = true;
+    let active = true; generation.current += 1;
     superAdminRepository().isSuperAdmin(session.user.uid).then(async (ok) => {
       if (!active) return;
+      setMoreBusy(false);
       setAllowed(ok);
-      if (!ok) return;
+      if (!ok) { setCompanies([]); setSupportMessages([]); setCompanyNext(null); setInboxNext(null); return; }
       setLoadingData(true); setDataError(null);
       const [rowsR, pricesR, inboxR] = await Promise.allSettled([
         superAdminRepository().companies(),
@@ -71,15 +80,33 @@ function ScopedSuperAdmin() {
       ]);
       if (!active) return;
       setLoadingData(false);
-      if (rowsR.status === 'fulfilled') setCompanies(rowsR.value);
+      if (rowsR.status === 'fulfilled') { setCompanies(rowsR.value.records); setCompanyNext(rowsR.value.next); }
       if (pricesR.status === 'fulfilled') setPricing(pricesR.value);
-      if (inboxR.status === 'fulfilled') setSupportMessages(inboxR.value);
+      if (inboxR.status === 'fulfilled') { setSupportMessages(inboxR.value.records); setInboxNext(inboxR.value.next); }
       const failed = [rowsR, pricesR, inboxR].find((r) => r.status === 'rejected') as PromiseRejectedResult | undefined;
       if (failed) setDataError(`تعذر تحميل بعض بيانات Super Admin (${(failed.reason as { code?: string })?.code ?? 'خطأ'}). تحقق من نشر قواعد Firebase.`);
     }).catch(() => { if (active) setAllowed(false); });
-    return () => { active = false; };
+    return () => { active = false; generation.current += 1; };
   }, [session.user.uid, attempt]);
 
+  const loadMore = async (target: 'companies' | 'inbox') => {
+    if (!allowed || loadingData || savingLicense || moreBusy || direct.busy) return;
+    const request = generation.current; setMoreBusy(true); setDataError(null);
+    try {
+      if (target === 'companies' && companyNext) {
+        const page = await superAdminRepository().companies(companyNext);
+        if (request === generation.current) { setCompanies(rows => mergeRows(rows, page.records, row => row.id)); setCompanyNext(page.next); }
+      } else if (target === 'inbox' && inboxNext) {
+        const page = await supportRepository().inbox(inboxNext);
+        if (request === generation.current) {
+          setSupportMessages(rows => mergeRows(rows, page.records, row => `${row.companyId}:${row.id}`)
+            .sort((a, b) => (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0)));
+          setInboxNext(page.next);
+        }
+      }
+    } catch { if (request === generation.current) setDataError('تعذر تحميل الصفحة التالية. حاول مجدداً.'); }
+    finally { if (request === generation.current) setMoreBusy(false); }
+  };
   const replySupport = async (companyId: string, companyName: string) => {
     const text = (supportReplies[companyId] ?? '').trim();
     if (!text) return;
@@ -102,6 +129,15 @@ function ScopedSuperAdmin() {
   const workspace = useRecordWorkspace(scopedCompanies, `${session.user.uid}:licenses`);
   const selectedCompany = workspace.selected;
   const tab = selectedCompany ? workspace.tab : 'list';
+  const selectedCompanyId = tab === 'details' ? selectedCompany?.id : undefined;
+  useEffect(() => {
+    if (!allowed || !selectedCompanyId) return;
+    let active = true;
+    superAdminRepository().workerCount(selectedCompanyId).then(count => {
+      if (active) setCompanies(rows => rows.map(row => row.id === selectedCompanyId ? { ...row, workerCount: count } : row));
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, [allowed, selectedCompanyId]);
   const fieldsFor = (company: CompanyLicense) => [
     { label: 'الشركة', value: company.name },
     { label: 'معرف الشركة', value: company.id },
@@ -209,6 +245,8 @@ function ScopedSuperAdmin() {
                     </View>
                   );
                 })}
+              {!loadingData && <PageContinuation shown={supportMessages.length} loaded={supportMessages.length} hasMore={!!inboxNext}
+                busy={moreBusy || savingLicense} onMore={() => void loadMore('inbox')} />}
             </View>
             <Text style={styles.note}>
               سنة 2027 مجانية لكل الشركات. الترخيص المدفوع يبدأ بعد نهايتها.
@@ -235,14 +273,20 @@ function ScopedSuperAdmin() {
             <RecordTabs busy={savingLicense} listEnabled={!licenseEditId} tab={tab} count={scopedCompanies.length} detailsEnabled={!!selectedCompany}
               onList={workspace.list} onDetails={() => workspace.open()} detailsLabel="تفاصيل الترخيص" />
             {tab === 'list' && <>
-              <TextInput value={search} onChangeText={value => { setSearch(value); workspace.clear(); }}
-                placeholder="بحث عن شركة" accessibilityLabel="بحث في الشركات" style={styles.input} />
-              <RecordTable disabled={savingLicense || !!licenseEditId} selectedId={selectedCompany?.id} onSelect={workspace.select}
+              <TextInput value={search} onChangeText={value => { direct.reset(); setSearch(value); workspace.clear(); }}
+                placeholder="بحث في الشركات المحمّلة" accessibilityLabel="بحث في الشركات" style={styles.input} />
+              <DirectSearchPanel scopeLabel="الشركات المتاحة للمشرف" fields="بداية اسم الشركة أو المعرف المطابق" query={search}
+                busy={direct.busy} disabled={loadingData || savingLicense || moreBusy} feedback={direct.feedback} onSearch={() => {
+                  if (allowed) void direct.run(() => superAdminRepository().searchCompanies(search), rows => setCompanies(current => mergeRows(current, rows, row => row.id)));
+                }} />
+              <RecordTable disabled={savingLicense || !!licenseEditId || direct.busy} selectedId={selectedCompany?.id} onSelect={workspace.select}
                 columns={[{ label: 'الشركة', flex: 1.5 }, { label: 'الانتهاء' }, { label: 'الترخيص' }]}
                 rows={scopedCompanies.map(company => ({ id: company.id, label: company.name,
                   cells: [{ value: company.name, secondary: company.id }, { value: dateLabel(company.licenseEndsAt) },
                     { value: company.licenseStatus === 'active' ? 'نشط' : company.licenseStatus === 'trial' ? 'تجريبي' : company.licenseStatus,
                       tone: company.licenseStatus === 'active' ? 'good' : 'neutral' }] }))} />
+              <PageContinuation shown={scopedCompanies.length} loaded={companies.length} searching={!!search.trim()} hasMore={!!companyNext}
+                busy={moreBusy || savingLicense || direct.busy} onMore={() => void loadMore('companies')} />
             </>}
             {tab === 'details' && selectedCompany && <SelectedRecord title={selectedCompany.name} subtitle={selectedCompany.id}
               index={workspace.index} total={scopedCompanies.length} onMove={workspace.move} busy={savingLicense || !!licenseEditId} />}

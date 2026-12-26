@@ -8,6 +8,9 @@ import { matchesSearch } from '../searchText';
 import { ContactPickerButton } from '../contacts/ContactPickerButton';
 import { isPhoneOnlyName, matchesPhoneQuery, normalizeDigits, fillContactForm } from '../contacts/contactModel';
 import { confirmRecordAction } from '../components/confirmRecordAction';
+import { DirectSearchPanel, useDirectSearch } from '../components/DirectSearchPanel';
+import { mergeRows } from '../components/listPagination';
+import { PageContinuation } from '../components/PageContinuation';
 import { ErpMaskHeader } from '../components/ErpMask';
 import { useWorkspaceDraftGuard } from '../components/useWorkspaceDraftGuard';
 import { DetailFields, RecordTabs, RecordTable, SelectedRecord, useRecordWorkspace } from '../components/RecordWorkspace';
@@ -39,16 +42,15 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
   const [canEdit, setCanEdit] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [search, setSearch] = useState('');
+  const direct = useDirectSearch(`${companyId}:${user.uid}:${kind}:${attempt}`);
 
   const [moreBusy, setMoreBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [form, setForm] = useState<FormValues | null>(null);
   const [editingId, setEditingId] = useState<string | undefined>();
   const [saving, setSaving] = useState(false);
-  const [contactSearchBusy, setContactSearchBusy] = useState(false);
   const [duplicateCandidates, setDuplicateCandidates] = useState<MasterRecord[]>([]);
   const [duplicateKey, setDuplicateKey] = useState('');
-  const searchToken = useRef(0);
   const contactKind = kind === 'customers' || kind === 'suppliers' ? kind : null;
   const draftKey = JSON.stringify([form?.name ?? '', form?.phoneNumber ?? '', editingId ?? '']);
   const { action, t } = useLocalSearchParams<{ action?: string; t?: string }>();
@@ -104,7 +106,7 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
   }, [action, t, loadState, canEdit, kind, form, saving]);
 
   const refresh = () => {
-    generation.current += 1;
+    generation.current += 1; direct.reset();
     setLoadState('loading');
     setMoreBusy(false);
     setMessage(null);
@@ -112,7 +114,7 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
   };
 
   const loadMore = async () => {
-    if (!nextId || moreBusy) return;
+    if (!nextId || moreBusy || direct.busy) return;
     const request = generation.current;
     setMoreBusy(true);
     setMessage(null);
@@ -174,21 +176,6 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
     }
   };
 
-  const searchAllContacts = async () => {
-    const query = search.trim();
-    if (!contactKind || !query || contactSearchBusy || loadState !== 'ready') return;
-    const token = ++searchToken.current;
-    const request = generation.current;
-    setContactSearchBusy(true); setMessage(null);
-    try {
-      const matches = await masterDataRepository().findContactRecords(companyId, contactKind,
-        isPhoneOnlyName(query) ? { phone: query } : { name: query });
-      if (!mounted.current || request !== generation.current || token !== searchToken.current) return;
-      setRecords(current => matches.reduce((rows, record) => upsertVisibleRecord(rows, record), current));
-      setMessage(matches.length ? `تم العثور على ${matches.length} سجل مطابق في الشركة.` : 'لا توجد سجلات مطابقة في الشركة.');
-    } catch { if (mounted.current && token === searchToken.current) setMessage('تعذر البحث في جميع السجلات. حاول مجدداً.'); }
-    finally { if (mounted.current && token === searchToken.current) setContactSearchBusy(false); }
-  };
   // Partial Arabic-aware search (see ../searchText): «تشيبس» finds all
   // chips and «تشيبس ليز» narrows to the matching one.
   const visibleRecords = records.filter((record) => (contactKind && isPhoneOnlyName(search) && matchesPhoneQuery(record.values.phoneNumber, search)) || matchesSearch(
@@ -200,7 +187,7 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
   const tab = form ? 'details' : currentRecord ? workspace.tab : 'list';
   const canWrite = canEdit && MASTER_DATA_WRITES_ENABLED;
   const commands = masterCommands(currentRecord?.values.status, canWrite,
-    loadState === 'ready', !!currentRecord?.incomplete, saving || !!form);
+    loadState === 'ready', !!currentRecord?.incomplete, saving || !!form || direct.busy);
   const fieldsFor = (record: MasterRecord) => [
     { label: 'رقم السجل', value: record.id },
     ...definition.fields.map(field => ({ label: field.label, value: formatValue(field.name, record.values[field.name]) })),
@@ -231,7 +218,7 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
         listEnabled={!form} onList={workspace.list} onDetails={() => workspace.open()} />
       {form && (
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>{editingId ? 'تعديل' : 'إضافة'} {definition.singular}</Text>
+          <Text style={styles.cardTitle}>البيانات الأساسية</Text>
           {contactKind && <ContactPickerButton currentName={form.name} currentPhone={form.phoneNumber}
             disabled={saving} onApply={values => {
               setForm(current => current && fillContactForm(current, values));
@@ -279,13 +266,6 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
               <Text style={styles.secondaryText}>حفظ سجل مستقل رغم التطابق</Text>
             </Pressable>
           </View>}
-          <Pressable accessibilityRole="button" accessibilityState={{ disabled: !MASTER_DATA_WRITES_ENABLED || saving }}
-            disabled={!MASTER_DATA_WRITES_ENABLED || saving} style={[styles.primaryButton, (!MASTER_DATA_WRITES_ENABLED || saving) && styles.disabled]} onPress={() => void save()}>
-            <Text style={styles.primaryButtonText}>{saving ? 'جارٍ الحفظ...' : 'حفظ'}</Text>
-          </Pressable>
-          <Pressable accessibilityRole="button" style={styles.secondaryButton} disabled={saving} onPress={() => { setForm(null); setMessage(null); if (!currentRecord) workspace.list(); }}>
-            <Text style={styles.secondaryText}>إلغاء</Text>
-          </Pressable>
         </View>
       )}
       {message && <Text accessibilityRole="alert" style={(message.startsWith('تم الحفظ وعرض') || message.startsWith('تم العثور')) ? styles.success : styles.error}>{message}</Text>}
@@ -301,20 +281,17 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
           ref={searchRef}
           accessibilityLabel="بحث في السجلات"
           value={search}
-          onChangeText={(text) => { searchToken.current += 1; setContactSearchBusy(false); setSearch(text); workspace.clear(); }}
-          onSubmitEditing={() => void searchAllContacts()}
-          placeholder={`ابحث في ${definition.title} بالاسم أو الهاتف أو الرمز أو ID`}
+          onChangeText={(text) => { direct.reset(); setSearch(text); workspace.clear(); }}
+          placeholder={`بحث في ${definition.title} المحمّلة`}
           placeholderTextColor="#718096"
           style={styles.searchInput}
         />
       )}
-      {contactKind && loadState === 'ready' && tab === 'list' && !!search.trim() && (
-        <Pressable accessibilityRole="button" disabled={contactSearchBusy} onPress={() => void searchAllContacts()} style={styles.secondaryButton}>
-          <Text style={styles.secondaryText}>{contactSearchBusy ? 'جارٍ البحث...' : 'بحث في جميع سجلات الشركة'}</Text>
-        </Pressable>
-      )}
       {loadState === 'ready' && tab === 'list' && <>
-        <RecordTable disabled={saving} selectedId={currentRecord?.id} onSelect={workspace.select}
+        <DirectSearchPanel fields={kind === 'warehouses' ? 'بداية الاسم أو رمز المخزن المطابق' : 'بداية الاسم أو الهاتف المطابق'} query={search}
+          busy={direct.busy} disabled={saving || moreBusy} feedback={direct.feedback} onSearch={() => void direct.run(
+            () => masterDataRepository().searchDirect(companyId, kind, search), rows => setRecords(current => mergeRows(current, rows, row => row.id)))} />
+        <RecordTable disabled={saving || direct.busy} selectedId={currentRecord?.id} onSelect={workspace.select}
           columns={[{ label: 'الاسم', flex: 1.5 }, { label: kind === 'warehouses' ? 'رمز المخزن' : 'الهاتف' }, { label: 'الحالة', flex: 0.8 }]}
           rows={scopedRecords.map(item => ({
             id: item.id, label: item.values.name || 'اسم غير متاح',
@@ -333,15 +310,16 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
     <SafeAreaView style={styles.safe}>
       <View style={styles.fixedCommands}>
         <ErpMaskHeader selectedLabel={currentRecord?.values.name}
-        title={`${definition.icon} ${definition.title}`}
-        actions={[
+        title={form ? `${editingId ? 'تعديل' : 'إضافة'} ${definition.singular}` : definition.title}
+        actions={form ? [
+          { key: 'save', label: saving ? 'جارٍ الحفظ...' : 'حفظ', disabled: !canWrite || saving, onPress: () => void save() },
+          { key: 'cancel', disabled: saving, onPress: () => { setForm(null); setEditingId(undefined); setDuplicateCandidates([]); setDuplicateKey(''); setMessage(null); if (!currentRecord) workspace.list(); } },
+        ] : [
           { key: 'new', label: `إضافة ${definition.singular}`, disabled: !commands.create, onPress: () => begin() },
-          { key: 'view', disabled: !currentRecord || !!form, onPress: () => { workspace.open(); listRef.current?.scrollToOffset({ offset: 0, animated: true }); } },
-          ...(form ? [{ key: 'save' as const, disabled: !canWrite || saving, onPress: () => void save() }] : [
-            { key: 'edit' as const, disabled: !commands.edit, onPress: () => { if (currentRecord) begin(currentRecord); } },
-            { key: 'delete' as const, label: 'تعطيل', disabled: !commands.deactivate, onPress: () => { if (currentRecord) begin(currentRecord, true); } },
-          ]),
-          { key: 'print', disabled: !commands.print || !!form, onPress: () => { if (currentRecord) void printRecord(definition.singular, fieldsFor(currentRecord)); } },
+          { key: 'view', disabled: !currentRecord, onPress: () => { workspace.open(); listRef.current?.scrollToOffset({ offset: 0, animated: true }); } },
+          { key: 'edit', disabled: !commands.edit, onPress: () => { if (currentRecord) begin(currentRecord); } },
+          { key: 'deactivate', label: 'تعطيل', disabled: !commands.deactivate, onPress: () => { if (currentRecord) begin(currentRecord, true); } },
+          { key: 'print', disabled: !commands.print, onPress: () => { if (currentRecord) void printRecord(definition.singular, fieldsFor(currentRecord)); } },
         ]}
       />
       </View>
@@ -354,10 +332,9 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
           {item.incomplete && <Text style={styles.error}>بيانات هذا السجل غير مكتملة؛ يلزم التحقق منها قبل التعديل.</Text>}
           <DetailFields fields={fieldsFor(item)} />
         </>}
-        ListFooterComponent={tab === 'list' && loadState === 'ready' && nextId ? (
-          <Pressable accessibilityRole="button" disabled={moreBusy} onPress={() => void loadMore()} style={styles.secondaryButton}>
-            <Text style={styles.secondaryText}>{moreBusy ? 'جارٍ التحميل...' : 'عرض المزيد'}</Text>
-          </Pressable>
+        ListFooterComponent={tab === 'list' && loadState === 'ready' ? (
+          <PageContinuation shown={scopedRecords.length} loaded={records.length} searching={!!search.trim()}
+            hasMore={!!nextId} busy={moreBusy || saving || direct.busy} onMore={() => void loadMore()} />
         ) : undefined}
       />
     </SafeAreaView>

@@ -21,6 +21,7 @@ import { signOut } from '../auth';
 import { matchesSearch } from '../searchText';
 import { ErpIcon, type ErpIconName } from './ErpIcon';
 import { requestWorkspaceNavigation } from './useWorkspaceDraftGuard';
+import { sectionMenuHelp, type HelpSection } from './routeHelpModel';
 
 type MenuChild = { label: string; href: string; actionNew?: boolean };
 type MenuSection = {
@@ -283,11 +284,13 @@ export function AppShell({ children }: { children: ReactNode }) {
         {visible.map((section) => {
           const active = activeSection === section.id;
           const open = query.trim() !== '' || expanded === section.id;
+          const menuHelp = sectionMenuHelp[section.id as HelpSection];
           return (
             <View key={section.id}>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={section.label}
+                accessibilityHint={menuHelp}
                 accessibilityState={{ selected: active, expanded: section.children ? open : undefined }}
                 onPress={() => {
                   if (section.href) {
@@ -301,7 +304,10 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <Text style={[styles.chevron, active && styles.textActive]}>
                   {section.children ? (open ? '⌄' : '‹') : ''}
                 </Text>
-                <Text style={[styles.itemLabel, active && styles.textActive]}>{section.label}</Text>
+                <View style={styles.itemText}>
+                  <Text style={[styles.itemLabel, active && styles.textActive]}>{section.label}</Text>
+                  {!!menuHelp && <Text style={styles.itemHelp}>{menuHelp}</Text>}
+                </View>
                 <View style={[styles.iconCard, active && styles.iconCardActive]}>
                   <ErpIcon name={section.icon} size={19} color={active ? '#0B3FA0' : '#43516A'} />
                 </View>
@@ -475,8 +481,10 @@ const styles = StyleSheet.create({
     alignItems: 'center', justifyContent: 'center',
   },
   iconCardActive: { backgroundColor: '#D5E4FD' },
+  itemText: { flex: 1, minWidth: 0, gap: 1 },
+  itemHelp: { color: '#596B82', fontSize: 10.5, lineHeight: 15, textAlign: 'right', writingDirection: 'rtl' },
   itemLabel: {
-    flex: 1, minWidth: 0, color: '#26324A', fontSize: 12, fontWeight: '700',
+    minWidth: 0, color: '#26324A', fontSize: 12, fontWeight: '700',
     textAlign: 'right', writingDirection: 'rtl',
   },
   chevron: { color: '#8A94A6', fontSize: 13, width: 16, textAlign: 'center' },

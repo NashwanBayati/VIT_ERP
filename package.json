@@ -42,7 +42,8 @@
     "test:finance": "node --experimental-strip-types --test tests/finance-reporting.test.mjs",
     "test:workspace": "node --experimental-strip-types --test tests/record-workspace.test.mjs",
     "test:contacts": "node --experimental-strip-types --test tests/contact-picker.test.mjs",
-    "test:invoice": "node --experimental-strip-types --test tests/invoice-document.test.mjs"
+    "test:invoice": "node --experimental-strip-types --test tests/invoice-document.test.mjs",
+    "test:guide": "node --experimental-strip-types --test tests/route-help.test.mjs tests/setup-guide.test.mjs"
   },
   "private": true
 }

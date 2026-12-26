@@ -162,11 +162,16 @@ export function createCompanyRepository(db: Firestore) {
       return { name: text(data.name), logoUrl: text(data.logoUrl) };
     },
 
-    async profile(companyId: string): Promise<CompanyProfile> {
+    async profile(companyId: string, options?: { requireLive?: boolean }): Promise<CompanyProfile> {
+      const privateRequest = getDocFromServer(privateProfileDoc(companyId));
       const [company, priv] = await Promise.all([
         getDocFromServer(companyDoc(companyId)),
-        getDocFromServer(privateProfileDoc(companyId)).catch(() => null),
+        options?.requireLive ? privateRequest : privateRequest.catch(() => null),
       ]);
+      if (options?.requireLive && (!company.exists() || company.metadata.fromCache
+        || company.metadata.hasPendingWrites || !priv || priv.metadata.fromCache || priv.metadata.hasPendingWrites)) {
+        throw new Error('Company setup status requires an up-to-date connection');
+      }
       const data = company.exists() ? company.data() : {};
       const privateData = priv?.exists() ? priv.data() : {};
       return {
@@ -217,7 +222,31 @@ export function createCompanyRepository(db: Firestore) {
       });
     },
 
-    /** Save first-run guide progress together with the profile fields the
+    /** Confirm the existing first-run flag without writing any business
+     * profile fields. Only a verified pending owner can finish remotely. */
+    async finishOwnerSetup(companyId: string, userId: string): Promise<void> {
+      await runTransaction(db, async (transaction) => {
+        const [company, member] = await Promise.all([
+          transaction.get(companyDoc(companyId)), transaction.get(memberDoc(companyId, userId)),
+        ]);
+        const data = company.data();
+        const account = member.data();
+        if (!company.exists() || !member.exists() || data?.ownerId !== userId
+          || account?.role !== 'owner' || account?.status !== 'active') {
+          throw new CompanyValidationError('هذا الإعداد لصاحب الشركة فقط.');
+        }
+        if (data.onboardingStatus !== 'pending') return;
+        const name = text(data.name).trim();
+        if (!name || name === 'شركة تجريبية') {
+          throw new CompanyValidationError('احفظ اسم شركتك الحقيقي أولاً.');
+        }
+        transaction.update(companyDoc(companyId), {
+          onboardingStatus: 'completed', onboardingStep: 3, updatedAt: serverTimestamp(),
+        });
+      });
+    },
+
+  /** Save first-run guide progress together with the profile fields the
      * owner entered in that step, so closing the app resumes where they left. */
     async saveOnboarding(
       companyId: string,
@@ -243,18 +272,24 @@ export function createCompanyRepository(db: Firestore) {
       });
     },
 
-    async listMembers(companyId: string): Promise<Member[]> {
+    async listMembers(companyId: string, options?: { requireLive?: boolean }): Promise<Member[]> {
       const snapshot = await getDocsFromServer(query(
         collection(db, 'companies', companyId, 'members'), limit(100),
       ));
+      if (options?.requireLive && (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites)) {
+        throw new Error('Membership setup status requires an up-to-date connection');
+      }
       return snapshot.docs.map((item) => memberFrom(item.id, item.data()));
     },
 
-    async listInvitations(companyId: string): Promise<Invitation[]> {
+    async listInvitations(companyId: string, options?: { requireLive?: boolean }): Promise<Invitation[]> {
       const snapshot = await getDocsFromServer(query(
         collection(db, 'companies', companyId, 'invitations'),
         orderBy('createdAt', 'desc'), limit(50),
       ));
+      if (options?.requireLive && (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites)) {
+        throw new Error('Invitation setup status requires an up-to-date connection');
+      }
       return snapshot.docs.map((item) => {
         const data = item.data();
         const expiresAt = toDate(data.expiresAt);

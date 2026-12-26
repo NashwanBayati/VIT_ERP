@@ -1,11 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator, Alert, Image, Linking, Modal, Platform, Pressable, SafeAreaView, ScrollView,
+  ActivityIndicator, Alert, Image, Modal, Platform, Pressable, SafeAreaView, ScrollView,
   StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
-import * as Print from 'expo-print';
-import * as Sharing from 'expo-sharing';
 import { useCompanySession } from '../session/CompanySession';
 import { companyRepository } from '../company/repository';
 import type { Permissions } from '../company/permissions';
@@ -23,6 +21,9 @@ import { ErpMaskHeader } from '../components/ErpMask';
 import { DetailFields, RecordTabs, RecordTable, SelectedRecord, useRecordWorkspace } from '../components/RecordWorkspace';
 import { invoiceCommands } from '../components/recordWorkspaceModel';
 import { printRecord } from '../components/recordPrint';
+import { InvoiceActions } from './InvoiceActions';
+import { InvoiceCsvExport } from './InvoiceCsvExport';
+import { printInvoice } from './invoicePrint';
 import { confirmRecordAction } from '../components/confirmRecordAction';
 import { useWorkspaceDraftGuard, requestWorkspaceNavigation } from '../components/useWorkspaceDraftGuard';
 import { addBaghdadDays, baghdadDateKey, debtTiming, parseBaghdadDate } from '../finance/reporting';
@@ -99,186 +100,6 @@ function ProductThumb({ companyId, product }: { companyId: string; product: Prod
   if (!uri) return null;
   return <Image source={{ uri }} style={styles.productThumb}
     accessibilityLabel={`صورة ${product.input.name}`} />;
-}
-
-function invoiceText(invoice: SavedInvoice, branding?: Branding): string {
-  const lines = [
-    `فاتورة بيع — ${branding?.name?.trim() || 'VIT'}`,
-    `رقم الفاتورة: ${invoice.invoiceNumber}`,
-    `الحالة: ${invoice.status === 'returned' ? 'مرتجعة' : invoice.status === 'cancelled' ? 'ملغاة' : invoice.status === 'draft' ? 'مسودة' : 'مرحّلة'}`,
-    `العميل: ${invoice.customerName}`,
-    ...(invoice.warehouseName ? [`المخزن: ${invoice.warehouseName}`] : []),
-    ...((invoice.invoiceDate ?? invoice.createdAt)
-      ? [`التاريخ: ${(invoice.invoiceDate ?? invoice.createdAt)!.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium' })}`]
-      : []),
-    '------------------------------',
-    ...invoice.items.map((item, index) =>
-      `${index + 1}. ${item.productName} — ${numberFormat.format(item.quantity)} ${item.unit} × ${numberFormat.format(item.unitPrice)} = ${numberFormat.format(item.total)} د.ع`),
-    '------------------------------',
-    `المجموع قبل الخصم: ${numberFormat.format(invoice.subtotal)} د.ع`,
-    ...(invoice.discount > 0 ? [`الخصم: ${numberFormat.format(invoice.discount)} د.ع`] : []),
-    `إجمالي الفاتورة: ${numberFormat.format(invoice.total)} د.ع`,
-    `المدفوع: ${numberFormat.format(invoice.paidAmount)} د.ع`,
-    `المتبقي: ${numberFormat.format(invoice.remainingAmount)} د.ع`,
-    `طريقة الدفع: ${paymentMethodLabel(invoice.paymentMethod)}`,
-    ...(invoice.remainingAmount > 0 && invoice.dueDate
-      ? [`تاريخ استحقاق المتبقي: ${invoice.dueDate.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad' })}`] : []),
-    ...(invoice.note ? [`ملاحظة: ${invoice.note}`] : []),
-    'شكراً لتعاملكم معنا',
-  ];
-  return lines.join('\n');
-}
-
-function escapeHtml(value: string): string {
-  return value.replace(/[&<>"']/g, (char) => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  }[char] ?? char));
-}
-
-function normalizeWhatsAppPhone(phone?: string): string {
-  const digits = (phone ?? '').replace(/\D/g, '');
-  if (!digits) return '';
-  if (digits.startsWith('00')) return digits.slice(2);
-  if (digits.startsWith('0')) return `964${digits.slice(1)}`;
-  return digits;
-}
-
-async function sendInvoiceWhatsApp(invoice: SavedInvoice, branding?: Branding): Promise<void> {
-  const phone = normalizeWhatsAppPhone(invoice.customerPhone);
-  const text = encodeURIComponent(invoiceText(invoice, branding));
-  const url = phone ? `https://wa.me/${phone}?text=${text}` : `https://wa.me/?text=${text}`;
-  await Linking.openURL(url);
-}
-
-function invoiceHtml(invoice: SavedInvoice, paper: 'a4' | '58' | '80' = 'a4', branding?: Branding): string {
-  const rows = invoice.items.map((item, index) => `
-    <tr>
-      <td>${index + 1}</td>
-      <td>${escapeHtml(item.productName)}</td>
-      <td>${numberFormat.format(item.quantity)} ${escapeHtml(item.unit)}</td>
-      <td>${numberFormat.format(item.unitPrice)}</td>
-      <td>${numberFormat.format(item.total)}</td>
-    </tr>`).join('');
-  return `<!doctype html>
-<html lang="ar" dir="rtl"><head><meta charset="utf-8">
-<title>فاتورة ${escapeHtml(invoice.invoiceNumber)}</title>
-<style>
-  body{font-family:Arial,sans-serif;color:#14213D;margin:${paper === 'a4' ? '24px' : '4mm'};${paper === 'a4' ? '' : `width:${paper}mm;font-size:12px`}}
-  h1{text-align:center;color:#246BFD;margin:0}
-  h2{text-align:center;margin:6px 0 18px}
-  table{width:100%;border-collapse:collapse;margin:16px 0}
-  th,td{border:1px solid #D8E0EB;padding:8px;text-align:right}
-  th{background:#EEF4FF}
-  .meta,.totals{line-height:1.9}
-  .totals{font-weight:bold}
-  @media print{body{margin:8mm}}
-</style></head><body>
-${branding?.logoUrl?.startsWith('https://') ? `<div style="text-align:center"><img src="${escapeHtml(branding.logoUrl)}" style="max-height:72px;max-width:180px"></div>` : ''}
-<h1>${escapeHtml(branding?.name?.trim() || 'VIT')}</h1><h2>فاتورة بيع ${escapeHtml(invoice.invoiceNumber)}</h2>
-<div class="meta">
-  الحالة: ${invoice.status === 'returned' ? 'مرتجعة' : invoice.status === 'cancelled' ? 'ملغاة' : invoice.status === 'draft' ? 'مسودة' : 'مرحّلة'}<br>
-  العميل: ${escapeHtml(invoice.customerName)}<br>
-  ${invoice.warehouseName ? `المخزن: ${escapeHtml(invoice.warehouseName)}<br>` : ''}
-  ${(invoice.invoiceDate ?? invoice.createdAt) ? `التاريخ: ${escapeHtml((invoice.invoiceDate ?? invoice.createdAt)!.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium' }))}` : ''}
-</div>
-<table><thead><tr><th>#</th><th>المنتج</th><th>الكمية</th><th>السعر</th><th>المجموع</th></tr></thead>
-<tbody>${rows}</tbody></table>
-<div class="totals">
-  المجموع قبل الخصم: ${numberFormat.format(invoice.subtotal)} د.ع<br>
-  ${invoice.discount > 0 ? `الخصم: ${numberFormat.format(invoice.discount)} د.ع<br>` : ''}
-  إجمالي الفاتورة: ${numberFormat.format(invoice.total)} د.ع<br>
-  المدفوع: ${numberFormat.format(invoice.paidAmount)} د.ع<br>
-  المتبقي: ${numberFormat.format(invoice.remainingAmount)} د.ع<br>
-  طريقة الدفع: ${paymentMethodLabel(invoice.paymentMethod)}
-  ${invoice.remainingAmount > 0 && invoice.dueDate ? `<br>تاريخ استحقاق المتبقي: ${escapeHtml(invoice.dueDate.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad' }))}` : ''}
-  ${invoice.note ? `<br>ملاحظة: ${escapeHtml(invoice.note)}` : ''}
-</div>
-<p style="text-align:center">شكراً لتعاملكم معنا</p>
-</body></html>`;
-}
-
-async function printInvoice(invoice: SavedInvoice, paper: 'a4' | '58' | '80' = 'a4', branding?: Branding): Promise<void> {
-  if (Platform.OS !== 'web') {
-    // Android print service / iOS AirPrint, using the printer connected to the device.
-    await Print.printAsync({ html: invoiceHtml(invoice, paper, branding) });
-    return;
-  }
-  const printWindow = globalThis.open('', '_blank');
-  if (!printWindow) {
-    Alert.alert('الطباعة', 'تعذر فتح نافذة الطباعة. اسمح بالنوافذ المنبثقة وحاول مجدداً.');
-    return;
-  }
-  printWindow.document.open();
-  printWindow.document.write(invoiceHtml(invoice, paper, branding).replace(
-    '</body>',
-    '<script>window.onload=function(){window.focus();window.print();};</script></body>',
-  ));
-  printWindow.document.close();
-}
-
-async function shareInvoicePdf(invoice: SavedInvoice, branding?: Branding): Promise<void> {
-  const { uri } = await Print.printToFileAsync({ html: invoiceHtml(invoice, 'a4', branding) });
-  if (!(await Sharing.isAvailableAsync())) {
-    Alert.alert('مشاركة PDF', 'المشاركة غير متاحة على هذا الجهاز.');
-    return;
-  }
-  await Sharing.shareAsync(uri, {
-    mimeType: 'application/pdf',
-    UTI: '.pdf',
-    dialogTitle: `فاتورة ${invoice.invoiceNumber}`,
-  });
-}
-
-function InvoiceActions({ invoice, branding }: { invoice: SavedInvoice; branding?: Branding }) {
-  const run = (action: () => Promise<void>, failure: string) => {
-    action().catch(() => Alert.alert('الفاتورة', failure));
-  };
-  return (
-    <View style={styles.invoiceActions}>
-      <Pressable
-        accessibilityRole="button"
-        onPress={() => run(() => printInvoice(invoice, 'a4', branding), 'تعذر تجهيز الفاتورة للطباعة.')}
-        style={styles.invoiceAction}
-      >
-        <Text style={styles.invoiceActionText}>🖨️ طباعة A4</Text>
-      </Pressable>
-      <Pressable
-        accessibilityRole="button"
-        onPress={() => run(() => printInvoice(invoice, '80', branding), 'تعذر تجهيز وصل الطباعة.')}
-        style={[styles.invoiceAction, styles.thermalAction]}
-      >
-        <Text style={styles.invoiceActionText}>🧾 وصل 80مم</Text>
-      </Pressable>
-      <Pressable
-        accessibilityRole="button"
-        onPress={() => run(() => printInvoice(invoice, '58', branding), 'تعذر تجهيز وصل الطباعة.')}
-        style={[styles.invoiceAction, styles.thermalAction]}
-      >
-        <Text style={styles.invoiceActionText}>🧾 وصل 58مم</Text>
-      </Pressable>
-      {Platform.OS !== 'web' && (
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => run(() => shareInvoicePdf(invoice, branding), 'تعذر تجهيز ملف PDF للفاتورة.')}
-          style={[styles.invoiceAction, styles.pdfAction]}
-        >
-          <Text style={styles.invoiceActionText}>📄 مشاركة PDF</Text>
-        </Pressable>
-      )}
-      <Pressable
-        accessibilityRole="button"
-        onPress={() => run(
-          () => sendInvoiceWhatsApp(invoice, branding),
-          invoice.customerPhone
-            ? 'تعذر فتح واتساب لإرسال الفاتورة.'
-            : 'لا يوجد رقم هاتف للعميل، وتعذر فتح واتساب.',
-        )}
-        style={[styles.invoiceAction, styles.whatsappAction]}
-      >
-        <Text style={styles.invoiceActionText}>💬 إرسال واتساب للعميل</Text>
-      </Pressable>
-    </View>
-  );
 }
 
 export function SalesScreen() {
@@ -932,26 +753,6 @@ function CompanySalesScreen() {
     }
   };
 
-  const exportSalesCsv = async () => {
-    const header = 'رقم الفاتورة,العميل,المخزن,الإجمالي,المدفوع,المتبقي,الحالة';
-    const rows = sales.map((sale) => [
-      sale.invoiceNumber, sale.customerName, sale.warehouseName,
-      sale.total, sale.paidAmount, sale.remainingAmount, sale.status,
-    ].map((value) => `"${String(value).replace(/"/g, '""')}"`).join(','));
-    const csv = '\uFEFF' + [header, ...rows].join('\n');
-    if (Platform.OS === 'web') {
-      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = 'vit-sales.csv';
-      link.click();
-      URL.revokeObjectURL(url);
-      return;
-    }
-    Alert.alert('تصدير المبيعات', 'استخدم نسخة الويب لتنزيل ملف CSV، أو شارك فاتورة PDF من الهاتف.');
-  };
-
   const saveStock = async () => {
     if (busy || !canManageStock(role, permissions)) return;
     setBusy('stock');
@@ -993,7 +794,7 @@ function CompanySalesScreen() {
                 () => void returnInvoice(sale));
             } },
           { key: 'print', disabled: !saleCommands.print, onPress: () => {
-            if (selectedSale) void printInvoice(selectedSale, 'a4', branding).catch(() => setMessage('تعذر تجهيز الفاتورة للطباعة.'));
+            if (selectedSale) void printInvoice(selectedSale, 'a4', branding).catch((error: unknown) => setMessage(error instanceof Error && /[\u0600-\u06ff]/u.test(error.message) ? error.message : 'تعذر تجهيز الفاتورة للطباعة.'));
           } },
         ]} /> : view === 'new' ? <ErpMaskHeader title="فاتورة بيع جديدة" actions={[
           { key: 'view', label: 'قائمة الفواتير', onPress: () => requestWorkspaceNavigation(() => router.push('/sales?view=invoices')) },
@@ -1001,7 +802,7 @@ function CompanySalesScreen() {
           { key: 'delete', label: 'إفراغ المسودة', disabled: busy !== null || !invoiceDirty,
             onPress: () => confirmRecordAction('إفراغ المسودة', 'ستُمسح بيانات الفاتورة غير المحفوظة فقط.', clearInvoice) },
           { key: 'print', label: 'آخر فاتورة', disabled: !lastInvoice, onPress: () => {
-            if (lastInvoice) void printInvoice(lastInvoice, 'a4', branding).catch(() => setMessage('تعذر تجهيز الفاتورة للطباعة.'));
+            if (lastInvoice) void printInvoice(lastInvoice, 'a4', branding).catch((error: unknown) => setMessage(error instanceof Error && /[\u0600-\u06ff]/u.test(error.message) ? error.message : 'تعذر تجهيز الفاتورة للطباعة.'));
           } },
         ]} /> : view === 'stock' ? <ErpMaskHeader title="أرصدة المخزون" selectedLabel={selectedBalance ? balanceFields(selectedBalance)[0].value : undefined} actions={[
           { key: 'new', label: 'إدخال كمية', disabled: state !== 'ready' || !canManageStock(role, permissions) || busy !== null,
@@ -1653,10 +1454,7 @@ function CompanySalesScreen() {
                 ))}
               </View>
 
-              {sales.length > 0 && (
-                <ActionButton label="⬇️ تصدير المبيعات CSV" secondary
-                  onPress={() => void exportSalesCsv()} />
-              )}
+              <InvoiceCsvExport companyId={companyId} disabled={busy !== null} />
 
               <RecordTable disabled={busy !== null} selectedId={selectedSale?.id} onSelect={invoiceWorkspace.select}
                 columns={[{ label: 'الفاتورة', flex: 1.35 }, { label: 'العميل', flex: 1.2 }, { label: 'المبلغ' }, { label: 'الحالة', flex: 0.9 }]}
@@ -1963,16 +1761,6 @@ const styles = StyleSheet.create({
     color: '#43516A', fontSize: 13, fontWeight: '700',
     textAlign: 'right', marginTop: 8, lineHeight: 21,
   },
-
-  invoiceActions: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 8, marginTop: 12 },
-  invoiceAction: {
-    backgroundColor: '#246BFD', borderRadius: 10,
-    paddingHorizontal: 14, paddingVertical: 11,
-  },
-  whatsappAction: { backgroundColor: '#16A878' },
-  pdfAction: { backgroundColor: '#7C5CFC' },
-  thermalAction: { backgroundColor: '#43516A' },
-  invoiceActionText: { color: '#fff', fontWeight: '800' },
 
   paymentRow: { flexDirection: 'row-reverse', gap: 8, marginTop: 12, alignItems: 'center', width: '100%', maxWidth: '100%' },
   paymentInput: {

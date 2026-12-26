@@ -14,7 +14,12 @@ export async function exportCompanySalesCsv(companyId: string, range: SalesCsvRa
     return { records: snapshot.docs.map(record => ({ id: record.id, data: record.data() })), nextId: snapshot.docs.length === 200 ? snapshot.docs[snapshot.docs.length - 1].id : null };
   });
   if (!isActive()) throw new Error('Export cancelled');
-  const result = makeSalesCsv(records, range);
+  return makeSalesCsv(records, range);
+}
+
+// Separate explicit tap after the asynchronous server read. This preserves a
+// fresh browser gesture for mobile Safari and lets the user review the count.
+export function downloadPreparedSalesCsv(result: SalesCsvResult): void {
   const url = URL.createObjectURL(new Blob([result.csv], { type: 'text/csv;charset=utf-8' }));
   const link = document.createElement('a');
   link.href = url; link.download = result.filename;
@@ -24,5 +29,4 @@ export async function exportCompanySalesCsv(companyId: string, range: SalesCsvRa
     // Safari can consume the blob asynchronously after the link's click.
     setTimeout(() => URL.revokeObjectURL(url), 30_000);
   }
-  return result;
 }

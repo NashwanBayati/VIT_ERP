@@ -5,3 +5,8 @@ export async function exportCompanySalesCsv(_companyId: string, _range: SalesCsv
   void _companyId; void _range; void _isActive;
   throw new Error('تنزيل ملف CSV متاح في نسخة الويب.');
 }
+
+export function downloadPreparedSalesCsv(_result: SalesCsvResult): void {
+  void _result;
+  throw new Error('تنزيل ملف CSV متاح في نسخة الويب.');
+}

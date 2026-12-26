@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { invoiceCsvDefaultRange, validateSalesCsvRange } from './salesCsv';
-import { exportCompanySalesCsv } from './salesCsvExport';
+import { invoiceCsvDefaultRange, validateSalesCsvRange, type SalesCsvResult } from './salesCsv';
+import { downloadPreparedSalesCsv, exportCompanySalesCsv } from './salesCsvExport';
 
 export function InvoiceCsvExport({ companyId, disabled }: { companyId: string; disabled?: boolean }) {
   const active = useRef(true);
@@ -9,30 +9,45 @@ export function InvoiceCsvExport({ companyId, disabled }: { companyId: string; d
   const [expanded, setExpanded] = useState(false);
   const [range, setRange] = useState(() => invoiceCsvDefaultRange());
   const [busy, setBusy] = useState(false);
+  const [prepared, setPrepared] = useState<SalesCsvResult | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState(false);
-  const download = () => {
+  const prepare = () => {
     if (busy || disabled) return;
-    setMessage(null); setError(false);
+    setPrepared(null); setMessage(null); setError(false);
     let checked;
     try { checked = validateSalesCsvRange(range.from, range.to); }
     catch (failure) { setError(true); setMessage(failure instanceof Error ? failure.message : 'راجع التاريخين.'); return; }
     setBusy(true);
-    void exportCompanySalesCsv(companyId, checked, () => active.current).then(result => { if (active.current) setMessage(
-      `جُهّز ملف CSV لـ ${result.count} فاتورة في الفترة المختارة.${result.undated ? ` يوجد ${result.undated} سجل بلا تاريخ صالح لم يُدرج.` : ''}`); })
+    void exportCompanySalesCsv(companyId, checked, () => active.current).then(result => {
+      if (!active.current) return;
+      setPrepared(result); setMessage(`جُهّز ملف CSV لـ ${result.count} فاتورة في الفترة المختارة.${result.undated ? ` يوجد ${result.undated} سجل بلا تاريخ صالح لم يُدرج.` : ''}`);
+    })
       .catch((failure: unknown) => { if (!active.current) return; setError(true); setMessage(failure instanceof Error && /[\u0600-\u06ff]/u.test(failure.message) ? failure.message : 'تعذر التصدير الكامل. تحقق من الاتصال والصلاحيات. لم يُنشأ ملف جزئي.'); })
       .finally(() => { if (active.current) setBusy(false); });
   };
+  const changeDate = (key: 'from' | 'to', value: string) => {
+    setPrepared(null); setMessage(null); setError(false);
+    setRange(current => ({ ...current, [key]: value }));
+  };
+  const download = () => {
+    if (!prepared || disabled || busy) return;
+    try {
+      downloadPreparedSalesCsv(prepared);
+      setPrepared(null); setError(false); setMessage('تم طلب تنزيل الملف. تحقق من التنزيلات في المتصفح.');
+    } catch { setError(true); setMessage('تعذر فتح تنزيل الملف. أعد المحاولة.'); }
+  };
   if (Platform.OS !== 'web') return <Text style={styles.hint}>تصدير CSV حسب الفترة متاح في نسخة الويب.</Text>;
   return <View style={styles.panel}>
-    <Pressable accessibilityRole="button" accessibilityState={{ expanded, disabled: busy || !!disabled }} disabled={busy || disabled} onPress={() => setExpanded(value => !value)} style={styles.toggle}><Text style={styles.toggleText}>تصدير الفواتير CSV حسب الفترة</Text></Pressable>
+    <Pressable accessibilityRole="button" accessibilityState={{ expanded, disabled: busy || !!disabled }} disabled={busy || disabled} onPress={() => { setExpanded(value => !value); setPrepared(null); setMessage(null); setError(false); }} style={styles.toggle}><Text style={styles.toggleText}>تصدير الفواتير CSV حسب الفترة</Text></Pressable>
     {expanded && <>
       <Text style={styles.hint}>حدد فترة الفواتير. يقرأ التصدير كل سجلات الشركة المتاحة من الخادم، وليس الجدول الأخير فقط. الفواتير المرتجعة والملغاة موسومة ولا تظهر كرصيد قابل للتحصيل.</Text>
       <View style={styles.row}>
-        <View style={styles.field}><Text style={styles.label}>من تاريخ</Text><TextInput accessibilityLabel="تاريخ بداية التصدير" value={range.from} onChangeText={from => setRange(current => ({ ...current, from }))} editable={!busy} placeholder="YYYY-MM-DD" autoCapitalize="none" style={styles.input} /></View>
-        <View style={styles.field}><Text style={styles.label}>إلى تاريخ</Text><TextInput accessibilityLabel="تاريخ نهاية التصدير" value={range.to} onChangeText={to => setRange(current => ({ ...current, to }))} editable={!busy} placeholder="YYYY-MM-DD" autoCapitalize="none" style={styles.input} /></View>
+        <View style={styles.field}><Text style={styles.label}>من تاريخ</Text><TextInput accessibilityLabel="تاريخ بداية التصدير" value={range.from} onChangeText={from => changeDate('from', from)} editable={!busy} placeholder="YYYY-MM-DD" autoCapitalize="none" style={styles.input} /></View>
+        <View style={styles.field}><Text style={styles.label}>إلى تاريخ</Text><TextInput accessibilityLabel="تاريخ نهاية التصدير" value={range.to} onChangeText={to => changeDate('to', to)} editable={!busy} placeholder="YYYY-MM-DD" autoCapitalize="none" style={styles.input} /></View>
       </View>
-      <Pressable accessibilityRole="button" accessibilityState={{ disabled: busy || !!disabled }} disabled={busy || disabled} onPress={download} style={[styles.button, (busy || disabled) && styles.disabled]}><Text style={styles.buttonText}>{busy ? 'جارٍ قراءة جميع صفحات الفواتير…' : 'تنزيل CSV للفترة'}</Text></Pressable>
+      <Pressable accessibilityRole="button" accessibilityState={{ disabled: busy || !!disabled }} disabled={busy || disabled} onPress={prepare} style={[styles.button, (busy || disabled) && styles.disabled]}><Text style={styles.buttonText}>{busy ? 'جارٍ قراءة جميع صفحات الفواتير…' : 'تجهيز CSV للفترة'}</Text></Pressable>
+      {!!prepared && <Pressable accessibilityRole="button" accessibilityState={{ disabled: !!disabled || busy }} disabled={disabled || busy} onPress={download} style={styles.button}><Text style={styles.buttonText}>تنزيل الملف ({prepared.count} فاتورة)</Text></Pressable>}
       {!!message && <Text accessibilityRole="alert" style={[styles.hint, error && styles.error]}>{message}</Text>}
     </>}
   </View>;

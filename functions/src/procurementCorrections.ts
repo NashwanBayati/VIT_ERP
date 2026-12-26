@@ -34,7 +34,7 @@ async function credit(ctx:Context,c:Extract<CorrectionCommand,{kind:'supplierCre
    const returned=new Map<string,number>();
    if(stored.returnedLines!==undefined){if(!Array.isArray(stored.returnedLines)||stored.returnedLines.length!==quantities.size)return conflict('حالة المرتجع غير مكتملة.');for(const raw of stored.returnedLines){const row=record(raw,'مرتجع الاستلام'),lineId=docId(row.lineId,'السطر'),qty=amount(row.returnedQty,'الكمية المعادة');if(!billed.has(lineId)||qty>billed.get(lineId)!||returned.has(lineId))return conflict('حالة المرتجعات متضاربة.');returned.set(lineId,qty);}}
    else for(const lineId of quantities.keys())returned.set(lineId,0);
-   return[id,{receipt,stored,billed,quantities,returned,ref:states[i].ref,changed:false}] as const;
+   const info={receipt,stored,billed,quantities,returned,ref:states[i].ref,changed:false};return[id,info] as const;
  }));
  let total=0;const items=c.items.map(line=>{
    const row=rows.find(r=>key(r.receiptId,r.lineId)===key(line.receiptId,line.lineId)),p=prior.find(r=>key(r.receiptId,r.lineId)===key(line.receiptId,line.lineId));if(!row||!p)return conflict('السطر لا يخص فاتورة المورد الأصلية.');

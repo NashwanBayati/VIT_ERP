@@ -4,7 +4,7 @@ export type ProcurementView='orders'|'receipts'|'invoices'|'payables'|'payments'
 export type MasterKind='suppliers'|'warehouses'|'products';
 export type Choice={id:string;name:string;secondary?:string;unit?:string;referencePrice?:string};
 export type OrderLine={lineId:string;productId:string;productName:string;sku:string;unit:string;quantity:number;receivedQty:number;unitPrice:number;discount:number;gross:number;total:number};
-export type ReceiptLine={lineId:string;productId:string;productName:string;sku:string;unit:string;quantity:number;expectedUnitPrice:number;billedQty:number};
+export type ReceiptLine={lineId:string;productId:string;productName:string;sku:string;unit:string;quantity:number;expectedUnitPrice:number;billedQty:number;returnedQty:number};
 export type BillLine={receiptId:string;receiptNumber:string;lineId:string;productId:string;productName:string;unit:string;quantity:number;unitPrice:number;discount:number;gross:number;total:number;creditCap:number;creditedQty:number;creditedAmount:number;returnedQty:number};
 type Common={id:string;companyId:string;number:string;supplierId:string;supplierName:string;date:string;createdAt:Date|null;note:string};
 export type PurchaseOrder=Common&{kind:'order';warehouseId:string;warehouseName:string;status:'draft'|'approved'|'partially_received'|'received'|'closed'|'cancelled';revision:number;items:OrderLine[];subtotal:number;discount:number;total:number;reason:string};
@@ -84,8 +84,9 @@ export function decodeOrder(id:string,companyId:string,data:Record<string,unknow
 export function decodeReceipt(id:string,companyId:string,data:Record<string,unknown>,state:Record<string,unknown>):GoodsReceipt{
   const base=common(id,companyId,data,'receiptNumber','receiptDate');if(state.receiptId!==id||!['posted','reversed'].includes(String(state.status)))return invalid();
   const billed=arr(state.billedLines).map(raw=>{const r=obj(raw);return{lineId:docId(r.lineId),billedQty:val(r.billedQty)};});
-  const items=arr(data.items).map(raw=>{const r=obj(raw),lineId=docId(r.lineId),quantity=val(r.quantity,true),matching=billed.find(x=>x.lineId===lineId);if(!matching||matching.billedQty>quantity)return invalid();return{lineId,productId:docId(r.productId),productName:txt(r.productName,true),sku:txt(r.sku),unit:txt(r.unit,true),quantity,expectedUnitPrice:val(r.expectedUnitPrice),billedQty:matching.billedQty};});
-  if(items.length!==billed.length||new Set(items.map(r=>r.lineId)).size!==items.length||new Set(billed.map(r=>r.lineId)).size!==billed.length)return invalid();
+  const returned=state.returnedLines===undefined?null:arr(state.returnedLines).map(raw=>{const r=obj(raw);return{lineId:docId(r.lineId),returnedQty:val(r.returnedQty)};});
+  const items=arr(data.items).map(raw=>{const r=obj(raw),lineId=docId(r.lineId),quantity=val(r.quantity,true),matching=billed.find(x=>x.lineId===lineId),matches=returned?.filter(x=>x.lineId===lineId);if(!matching||matching.billedQty>quantity||(returned&&matches?.length!==1))return invalid();const returnedQty=matches?.[0]?.returnedQty??0;if(returnedQty>matching.billedQty)return invalid();return{lineId,productId:docId(r.productId),productName:txt(r.productName,true),sku:txt(r.sku),unit:txt(r.unit,true),quantity,expectedUnitPrice:val(r.expectedUnitPrice),billedQty:matching.billedQty,returnedQty};});
+  if(items.length!==billed.length||(returned&&returned.length!==items.length)||new Set(items.map(r=>r.lineId)).size!==items.length||new Set(billed.map(r=>r.lineId)).size!==billed.length)return invalid();
   return{...base,kind:'receipt',orderId:docId(data.orderId),orderNumber:txt(data.orderNumber,true),warehouseId:docId(data.warehouseId),warehouseName:txt(data.warehouseName,true),status:state.status as GoodsReceipt['status'],revision:val(state.revision,true),items,reversalNumber:txt(state.reversalNumber)};
 }
 export function decodeInvoice(id:string,companyId:string,data:Record<string,unknown>,state:Record<string,unknown>):SupplierInvoice{

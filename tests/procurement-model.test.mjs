@@ -36,3 +36,16 @@ test('supplier payment demands explicit actual-payment confirmation and a valid 
   assert.throws(()=>buildPaymentBody(invoice,'500','cash','',false));assert.throws(()=>buildPaymentBody(invoice,'1801','cash','',true));assert.throws(()=>buildPaymentBody(invoice,'500',undefined,'',true));
   assert.deepEqual(buildPaymentBody(invoice,'١٨٠٠','transfer','reference',true),{kind:'supplierPayment',invoiceId:'i1',expectedRevision:6,method:'transfer',amount:1800,confirmedActual:true,note:'reference'});
 });
+test('corrected invoice display verifies separate liability, retained paid and supplier credit balance',async()=>{
+  const {decodeInvoice,decodeCorrection}=await import('../src/procurement/procurementModel.ts');
+  const raw={companyId:'demo',financeVersion:2,status:'posted',invoiceNumber:'PINV-1',supplierId:'supplier',supplierName:'Vendor',vendorInvoiceNumber:'VN',invoiceDate:'2025-01-02',items:[{receiptId:'r1',receiptNumber:'GR1',lineId:'a',productId:'p1',productName:'Product',unit:'unit',quantity:3,unitPrice:1000,discount:100,gross:3000,total:2900}],subtotal:3000,lineDiscount:100,invoiceDiscount:200,discount:300,total:2700,createdAt:new Date()};
+  const state={invoiceId:'i1',supplierId:'supplier',total:2700,paidAmount:2000,creditAmount:1800,refundedAmount:100,remainingAmount:0,supplierCreditBalance:1000,status:'supplier_credit',revision:4,creditLines:[{receiptId:'r1',lineId:'a',creditedQty:2,creditedAmount:1800,returnedQty:1}]};
+  const invoice=decodeInvoice('i1','demo',raw,state);
+  assert.equal(invoice.supplierCreditBalance,1000);assert.equal(invoice.items[0].creditCap,2700);assert.equal(invoice.items[0].returnedQty,1);
+  assert.throws(()=>decodeInvoice('i1','demo',raw,{...state,supplierCreditBalance:900}));
+  assert.throws(()=>decodeInvoice('i1','demo',raw,{...state,creditLines:[{...state.creditLines[0],returnedQty:3}]}));
+  const correction={companyId:'demo',financeVersion:2,invoiceId:'i1',invoiceNumber:'PINV-1',origin:'supplier_payment_correction',paymentId:'pmt1',amount:2000,method:'cash',correctionDate:'2025-02-01',reason:'recording error',confirmedErroneousRecord:true,actualMoneyReceived:false};
+  assert.equal(decodeCorrection('paymentCorrections','pmt1','demo',correction).amount,2000);
+  assert.throws(()=>decodeCorrection('paymentCorrections','pmt1','demo',{...correction,actualMoneyReceived:true}));
+  assert.throws(()=>decodeCorrection('paymentCorrections','pmt1','other',correction));
+});

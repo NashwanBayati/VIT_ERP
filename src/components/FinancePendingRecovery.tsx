@@ -4,7 +4,7 @@ import {inspectPendingFinanceRequest,resumePendingFinanceRequest} from '../finan
 import type {PendingFinanceRequest} from '../finance/requestJournalModel';
 import {confirmRecordAction} from './confirmRecordAction';
 
-const titles:Record<string,string>={sale:'فاتورة بيع',collect:'دفعة عميل',return:'إرجاع فاتورة',refund:'رد مبلغ',stock:'إدخال مخزون',dueDate:'تاريخ استحقاق'};
+const titles:Record<string,string>={sale:'فاتورة بيع',collect:'دفعة عميل',return:'إرجاع فاتورة',refund:'رد مبلغ',stock:'إدخال مخزون',transferStock:'تحويل مخزون',countStock:'جرد مخزون',dueDate:'تاريخ استحقاق'};
 
 export function FinancePendingRecovery({companyId,userId}:{companyId:string;userId:string}){
   const [pending,setPending]=useState<PendingFinanceRequest|null>(null);

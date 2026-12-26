@@ -1,0 +1,21 @@
+# Read-only inventory and tender ledgers (staged)
+
+These screens **do not create, edit, post, reconcile or delete** any records, and no Firebase rules, Functions or data are deployed by this draft. They depend on the finance-v2 compatible rules (not automatically activated) for `refunds` and `financeControl/config`. The production compatibility/cutover checklist remains `functions/FINANCE_V2.md`. If rules are missing, a read fails visibly rather than showing an inferred empty report.
+
+## Inventory movement ledger
+
+- Route `/inventory-movements`, inventory permission (owner/admin have it). Reads `companies/{companyId}/inventoryMovements` only, with live membership check per page and Firestore tenant rules. Displays signed quantity as stored, type, server date, referenced document ID/note, actor, and any actually stored before/after amounts. Unknown/invalid/contradictory source values are flagged, never fixed or used to infer historic opening quantities. Current master names/SKU are looked up only for loaded references and clearly not historical snapshots.
+- Optional selected-record current quantity reads only the exact corresponding `warehouseStock` projection from the server with full product/warehouse identity verification. It labels the result as now, not a balance at the historic movement. Missing record is not inferred as zero.
+- Existing finance-head rules allow members of the same company to read inventory movements, more broadly than this new UI's inventory gate. No existing rule privileges are widened, and no feature-specific server read hardening is silently deployed. Monetary data uses the existing sales/dashboard read rules; new tender view is narrower (dashboard permission).
+
+## Documented cash and transfer events
+
+- Route `/tender-report`, dashboard permission (owner/admin have it). Reads company `payments`, `refunds` and read-only `financeControl/config`. Only explicit financeVersion=2 receipts and fully linked refund events with valid direction, tender, amount, creator/request, invoice/credit link and server date are categorized as documented. A legacy customer payment is separately marked recorded amount/tender unknown, even if a legacy field says cash. Malformed or unknown events are visible but excluded from documented totals. No refund is inferred from invoice return/credit note/paid amount. No customer phone, vendor/expense payment, inventory sale, current paidAmount or legacy cashAmount is read into this report.
+- Summary is documented inflow/outflow **within the filtered, loaded pages**, not cash/bank balance, reconciliation, profit or a complete ledger. Legacy history, a range before/on activation day, unavailable/malformed records and partial pagination are disclosed. Supplier/expense payments and opening account balances are not yet part of this event reporting.
+
+## Paging / UI
+
+- Default Baghdad civil month to today; user applies explicit date range against server `createdAt` (not the invoice date) or chooses all records. Dated query uses timestamp and document-ID descending cursor; all mode uses document ID to retain undated legacy rows. One lookahead record confirms more pages. Each source is independently paged (30 displayed records); secondary product/warehouse/type/method/reference filters only affect loaded pages and say so. Loaded/matching counts and remaining-page state are always shown. Refresh starts from page one; consecutive query pages are not a transactional point-in-time snapshot. Reject cached/pending reads and duplicate/foreign-scope cursors rather than claim completion.
+- Mobile shared `ErpMaskHeader`, `RecordTabs`, `RecordTable`, `SelectedRecord`, `DetailFields`; read-only actions only. Scope changes reset data, async responses cannot render on an unmounted scope. Load-more failure never presents a new partial page as complete, permission denial clears the view.
+
+`npm run test:ledgers` checks Baghdad midnight, permission denial, cursor identity/date, movement quantity/unknown history, explicit v2 event classification, legacy/invalid/refund safeguards, overflow/duplicate handling, filtering and read-only contract. The draft uses isolated synthetic mobile browser fixtures; physical device and real Firebase authenticated data are not used in development testing.

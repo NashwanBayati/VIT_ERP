@@ -20,6 +20,7 @@ import { companyRepository } from '../company/repository';
 import { signOut } from '../auth';
 import { matchesSearch } from '../searchText';
 import { ErpIcon, type ErpIconName } from './ErpIcon';
+import { requestWorkspaceNavigation } from './useWorkspaceDraftGuard';
 
 type MenuChild = { label: string; href: string; actionNew?: boolean };
 type MenuSection = {
@@ -236,11 +237,11 @@ export function AppShell({ children }: { children: ReactNode }) {
   };
 
   const go = (child: MenuChild) => {
-    setDrawerRoute(null);
-    const href = child.actionNew
-      ? `${child.href}?action=new&t=${++newActionCounter.current}`
-      : child.href;
-    router.push(href as never);
+    requestWorkspaceNavigation(() => {
+      setDrawerRoute(null);
+      const href = child.actionNew ? `${child.href}?action=new&t=${++newActionCounter.current}` : child.href;
+      router.push(href as never);
+    });
   };
 
   const visible = useMemo(() => {
@@ -287,8 +288,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 accessibilityState={{ selected: active, expanded: section.children ? open : undefined }}
                 onPress={() => {
                   if (section.href) {
-                    setDrawerRoute(null);
-                    router.push(section.href as never);
+                    requestWorkspaceNavigation(() => { setDrawerRoute(null); router.push(section.href as never); });
                   } else {
                     setExpansion({ route: routeKey, id: open && query.trim() === '' ? '' : section.id });
                   }
@@ -330,7 +330,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           accessibilityLabel="تسجيل الخروج"
           accessibilityState={{ disabled: signingOut }}
           disabled={signingOut}
-          onPress={handleSignOut}
+          onPress={() => requestWorkspaceNavigation(() => { void handleSignOut(); })}
           style={[styles.signOutButton, signingOut && styles.signOutButtonDisabled]}
         >
           <ErpIcon name="logout" size={17} color="#B3261E" />
@@ -341,6 +341,16 @@ export function AppShell({ children }: { children: ReactNode }) {
       </View>
     </View>
   );
+
+  // The chosen mobile concepts keep frequent tasks at thumb level. Other
+  // modules remain in the existing APplus-style menu; permissions are shared
+  // with the sidebar and every navigation uses the draft guard.
+  const shortcuts: { id: string; label: string; icon: ErpIconName; href: string }[] = [
+    { id: 'home', label: 'الرئيسية', icon: 'home', href: '/' },
+    { id: 'sales', label: 'المبيعات', icon: 'invoice', href: '/sales?view=invoices' },
+    { id: 'inventory', label: 'المخزون', icon: 'warehouse', href: '/master-data/warehouses' },
+  ];
+  const visibleShortcuts = shortcuts.filter(shortcut => allowedSections.some(section => section.id === shortcut.id));
 
   if (wide) {
     return (
@@ -365,6 +375,25 @@ export function AppShell({ children }: { children: ReactNode }) {
         </Pressable>
       </View>
       <View style={styles.content}><ConnectionBanner />{children}</View>
+      <View style={styles.quickNav} accessibilityLabel="التنقل السريع">
+        {visibleShortcuts.map(shortcut => {
+          const active = activeSection === shortcut.id;
+          return <Pressable key={shortcut.id} accessibilityRole="button"
+            accessibilityLabel={shortcut.label} accessibilityState={{ selected: active }}
+            onPress={() => go({ label: shortcut.label, href: shortcut.href })}
+            style={[styles.quickItem, active && styles.quickItemActive]}>
+            <ErpIcon name={shortcut.icon} size={20} color={active ? '#165BC4' : '#657C91'} />
+            <Text style={[styles.quickLabel, active && styles.quickLabelActive]}>{shortcut.label}</Text>
+          </Pressable>;
+        })}
+        <Pressable accessibilityRole="button" accessibilityLabel="المزيد"
+          accessibilityState={{ selected: !visibleShortcuts.some(shortcut => shortcut.id === activeSection) }}
+          onPress={() => setDrawerRoute(routeKey)}
+          style={[styles.quickItem, !visibleShortcuts.some(shortcut => shortcut.id === activeSection) && styles.quickItemActive]}>
+          <ErpIcon name="menu" size={20} color="#657C91" />
+          <Text style={styles.quickLabel}>المزيد</Text>
+        </Pressable>
+      </View>
       {drawerOpen && (
         <Pressable
           accessibilityRole="button"
@@ -401,6 +430,12 @@ const styles = StyleSheet.create({
   rootRow: { flex: 1, flexDirection: 'row', height: '100%', width: '100%', maxWidth: '100%', overflow: 'hidden' },
   rootCol: { flex: 1, height: '100%', width: '100%', maxWidth: '100%', overflow: 'hidden' },
   content: { flex: 1, minHeight: 0, minWidth: 0, maxWidth: '100%', overflow: 'hidden' },
+  quickNav: { backgroundColor: '#FFFFFF', borderTopWidth: 1, borderTopColor: '#D5E0EB',
+    flexDirection: 'row-reverse', gap: 5, paddingHorizontal: 8, paddingTop: 6, paddingBottom: 8 },
+  quickItem: { flex: 1, minHeight: 48, borderRadius: 9, alignItems: 'center', justifyContent: 'center', gap: 4 },
+  quickItemActive: { backgroundColor: '#E8F0FF' },
+  quickLabel: { fontSize: 11, color: '#657C91', fontWeight: '700', textAlign: 'center' },
+  quickLabelActive: { color: '#165BC4', fontWeight: '900' },
   sidebar: {
     width: 284,
     backgroundColor: '#FFFFFF',

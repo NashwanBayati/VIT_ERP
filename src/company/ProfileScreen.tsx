@@ -1,9 +1,12 @@
 import { useEffect, useState } from 'react';
 import {
-  ActivityIndicator, Platform, Image, Pressable, SafeAreaView, ScrollView,
+  ActivityIndicator, Image, Pressable, SafeAreaView, ScrollView,
   StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import { ErpMaskHeader } from '../components/ErpMask';
+import { useWorkspaceDraftGuard } from '../components/useWorkspaceDraftGuard';
+import { DetailFields } from '../components/RecordWorkspace';
+import { printRecord } from '../components/recordPrint';
 import * as ImagePicker from 'expo-image-picker';
 import { uploadCompanyLogo } from './logoImage';
 import { isCompanyAdmin, useCompanySession, type CompanySession } from '../session/CompanySession';
@@ -21,6 +24,8 @@ export function ProfileScreen() {
 
 function CompanyProfileForm({ session, admin }: { session: CompanySession; admin: boolean }) {
   const [profile, setProfile] = useState<CompanyProfile>(empty);
+  const [savedProfile, setSavedProfile] = useState<CompanyProfile>(empty);
+  const [editing, setEditing] = useState(false);
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -30,13 +35,13 @@ function CompanyProfileForm({ session, admin }: { session: CompanySession; admin
     if (!admin) return;
     let active = true;
     companyRepository().profile(session.companyId)
-      .then((loaded) => { if (active) { setProfile(loaded); setState('ready'); } })
+      .then((loaded) => { if (active) { setProfile(loaded); setSavedProfile(loaded); setState('ready'); } })
       .catch(() => { if (active) setState('error'); });
     return () => { active = false; };
   }, [admin, session.companyId]);
 
   const pickLogo = async () => {
-    if (busy) return;
+    if (busy || !admin || !editing) return;
     setMessage(null); setSuccess(null);
     try {
       const result = await ImagePicker.launchImageLibraryAsync({
@@ -48,6 +53,7 @@ function CompanyProfileForm({ session, admin }: { session: CompanySession; admin
       const next = { ...profile, logoUrl };
       setProfile(next);
       await companyRepository().saveProfile(session.companyId, next, session.user.uid);
+      setSavedProfile(next);
       setSuccess('تم رفع اللوجو وحفظه في Firebase، وسيظهر بالفاتورة والطباعة والواجهة.');
     } catch (error) {
       setMessage(error instanceof Error && /[\u0600-\u06FF]/.test(error.message)
@@ -57,10 +63,11 @@ function CompanyProfileForm({ session, admin }: { session: CompanySession; admin
   };
 
   const save = async () => {
-    if (busy) return;
+    if (busy || !admin || !editing) return;
     setBusy(true); setMessage(null); setSuccess(null);
     try {
       await companyRepository().saveProfile(session.companyId, profile, session.user.uid);
+      setSavedProfile(profile); setEditing(false);
       setSuccess('تم حفظ بيانات الشركة في قاعدة البيانات.');
     } catch (error) {
       setMessage(error instanceof CompanyValidationError
@@ -78,6 +85,7 @@ function CompanyProfileForm({ session, admin }: { session: CompanySession; admin
       <TextInput
         accessibilityLabel={label}
         value={profile[key]}
+        editable={!busy}
         onChangeText={(value) => setProfile((current) => ({ ...current, [key]: value }))}
         placeholder={placeholder}
         placeholderTextColor="#8A94A6"
@@ -88,17 +96,29 @@ function CompanyProfileForm({ session, admin }: { session: CompanySession; admin
     </View>
   );
 
+  const fieldsFor = (value: CompanyProfile) => [
+    { label: 'اسم الشركة', value: value.name },
+    { label: 'الهاتف', value: value.phone || '—' },
+    { label: 'البريد الإلكتروني', value: value.email || '—' },
+    { label: 'العنوان', value: value.address || '—' },
+  ];
+  useWorkspaceDraftGuard(editing, busy, () => { setProfile(savedProfile); setEditing(false); setMessage(null); });
   return (
     <SafeAreaView style={styles.safe}>
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <ErpMaskHeader
+      <View style={styles.fixedCommands}>
+        <ErpMaskHeader selectedLabel={admin && state === 'ready' ? savedProfile.name : undefined}
           title="🏢 ملف الشركة Profile"
           actions={[
-            { key: 'save', disabled: !admin || busy, onPress: () => void save() },
-            { key: 'edit', label: 'تعديل اللوجو', disabled: !admin || busy, onPress: () => void pickLogo() },
-            { key: 'print', onPress: () => { if (Platform.OS === 'web') globalThis.print?.(); } },
+            { key: 'view', disabled: !admin || state !== 'ready' || editing, onPress: () => setEditing(false) },
+            { key: 'edit', disabled: !admin || state !== 'ready' || editing || busy, onPress: () => setEditing(true) },
+            { key: 'save', disabled: !admin || state !== 'ready' || !editing || busy, onPress: () => void save() },
+            { key: 'print', disabled: !admin || state !== 'ready' || editing || busy,
+              onPress: () => void printRecord('ملف الشركة', fieldsFor(savedProfile)) },
           ]}
         />
+      </View>
+      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+
 
         {!admin && (
           <View style={styles.card}>
@@ -115,7 +135,12 @@ function CompanyProfileForm({ session, admin }: { session: CompanySession; admin
           </View>
         )}
 
-        {admin && state === 'ready' && (
+        {admin && state === 'ready' && !editing && <>
+          <DetailFields title="بيانات الشركة" fields={fieldsFor(savedProfile)} />
+          {success && <Text style={styles.success}>{success}</Text>}
+          <Text style={styles.hint}>اضغط تعديل لإدارة اللوغو وبيانات استعادة الحساب الخاصة.</Text>
+        </>}
+        {admin && state === 'ready' && editing && (
           <View style={styles.card}>
             {profile.logoUrl.trim().startsWith('https://') && (
               <Image
@@ -162,6 +187,10 @@ function CompanyProfileForm({ session, admin }: { session: CompanySession; admin
               style={[styles.primary, busy && styles.disabled]}>
               <Text style={styles.primaryText}>{busy ? 'جارٍ الحفظ...' : 'حفظ بيانات الشركة'}</Text>
             </Pressable>
+            <Pressable accessibilityRole="button" disabled={busy} style={styles.secondary}
+              onPress={() => { setProfile(savedProfile); setEditing(false); setMessage(null); }}>
+              <Text style={styles.secondaryText}>إلغاء</Text>
+            </Pressable>
           </View>
         )}
       </ScrollView>
@@ -171,7 +200,8 @@ function CompanyProfileForm({ session, admin }: { session: CompanySession; admin
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: '#F6F8FC' },
-  content: { width: '100%', maxWidth: 720, alignSelf: 'center', paddingHorizontal: 20, paddingTop: 24, paddingBottom: 40 },
+  fixedCommands: { width: '100%', maxWidth: 960, alignSelf: 'center', paddingHorizontal: 14, paddingBottom: 4, backgroundColor: '#EEF2F8' },
+  content: { width: '100%', maxWidth: 960, alignSelf: 'center', paddingHorizontal: 20, paddingTop: 8, paddingBottom: 40 },
   top: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 },
   back: { paddingVertical: 8, paddingRight: 8 },
   backText: { color: '#246BFD', fontWeight: '700', fontSize: 13 },

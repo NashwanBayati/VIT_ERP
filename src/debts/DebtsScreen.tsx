@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  ActivityIndicator, Platform, Alert, Linking, Pressable, SafeAreaView, ScrollView,
+  ActivityIndicator, Alert, Linking, Pressable, SafeAreaView, ScrollView,
   StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import { router } from 'expo-router';
 import { ErpMaskHeader } from '../components/ErpMask';
+import { useWorkspaceDraftGuard, requestWorkspaceNavigation } from '../components/useWorkspaceDraftGuard';
+import { RecordTabs, RecordTable, SelectedRecord, useRecordWorkspace } from '../components/RecordWorkspace';
+import { printRecord } from '../components/recordPrint';
 import { useCompanySession } from '../session/CompanySession';
 import { companyRepository } from '../company/repository';
 import {
@@ -58,7 +61,7 @@ export function DebtsScreen() {
   const [initialNow] = useState(() => new Date());
   const [attempt, setAttempt] = useState(0);
   const [search, setSearch] = useState('');
-  const [expanded, setExpanded] = useState<string | null>(null);
+
   const [payments, setPayments] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -136,8 +139,20 @@ export function DebtsScreen() {
     dueSoonCount: debts.reduce((sum, debt) => sum + debt.dueSoonCount, 0),
   }), [debts]);
 
+  const scopedDebts = allowed && state === 'ready' ? debts.map(debt => ({ ...debt, id: debt.key })) : [];
+  const workspace = useRecordWorkspace(scopedDebts, `${session.companyId}:${session.user.uid}:debts`);
+  const selectedDebt = workspace.selected;
+  const tab = selectedDebt ? workspace.tab : 'list';
+  const canWrite = session.permissions.sales && state === 'ready';
+  const fieldsFor = (debt: CustomerDebt) => [
+    { label: 'العميل', value: debt.customerName },
+    { label: 'الهاتف', value: debt.customerPhone ?? '—' },
+    { label: 'المتبقي', value: nf.format(debt.total) + ' د.ع' },
+    ...debt.invoices.map(sale => ({ label: sale.invoiceNumber,
+      value: `${nf.format(sale.remainingAmount)} د.ع، الاستحقاق: ${dateLabel(sale.dueDate)}` })),
+  ];
   const run = async (action: () => Promise<unknown>, ok: string, onSuccess?: () => void) => {
-    if (busy) return;
+    if (busy || !canWrite) return;
     setBusy(true); setMessage(null); setSuccess(null);
     try {
       await action();
@@ -169,17 +184,22 @@ export function DebtsScreen() {
     }
   };
 
+  useWorkspaceDraftGuard(Object.values(payments).some(value => !!value.trim()), busy, () => { setPayments({}); setMessage(null); });
   return (
     <SafeAreaView style={styles.safe}>
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <ErpMaskHeader
+      <View style={styles.fixedCommands}>
+        <ErpMaskHeader selectedLabel={selectedDebt?.customerName}
           title="💰 ديون الزبائن"
           actions={[
-            { key: 'new', label: 'جديد (فاتورة)', onPress: () => router.push('/sales?view=new') },
-            { key: 'search', onPress: () => setSearch('') },
-            { key: 'print', onPress: () => { if (Platform.OS === 'web') globalThis.print?.(); } },
+            { key: 'new', label: 'فاتورة جديدة', disabled: !canWrite || busy, onPress: () => requestWorkspaceNavigation(() => router.push('/sales?view=new')) },
+            { key: 'view', disabled: !selectedDebt, onPress: () => workspace.open() },
+            { key: 'print', disabled: !selectedDebt,
+              onPress: () => { if (selectedDebt) void printRecord('ديون العميل المحدد', fieldsFor(selectedDebt)); } },
           ]}
         />
+      </View>
+      <ScrollView key={tab} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+
 
         {!allowed && (
           <View style={styles.card}>
@@ -225,24 +245,26 @@ export function DebtsScreen() {
               ديون أقدم من ذلك قد لا تظهر هنا بعد.
             </Text>
 
-            <TextInput
-              accessibilityLabel="بحث في الديون"
-              value={search}
-              onChangeText={setSearch}
-              placeholder="ابحث باسم الزبون أو رقم الهاتف"
-              placeholderTextColor="#8A94A6"
-              style={styles.search}
-            />
+            <RecordTabs busy={busy} tab={tab} count={scopedDebts.length} detailsEnabled={!!selectedDebt}
+              onList={workspace.list} onDetails={() => workspace.open()} detailsLabel="تفاصيل الديون" />
             {message && <Text style={styles.error}>{message}</Text>}
             {success && <Text style={styles.success}>{success}</Text>}
-
-            {debts.length === 0 && (
-              <View style={styles.card}>
-                <Text style={styles.notice}>لا توجد ديون متبقية. أحسنت ✓</Text>
-              </View>
-            )}
-
-            {debts.map((debt) => (
+            {tab === 'list' && <>
+              <TextInput accessibilityLabel="بحث في الديون" value={search}
+                onChangeText={value => { setSearch(value); workspace.clear(); }}
+                placeholder="ابحث باسم الزبون أو رقم الهاتف" placeholderTextColor="#8A94A6" style={styles.search} />
+              <RecordTable disabled={busy} selectedId={selectedDebt?.id} onSelect={workspace.select}
+                columns={[{ label: 'العميل', flex: 1.5 }, { label: 'المتبقي' }, { label: 'الحالة' }]}
+                rows={scopedDebts.map(debt => ({ id: debt.id, label: debt.customerName,
+                  cells: [{ value: debt.customerName, secondary: `${debt.invoices.length} فاتورة` },
+                    { value: nf.format(debt.total) + ' د.ع' },
+                    { value: debt.overdueTotal > 0 ? 'متأخر' : debt.dueSoonTotal > 0 ? 'يستحق قريباً' : 'قائم',
+                      tone: debt.overdueTotal > 0 ? 'danger' : debt.dueSoonTotal > 0 ? 'warning' : 'neutral' }] }))} />
+            </>}
+            {tab === 'details' && selectedDebt && <SelectedRecord title={selectedDebt.customerName}
+              subtitle={nf.format(selectedDebt.total) + ' د.ع'} index={workspace.index} total={scopedDebts.length}
+              onMove={workspace.move} busy={busy} />}
+            {(tab === 'details' && selectedDebt ? [selectedDebt] : []).map((debt) => (
               <View key={debt.key} style={[
                 styles.card,
                 debt.overdueTotal > 0 && styles.cardOverdue,
@@ -274,15 +296,9 @@ export function DebtsScreen() {
                     onPress={() => void remind(debt)}>
                     <Text style={styles.whatsappText}>تذكير واتساب</Text>
                   </Pressable>
-                  <Pressable accessibilityRole="button" style={styles.secondary}
-                    onPress={() => setExpanded(expanded === debt.key ? null : debt.key)}>
-                    <Text style={styles.secondaryText}>
-                      {expanded === debt.key ? 'إخفاء الفواتير' : 'الفواتير والدفعات'}
-                    </Text>
-                  </Pressable>
                 </View>
 
-                {expanded === debt.key && debt.invoices.map((sale) => {
+                {debt.invoices.map((sale) => {
                   const overdue = debtTiming(sale.dueDate, reportNow) === 'overdue';
                   return (
                     <View key={sale.id} style={styles.invoice}>
@@ -299,7 +315,7 @@ export function DebtsScreen() {
                           { label: 'بعد 14 يوماً', days: 14 },
                           { label: 'بعد 30 يوماً', days: 30 },
                         ].map((option) => (
-                          <Pressable key={option.days} accessibilityRole="button" disabled={busy}
+                          <Pressable key={option.days} accessibilityRole="button" disabled={busy || !canWrite}
                             style={styles.chip}
                             onPress={() => void run(
                               () => salesRepository().setDueDate(
@@ -312,7 +328,7 @@ export function DebtsScreen() {
                           </Pressable>
                         ))}
                         {sale.dueDate && (
-                          <Pressable accessibilityRole="button" disabled={busy} style={styles.chip}
+                          <Pressable accessibilityRole="button" disabled={busy || !canWrite} style={styles.chip}
                             onPress={() => void run(
                               () => salesRepository().setDueDate(
                                 session.companyId, session.user.uid, sale.id, null,
@@ -324,7 +340,7 @@ export function DebtsScreen() {
                         )}
                       </View>
                       <View style={styles.paymentRow}>
-                        <Pressable accessibilityRole="button" disabled={busy} style={styles.primary}
+                        <Pressable accessibilityRole="button" disabled={busy || !canWrite} style={styles.primary}
                           onPress={() => void run(
                             () => salesRepository().receivePayment(
                               session.companyId, session.user.uid, sale.id,
@@ -361,7 +377,8 @@ export function DebtsScreen() {
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: '#F6F8FC' },
-  content: { width: '100%', maxWidth: 760, alignSelf: 'center', paddingHorizontal: 18, paddingTop: 24, paddingBottom: 40 },
+  fixedCommands: { width: '100%', maxWidth: 960, alignSelf: 'center', paddingHorizontal: 14, paddingBottom: 4, backgroundColor: '#EEF2F8' },
+  content: { width: '100%', maxWidth: 760, alignSelf: 'center', paddingHorizontal: 18, paddingTop: 8, paddingBottom: 40 },
   top: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 },
   back: { paddingVertical: 8, paddingRight: 8 },
   backText: { color: '#246BFD', fontWeight: '700', fontSize: 13 },

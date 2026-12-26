@@ -17,7 +17,14 @@ import { masterDataRepository, type MasterRecord } from '../masterData/repositor
 import { productRepository, type ProductRecord } from '../products/repository';
 import { loadProductImage } from '../products/productImages';
 import { matchesSearch } from '../searchText';
+import { ContactPickerButton } from '../contacts/ContactPickerButton';
+import { cleanPhone, isPhoneOnlyName, matchesPhoneQuery, normalizeDigits, resolveExactCustomer, validContactPhone, fillContactForm } from '../contacts/contactModel';
 import { ErpMaskHeader } from '../components/ErpMask';
+import { DetailFields, RecordTabs, RecordTable, SelectedRecord, useRecordWorkspace } from '../components/RecordWorkspace';
+import { invoiceCommands } from '../components/recordWorkspaceModel';
+import { printRecord } from '../components/recordPrint';
+import { confirmRecordAction } from '../components/confirmRecordAction';
+import { useWorkspaceDraftGuard, requestWorkspaceNavigation } from '../components/useWorkspaceDraftGuard';
 import { addBaghdadDays, baghdadDateKey, debtTiming, parseBaghdadDate } from '../finance/reporting';
 
 const numberFormat = new Intl.NumberFormat('en-US');
@@ -98,6 +105,7 @@ function invoiceText(invoice: SavedInvoice, branding?: Branding): string {
   const lines = [
     `فاتورة بيع — ${branding?.name?.trim() || 'VIT'}`,
     `رقم الفاتورة: ${invoice.invoiceNumber}`,
+    `الحالة: ${invoice.status === 'returned' ? 'مرتجعة' : invoice.status === 'cancelled' ? 'ملغاة' : invoice.status === 'draft' ? 'مسودة' : 'مرحّلة'}`,
     `العميل: ${invoice.customerName}`,
     ...(invoice.warehouseName ? [`المخزن: ${invoice.warehouseName}`] : []),
     ...((invoice.invoiceDate ?? invoice.createdAt)
@@ -168,6 +176,7 @@ function invoiceHtml(invoice: SavedInvoice, paper: 'a4' | '58' | '80' = 'a4', br
 ${branding?.logoUrl?.startsWith('https://') ? `<div style="text-align:center"><img src="${escapeHtml(branding.logoUrl)}" style="max-height:72px;max-width:180px"></div>` : ''}
 <h1>${escapeHtml(branding?.name?.trim() || 'VIT')}</h1><h2>فاتورة بيع ${escapeHtml(invoice.invoiceNumber)}</h2>
 <div class="meta">
+  الحالة: ${invoice.status === 'returned' ? 'مرتجعة' : invoice.status === 'cancelled' ? 'ملغاة' : invoice.status === 'draft' ? 'مسودة' : 'مرحّلة'}<br>
   العميل: ${escapeHtml(invoice.customerName)}<br>
   ${invoice.warehouseName ? `المخزن: ${escapeHtml(invoice.warehouseName)}<br>` : ''}
   ${(invoice.invoiceDate ?? invoice.createdAt) ? `التاريخ: ${escapeHtml((invoice.invoiceDate ?? invoice.createdAt)!.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium' }))}` : ''}
@@ -273,10 +282,15 @@ function InvoiceActions({ invoice, branding }: { invoice: SavedInvoice; branding
 }
 
 export function SalesScreen() {
+  const { companyId, user } = useCompanySession();
+  return <CompanySalesScreen key={JSON.stringify([companyId, user.uid])} />;
+}
+
+function CompanySalesScreen() {
   const { companyId, user, displayName } = useCompanySession();
   const { view: viewParam } = useLocalSearchParams<{ view?: string }>();
   const view = viewParam === 'new' || viewParam === 'invoices' || viewParam === 'stock'
-    ? viewParam : 'hub';
+    ? viewParam : viewParam === 'hub' ? 'hub' : 'invoices';
   const [loadResult, setLoadResult] = useState<{ key: string; state: 'ready' | 'error' } | null>(null);
   const [reportNow, setReportNow] = useState(() => new Date());
   const [role, setRole] = useState<SalesRole>(null);
@@ -297,6 +311,11 @@ export function SalesScreen() {
   const [stockProductId, setStockProductId] = useState('');
   const [productSearch, setProductSearch] = useState('');
   const [customerSearch, setCustomerSearch] = useState('');
+  const [customerPhone, setCustomerPhone] = useState('');
+  const [customerLookupBusy, setCustomerLookupBusy] = useState(false);
+  const [duplicateCustomers, setDuplicateCustomers] = useState<MasterRecord[]>([]);
+  const [duplicateContactKey, setDuplicateContactKey] = useState('');
+  const lookupGeneration = useRef(0);
   const [invoiceDate, setInvoiceDate] = useState(() => todayText());
   const [addingCustomer, setAddingCustomer] = useState(false);
   const [linePrices, setLinePrices] = useState<Record<string, string>>({});
@@ -318,8 +337,9 @@ export function SalesScreen() {
   const [nextInvoiceNumber, setNextInvoiceNumber] = useState<string | null>(null);
   const [paymentAmounts, setPaymentAmounts] = useState<Record<string, string>>({});
   const [invoiceSearch, setInvoiceSearch] = useState('');
-  const [invoiceFilter, setInvoiceFilter] = useState<'all' | 'paid' | 'partial' | 'unpaid'>('all');
-  const [expandedSaleId, setExpandedSaleId] = useState<string | null>(null);
+  const [invoiceFilter, setInvoiceFilter] = useState<'all' | 'paid' | 'partial' | 'unpaid' | 'returned'>('all');
+  const [stockFormVisible, setStockFormVisible] = useState(true);
+  const [stockSearch, setStockSearch] = useState('');
   const [stockQuantity, setStockQuantity] = useState('');
   const [busy, setBusy] = useState<'sale' | 'stock' | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -367,8 +387,6 @@ export function SalesScreen() {
     };
   }, [companyId, user.uid, requestKey]);
 
-  const stockQuantityFor = (productId: string) =>
-    stock.find((item) => item.warehouseId === warehouseId && item.productId === productId)?.quantity ?? 0;
   // Stock of one product in every warehouse, largest first.
   const stockByWarehouse = (productId: string) => warehouses
     .map((warehouse) => ({
@@ -434,7 +452,9 @@ export function SalesScreen() {
   // Proposal 2 list: table-like rows with status filter + search.
   const saleStatus = (sale: RecentSale) => sale.status === 'returned'
     ? { key: 'returned', label: '↩️ مرتجعة' }
-    : sale.remainingAmount <= 0
+    : sale.status === 'cancelled' ? { key: 'cancelled', label: 'ملغاة' }
+      : sale.status === 'draft' ? { key: 'draft', label: 'مسودة' }
+      : sale.remainingAmount <= 0
       ? { key: 'paid', label: '✓ مدفوعة' }
       : sale.paidAmount > 0
         ? { key: 'partial', label: '◐ جزئية' }
@@ -447,8 +467,43 @@ export function SalesScreen() {
       return matchesSearch(`${sale.invoiceNumber} ${sale.customerName}`, q);
     });
   }, [sales, invoiceSearch, invoiceFilter]);
+  const scopedSales = state === 'ready' ? visibleSales : [];
+  const invoiceWorkspace = useRecordWorkspace(scopedSales, `${companyId}:${user.uid}:sales`);
+  const selectedSale = invoiceWorkspace.selected;
+  const invoiceTab = selectedSale ? invoiceWorkspace.tab : 'list';
+  const saleCommands = invoiceCommands(selectedSale?.status, state === 'ready' && canSell(role, permissions), busy !== null);
+  const stockRows = state === 'ready' ? stock.filter(item => {
+    const product = products.find(p => p.id === item.productId);
+    const warehouse = warehouses.find(w => w.id === item.warehouseId);
+    return product?.input.itemType !== 'service' &&
+      matchesSearch(`${product?.input.name ?? ''} ${product?.sku ?? ''} ${warehouse?.values.name ?? ''}`, stockSearch);
+  }) : [];
+  const stockWorkspace = useRecordWorkspace(stockRows, `${companyId}:${user.uid}:stock`);
+  const selectedBalance = stockWorkspace.selected;
+  const stockTab = stockFormVisible ? 'details' : selectedBalance ? stockWorkspace.tab : 'list';
+  const balanceFields = (item: StockBalance) => {
+    const product = products.find(record => record.id === item.productId);
+    const warehouse = warehouses.find(record => record.id === item.warehouseId);
+    return [{ label: 'الصنف', value: product?.input.name ?? 'منتج غير متاح' },
+      { label: 'رمز المنتج', value: product?.sku ?? item.productId },
+      { label: 'المخزن', value: warehouse?.values.name ?? 'مخزن غير متاح' },
+      { label: 'الرصيد', value: `${numberFormat.format(item.quantity)} ${product?.input.unit ?? ''}` }];
+  };
+  const dateText = (date?: Date) => date ? date.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', day: '2-digit', month: '2-digit', year: 'numeric' }) : '—';
+  const invoiceFields = (sale: RecentSale) => [
+    { label: 'رقم الفاتورة', value: sale.invoiceNumber },
+    { label: 'العميل', value: sale.customerName },
+    { label: 'التاريخ', value: dateText(sale.invoiceDate ?? sale.createdAt) },
+    { label: 'المخزن', value: sale.warehouseName },
+    { label: 'طريقة الدفع', value: paymentMethodLabel(sale.paymentMethod) },
+    { label: 'الإجمالي', value: numberFormat.format(sale.total) + ' د.ع' },
+    { label: 'المدفوع', value: numberFormat.format(sale.paidAmount) + ' د.ع' },
+    { label: 'المتبقي', value: numberFormat.format(sale.remainingAmount) + ' د.ع' },
+    { label: 'الاستحقاق', value: dateText(sale.dueDate) },
+    { label: 'ملاحظة', value: sale.note || '—' },
+  ];
   const salesSummary = useMemo(() => visibleSales
-    .filter((sale) => sale.status !== 'returned')
+    .filter((sale) => sale.status === 'posted')
     .reduce((sum, sale) => ({
       total: sum.total + sale.total,
       paid: sum.paid + sale.paidAmount,
@@ -456,12 +511,62 @@ export function SalesScreen() {
     }), { total: 0, paid: 0, remaining: 0 }), [visibleSales]);
 
   const selectedCustomer = customers.find((c) => c.id === customerId);
+  // Keep the title/name and phone as separate draft fields. A numeric
+  // search is never used as a customer's name.
+  const typedCustomerName = isPhoneOnlyName(customerSearch) ? '' : customerSearch.trim();
+  const typedCustomerPhone = cleanPhone(customerPhone || (isPhoneOnlyName(customerSearch) ? customerSearch : ''));
+  const contactDraftKey = JSON.stringify([typedCustomerName, typedCustomerPhone]);
   const customerMatches = useMemo(() => {
-    const q = customerSearch.trim().toLowerCase();
-    if (!q) return [];
-    return customers.filter((c) => matchesSearch(
-      `${c.values.name ?? ''} ${c.values.phoneNumber ?? ''} ${c.id}`, q)).slice(0, 6);
-  }, [customers, customerSearch]);
+    const name = customerSearch.trim();
+    const phone = cleanPhone(customerPhone || (isPhoneOnlyName(name) ? name : ''));
+    if (!name && !phone) return [];
+    return customers.filter(c => !c.incomplete && c.values.status === 'active' && (
+      (!!name && !isPhoneOnlyName(name) && matchesSearch(`${c.values.name ?? ''} ${c.id}`, name))
+      || (!!phone && matchesPhoneQuery(c.values.phoneNumber, phone))
+    )).slice(0, 8);
+  }, [customers, customerSearch, customerPhone]);
+  const chooseCustomer = (id: string) => {
+    lookupGeneration.current += 1; setCustomerLookupBusy(false);
+    setCustomerId(id); setCustomerSearch(''); setCustomerPhone(''); setQuickCash(false);
+    setDuplicateCustomers([]); setDuplicateContactKey(''); setMessage(null);
+  };
+  const changeCustomerName = (value: string) => {
+    lookupGeneration.current += 1; setCustomerLookupBusy(false);
+    // If the user started by typing a phone in the search field, keep it
+    // when they replace that query with a real name.
+    if (!customerPhone && isPhoneOnlyName(customerSearch) && !isPhoneOnlyName(value) && value.trim()) {
+      setCustomerPhone(cleanPhone(customerSearch));
+    }
+    setCustomerSearch(value); setDuplicateCustomers([]); setDuplicateContactKey('');
+    if (quickCash) setQuickCash(false);
+  };
+  const changeCustomerPhone = (value: string) => {
+    lookupGeneration.current += 1; setCustomerLookupBusy(false);
+    setCustomerPhone(normalizeDigits(value)); setDuplicateCustomers([]); setDuplicateContactKey('');
+    if (quickCash) setQuickCash(false);
+  };
+  const applyContactDraft = (values: { name?: string; phone?: string }) => {
+    const filled = fillContactForm({ name: typedCustomerName, phoneNumber: typedCustomerPhone }, values);
+    changeCustomerName(filled.name);
+    changeCustomerPhone(filled.phoneNumber);
+  };
+  const lookupCompanyCustomers = async (queryOverride?: string) => {
+    if (customerLookupBusy || state !== 'ready' || !canSell(role, permissions)) return;
+    const raw = queryOverride?.trim();
+    const name = raw !== undefined ? (isPhoneOnlyName(raw) ? '' : raw) : typedCustomerName;
+    const phone = raw !== undefined ? (isPhoneOnlyName(raw) ? cleanPhone(raw) : '') : typedCustomerPhone;
+    if (!name && !phone) return;
+    const check = ++lookupGeneration.current; setCustomerLookupBusy(true); setMessage(null);
+    try {
+      const records = await masterDataRepository().findContactRecords(companyId, 'customers', { name, phone });
+      if (!mounted.current || check !== lookupGeneration.current) return;
+      const active = records.filter(record => !record.incomplete && record.values.status === 'active');
+      setCustomers(current => [...current.filter(record => !active.some(item => item.id === record.id)), ...active]);
+      setSuccess(active.length ? `تم العثور على ${active.length} عميل نشط مطابق.` : 'لا يوجد عميل نشط مطابق في سجلات الشركة.');
+      if (records.some(record => record.values.status !== 'active')) setMessage('بعض السجلات المطابقة غير نشطة؛ راجع إدارة العملاء قبل إنشاء سجل مستقل.');
+    } catch { if (mounted.current && check === lookupGeneration.current) setMessage('تعذر البحث في جميع العملاء. حاول مجدداً.'); }
+    finally { if (mounted.current && check === lookupGeneration.current) setCustomerLookupBusy(false); }
+  };
   const productMatches = useMemo(() => {
     const q = productSearch.trim().toLowerCase();
     if (!q) return [];
@@ -496,7 +601,7 @@ export function SalesScreen() {
   };
   const pickerCustomers = customers.filter((c) => {
     const q = pickerSearch.trim().toLowerCase();
-    return !q || matchesSearch(`${c.values.name ?? ''} ${c.values.phoneNumber ?? ''} ${c.id}`, q);
+    return !q || (isPhoneOnlyName(q) && matchesPhoneQuery(c.values.phoneNumber, q)) || matchesSearch(`${c.values.name ?? ''} ${c.values.phoneNumber ?? ''} ${c.id}`, q);
   });
   const pickerProducts = products.filter((product) => {
     const q = pickerSearch.trim().toLowerCase();
@@ -517,22 +622,46 @@ export function SalesScreen() {
     setQuickCash(false);
     setDueDays(0);
     setProductSearch('');
-    setCustomerSearch('');
+    setCustomerSearch(''); setCustomerPhone(''); setDuplicateCustomers([]); setDuplicateContactKey('');
+    lookupGeneration.current += 1; setCustomerLookupBusy(false);
     setCustomerId('');
     setInvoiceDate(todayText());
     setMessage(null);
+    setStockOverrideApproved(false); setLineWarehouseOverride({});
   };
 
-  // Quick cash sale: no customer, paid in full in cash, amount follows total.
-  const toggleQuickCash = () => {
-    setQuickCash((current) => {
-      if (!current) {
-        setCustomerId('');
-        setCustomerSearch('');
-        setPaymentMethod('cash');
-      }
-      return !current;
+  const invoiceDirty = totals.itemCount > 0 || !!customerId || !!customerSearch.trim() || !!customerPhone.trim() ||
+    !!discount.trim() || !!paid.trim() || !!invoiceNote.trim() || dueDays > 0 || quickCash ||
+    invoiceDate !== todayText() || paymentMethod !== 'cash' || showNewProduct;
+  const stockDirty = !!stockQuantity.trim();
+  const paymentDirty = Object.values(paymentAmounts).some(value => !!value.trim());
+  useWorkspaceDraftGuard(view === 'new' ? invoiceDirty : view === 'stock' ? stockDirty : paymentDirty,
+    busy !== null || addingCustomer || addingProduct, () => {
+      if (view === 'new') { clearInvoice(); setShowNewProduct(false); setNewProductName(''); setNewProductPrice(''); setNewProductBarcode(''); }
+      else if (view === 'stock') setStockQuantity('');
+      else setPaymentAmounts({});
     });
+
+  // Quick cash sale: no customer, paid in full in cash, amount follows total.
+  const clearCustomerForCash = () => {
+    lookupGeneration.current += 1; setCustomerLookupBusy(false);
+    setCustomerId(''); setCustomerSearch(''); setCustomerPhone('');
+    setDuplicateCustomers([]); setDuplicateContactKey(''); setMessage(null);
+  };
+  const toggleQuickCash = () => {
+    const change = () => {
+      if (!quickCash) { clearCustomerForCash(); setPaymentMethod('cash'); }
+      setQuickCash(!quickCash);
+    };
+    if (!quickCash && (customerId || customerSearch.trim() || customerPhone.trim())) {
+      confirmRecordAction('بيع نقدي بدون عميل', 'سيتم إلغاء بيانات العميل المختار غير المحفوظة في الفاتورة.', change);
+    } else change();
+  };
+  const selectCashCustomer = () => {
+    const change = () => { clearCustomerForCash(); setQuickCash(false); };
+    if (customerId || customerSearch.trim() || customerPhone.trim()) {
+      confirmRecordAction('زبون نقدي', 'سيتم إلغاء بيانات العميل المختار للفاتورة.', change);
+    } else change();
   };
 
   // Add a brand-new product from the invoice screen and put it on the invoice.
@@ -570,37 +699,46 @@ export function SalesScreen() {
     }
   };
 
-  // First field of the invoice is the customer name: an existing customer is
-  // picked from the matches, a new name is added as a new customer.
-  const typedCustomerName = customerSearch.trim();
-  const exactCustomer = customers.find(
-    (c) => (c.values.name ?? '').trim().toLowerCase() === typedCustomerName.toLowerCase(),
-  );
-  const addTypedCustomer = async (): Promise<string> => {
-    if (exactCustomer) return exactCustomer.id;
-    const id = await masterDataRepository().save(
-      companyId, 'customers', { name: typedCustomerName, status: 'active' }, undefined, user.uid,
-    );
-    setCustomers((current) => [...current, {
-      id, incomplete: false,
-      values: { name: typedCustomerName, status: 'active' },
-    }]);
-    return id;
-  };
-  const addCustomerAndContinue = async () => {
-    if (!typedCustomerName || addingCustomer) return;
-    setAddingCustomer(true);
-    setMessage(null);
-    try {
-      const id = await addTypedCustomer();
-      setCustomerId(id);
-      setCustomerSearch('');
-      setSuccess(`أُضيف «${typedCustomerName}» كعميل جديد. أكمل الفاتورة.`);
-    } catch {
-      setMessage('تعذر إضافة العميل الجديد. تحقق من الاتصال والصلاحيات.');
-    } finally {
-      setAddingCustomer(false);
+  // Resolve exact company records before creating a new customer. A
+  // shared phone / ambiguous name must be selected or explicitly accepted
+  // as a separate record. Contact picking itself only pre-fills the draft.
+  const addTypedCustomer = async (allowDuplicate = false): Promise<{ id: string; name: string }> => {
+    if (!typedCustomerName) throw new SalesValidationError('أدخل اسم العميل أو اختر سجلاً موجوداً بواسطة الرقم.');
+    if (typedCustomerName.length > 120 || !validContactPhone(typedCustomerPhone)) {
+      throw new SalesValidationError('راجع اسم العميل ورقم الهاتف قبل الحفظ.');
     }
+    const repository = masterDataRepository();
+    if (!(allowDuplicate && duplicateContactKey === contactDraftKey)) {
+      const matches = await repository.findContactRecords(companyId, 'customers',
+        { name: typedCustomerName, phone: typedCustomerPhone, exact: true });
+      const active = matches.filter(record => !record.incomplete && record.values.status === 'active');
+      setCustomers(current => [...current.filter(record => !active.some(item => item.id === record.id)), ...active]);
+      // Preserve the established exact-name behavior only when the one
+      // matching company record is unambiguous and every supplied field agrees.
+      const resolution = resolveExactCustomer(matches, typedCustomerName, typedCustomerPhone);
+      if (resolution.kind === 'existing') {
+        return { id: resolution.record.id, name: resolution.record.values.name ?? typedCustomerName };
+      }
+      if (resolution.kind === 'ambiguous') {
+        setDuplicateCustomers(matches); setDuplicateContactKey(contactDraftKey);
+        throw new SalesValidationError('وجدنا سجلات مطابقة للاسم أو الهاتف. اختر العميل الموجود أو أكد إنشاء سجل مستقل.');
+      }
+    }
+    const values = { name: typedCustomerName, phoneNumber: typedCustomerPhone, status: 'active' as const };
+    const id = await repository.save(companyId, 'customers', values, undefined, user.uid);
+    setCustomers(current => [...current.filter(record => record.id !== id), { id, incomplete: false, values }]);
+    return { id, name: typedCustomerName };
+  };
+  const addCustomerAndContinue = async (allowDuplicate = false) => {
+    if (!typedCustomerName || addingCustomer || busy || !canSell(role, permissions)) return;
+    setAddingCustomer(true); setMessage(null);
+    try {
+      const customer = await addTypedCustomer(allowDuplicate);
+      chooseCustomer(customer.id);
+      setSuccess(`تم اختيار «${customer.name}». أكمل الفاتورة.`);
+    } catch (error) {
+      setMessage(error instanceof SalesValidationError ? error.message : 'تعذر التحقق من العميل أو حفظه. تحقق من الاتصال والصلاحيات.');
+    } finally { setAddingCustomer(false); }
   };
 
   const scanBarcode = async () => {
@@ -609,7 +747,7 @@ export function SalesScreen() {
       return;
     }
     const detectorCtor = (globalThis as Record<string, unknown>).BarcodeDetector as
-      (new () => { detect: (source: unknown) => Promise<Array<{ rawValue?: string }>> }) | undefined;
+      (new () => { detect: (source: unknown) => Promise<{ rawValue?: string }[]> }) | undefined;
     if (!detectorCtor || !navigator.mediaDevices?.getUserMedia) {
       Alert.alert('مسح الباركود', 'هذا المتصفح لا يدعم مسح الباركود. اكتب الباركود في البحث.');
       return;
@@ -654,7 +792,7 @@ export function SalesScreen() {
   };
 
   const saveSale = async () => {
-    if (busy) return;
+    if (busy || addingCustomer || addingProduct || state !== 'ready' || !canSell(role, permissions)) return;
     setBusy('sale');
     setMessage(null);
     setSuccess(null);
@@ -670,11 +808,10 @@ export function SalesScreen() {
       let effectiveCustomerName = quickCash
         ? 'زبون نقدي'
         : customers.find((c) => c.id === customerId)?.values.name;
-      if (!quickCash && !effectiveCustomerId && typedCustomerName) {
-        effectiveCustomerId = await addTypedCustomer();
-        effectiveCustomerName = typedCustomerName;
-        setCustomerId(effectiveCustomerId);
-        setCustomerSearch('');
+      if (!quickCash && !effectiveCustomerId && (typedCustomerName || typedCustomerPhone)) {
+        const customer = await addTypedCustomer();
+        effectiveCustomerId = customer.id; effectiveCustomerName = customer.name;
+        chooseCustomer(effectiveCustomerId);
       }
       const lineItems = products
         .map((product) => ({
@@ -724,7 +861,8 @@ export function SalesScreen() {
       setPaid('');
       setPaymentMethod('cash');
       setInvoiceNote('');
-      setQuickCash(false);
+      setQuickCash(false); setCustomerSearch(''); setCustomerPhone('');
+      setDuplicateCustomers([]); setDuplicateContactKey('');
       setDueDays(0);
       setInvoiceDate(todayText());
       setStockOverrideApproved(false);
@@ -756,7 +894,7 @@ export function SalesScreen() {
 
 
   const recordPayment = async (sale: RecentSale) => {
-    if (busy) return;
+    if (busy || !canSell(role, permissions) || sale.status !== 'posted' || sale.remainingAmount <= 0) return;
     setBusy('sale');
     setMessage(null);
     setSuccess(null);
@@ -777,7 +915,7 @@ export function SalesScreen() {
   };
 
   const returnInvoice = async (sale: RecentSale) => {
-    if (busy) return;
+    if (busy || !canSell(role, permissions) || sale.status !== 'posted') return;
     setBusy('sale');
     setMessage(null);
     setSuccess(null);
@@ -815,7 +953,7 @@ export function SalesScreen() {
   };
 
   const saveStock = async () => {
-    if (busy) return;
+    if (busy || !canManageStock(role, permissions)) return;
     setBusy('stock');
     setMessage(null);
     setSuccess(null);
@@ -843,36 +981,40 @@ export function SalesScreen() {
 
   return (
     <SafeAreaView style={styles.safe}>
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <View style={styles.top}>
-          <ActionButton
-            label={view === 'hub' ? 'الرئيسية ‹' : 'المبيعات ‹'}
-            secondary
-            onPress={() => (view === 'hub'
-              ? (router.canGoBack() ? router.back() : router.replace('/'))
-              : router.replace('/sales'))}
-          />
-          <Text style={styles.title}>
-            {view === 'new' ? '🧾 فاتورة بيع جديدة'
-              : view === 'invoices' ? '🗂️ الفواتير الأخيرة والدفعات'
-              : view === 'stock' ? '📥 إدخال كمية مخزون'
-              : '🧾 المبيعات'}
-          </Text>
-        </View>
-        <ErpMaskHeader
-          title="🧾 المبيعات"
-          actions={[
-            { key: 'new', onPress: () => router.push('/sales?view=new') },
-            { key: 'save', disabled: view !== 'new' || busy !== null || totals.itemCount === 0 || saveBlockedByStock,
-              onPress: () => void saveSale() },
-            { key: 'edit', label: 'تعديل', onPress: () => router.push('/sales?view=invoices') },
-            { key: 'delete', label: 'حذف', disabled: view !== 'new' || totals.itemCount === 0,
-              onPress: clearInvoice },
-            { key: 'search', onPress: () => router.push('/sales?view=invoices') },
-            { key: 'print', disabled: !lastInvoice,
-              onPress: () => { if (lastInvoice) void printInvoice(lastInvoice, 'a4', branding); } },
-          ]}
-        />
+      <View style={styles.fixedCommands}>
+        {view === 'invoices' ? <ErpMaskHeader title="فواتير البيع" selectedLabel={selectedSale?.invoiceNumber} actions={[
+          { key: 'new', label: 'فاتورة جديدة', disabled: !saleCommands.create, onPress: () => requestWorkspaceNavigation(() => router.push('/sales?view=new')) },
+          { key: 'view', disabled: !saleCommands.view, onPress: () => invoiceWorkspace.open() },
+          { key: 'edit', disabled: !saleCommands.edit },
+          { key: 'return', disabled: !saleCommands.return,
+            onPress: () => { if (!selectedSale) return; const sale = selectedSale;
+              confirmRecordAction(`إرجاع الفاتورة ${sale.invoiceNumber}`,
+                `سيُعاد المخزون وتصبح الفاتورة مرتجعة؛ لن تُحذف من السجل.${sale.paidAmount > 0 ? ' هذا الإجراء لا يسجل ردّ المبلغ المدفوع؛ تحقق من التسوية المالية أولاً.' : ''}`,
+                () => void returnInvoice(sale));
+            } },
+          { key: 'print', disabled: !saleCommands.print, onPress: () => {
+            if (selectedSale) void printInvoice(selectedSale, 'a4', branding).catch(() => setMessage('تعذر تجهيز الفاتورة للطباعة.'));
+          } },
+        ]} /> : view === 'new' ? <ErpMaskHeader title="فاتورة بيع جديدة" actions={[
+          { key: 'view', label: 'قائمة الفواتير', onPress: () => requestWorkspaceNavigation(() => router.push('/sales?view=invoices')) },
+          { key: 'save', disabled: state !== 'ready' || !canSell(role, permissions) || busy !== null || addingCustomer || addingProduct || totals.itemCount === 0 || saveBlockedByStock, onPress: () => void saveSale() },
+          { key: 'delete', label: 'إفراغ المسودة', disabled: busy !== null || !invoiceDirty,
+            onPress: () => confirmRecordAction('إفراغ المسودة', 'ستُمسح بيانات الفاتورة غير المحفوظة فقط.', clearInvoice) },
+          { key: 'print', label: 'آخر فاتورة', disabled: !lastInvoice, onPress: () => {
+            if (lastInvoice) void printInvoice(lastInvoice, 'a4', branding).catch(() => setMessage('تعذر تجهيز الفاتورة للطباعة.'));
+          } },
+        ]} /> : view === 'stock' ? <ErpMaskHeader title="أرصدة المخزون" selectedLabel={selectedBalance ? balanceFields(selectedBalance)[0].value : undefined} actions={[
+          { key: 'new', label: 'إدخال كمية', disabled: state !== 'ready' || !canManageStock(role, permissions) || busy !== null,
+            onPress: () => { setStockFormVisible(true); stockWorkspace.clear(); } },
+          { key: 'view', disabled: !selectedBalance || stockFormVisible, onPress: () => stockWorkspace.open() },
+          { key: 'print', disabled: !selectedBalance || stockFormVisible,
+            onPress: () => { if (selectedBalance) void printRecord('رصيد المخزون', balanceFields(selectedBalance)); } },
+        ]} /> : <ErpMaskHeader title="المبيعات" actions={[
+          { key: 'new', label: 'فاتورة جديدة', disabled: state !== 'ready' || !canSell(role, permissions), onPress: () => requestWorkspaceNavigation(() => router.push('/sales?view=new')) },
+          { key: 'view', label: 'قائمة الفواتير', onPress: () => requestWorkspaceNavigation(() => router.push('/sales?view=invoices')) },
+        ]} />}
+      </View>
+      <ScrollView key={`${view}:${view === 'stock' ? stockTab : view === 'invoices' ? invoiceTab : 'form'}`} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <Text style={styles.intro}>
           {view === 'new'
             ? 'اكتب اسم العميل أولاً، ثم أضف المنتجات واحداً واحداً، وسيُخصم المخزون تلقائياً عند الحفظ.'
@@ -884,7 +1026,7 @@ export function SalesScreen() {
         </Text>
 
         {success && <Text accessibilityRole="alert" style={styles.success}>{success}</Text>}
-        {lastInvoice && <InvoiceActions invoice={lastInvoice} branding={branding} />}
+        {view === 'new' && lastInvoice && <InvoiceActions invoice={lastInvoice} branding={branding} />}
         {message && <Text accessibilityRole="alert" style={styles.error}>{message}</Text>}
         {state === 'loading' && <ActivityIndicator style={styles.loading} color="#246BFD" size="large" />}
         {state === 'error' && (
@@ -936,7 +1078,7 @@ export function SalesScreen() {
             )}
 
             {view === 'new' && (
-            <View style={styles.card}>
+            <View style={styles.card} pointerEvents={busy !== null || addingCustomer || addingProduct ? 'none' : 'auto'}>
               <View style={styles.invoiceHead}>
                 <Text style={styles.cardTitle}>فاتورة بيع جديدة</Text>
                 <Text style={styles.invoiceNumberBadge}>
@@ -954,64 +1096,72 @@ export function SalesScreen() {
                     </Text>
                   </View>
                   <Pressable accessibilityRole="button" accessibilityLabel="إلغاء اختيار العميل"
-                    onPress={() => setCustomerId('')} style={styles.clearSearch}>
+                    onPress={clearCustomerForCash} style={styles.clearSearch}>
                     <Text style={styles.clearSearchText}>×</Text>
                   </Pressable>
                 </View>
               ) : (
                 <>
+                  <ContactPickerButton currentName={typedCustomerName} currentPhone={typedCustomerPhone}
+                    disabled={busy !== null || addingCustomer || !canSell(role, permissions)}
+                    onApply={applyContactDraft} />
                   <View style={styles.searchRow}>
-                    <TextInput
-                      accessibilityLabel="اسم العميل"
-                      value={customerSearch}
-                      onChangeText={setCustomerSearch}
-                      placeholder="اكتب اسم العميل (أو رقم الهاتف أو ID للبحث)"
-                      placeholderTextColor="#718096"
-                      style={styles.input}
-                    />
-                    {customerSearch.length > 0 && (
-                      <Pressable accessibilityRole="button" accessibilityLabel="مسح بحث العميل"
-                        onPress={() => setCustomerSearch('')} style={styles.clearSearch}>
-                        <Text style={styles.clearSearchText}>×</Text>
-                      </Pressable>
-                    )}
+                    <TextInput editable={busy === null && !addingCustomer}
+                      accessibilityLabel="اسم العميل" value={customerSearch}
+                      onChangeText={changeCustomerName}
+                      onSubmitEditing={() => void lookupCompanyCustomers()}
+                      placeholder="اسم العميل أو رقم السجل" placeholderTextColor="#718096" style={styles.input} />
+                    {!!customerSearch.length && <Pressable accessibilityRole="button" accessibilityLabel="مسح اسم العميل"
+                      onPress={() => changeCustomerName('')} style={styles.clearSearch}>
+                      <Text style={styles.clearSearchText}>×</Text>
+                    </Pressable>}
                   </View>
-                  {customerMatches.map((customer) => (
-                    <Pressable key={customer.id} accessibilityRole="button"
-                      onPress={() => { setCustomerId(customer.id); setCustomerSearch(''); }}
-                      style={styles.matchRow}>
+                  <Text style={styles.label}>رقم هاتف العميل (اختياري)</Text>
+                  <TextInput editable={busy === null && !addingCustomer} accessibilityLabel="رقم هاتف العميل"
+                    value={customerPhone} onChangeText={changeCustomerPhone} onSubmitEditing={() => void lookupCompanyCustomers()}
+                    keyboardType="phone-pad" placeholder="07701234567 أو +964..." placeholderTextColor="#718096"
+                    maxLength={40} style={styles.input} />
+                  {(typedCustomerName || typedCustomerPhone) && <ActionButton label={customerLookupBusy ? 'جارٍ البحث في الشركة...' : 'بحث في جميع العملاء بالاسم أو الرقم'}
+                    disabled={customerLookupBusy || busy !== null || addingCustomer} secondary onPress={() => void lookupCompanyCustomers()} />}
+                  {customerMatches.map(customer => (
+                    <Pressable key={customer.id} accessibilityRole="button" accessibilityLabel={`اختيار ${customer.values.name}`}
+                      disabled={busy !== null || addingCustomer} onPress={() => chooseCustomer(customer.id)} style={styles.matchRow}>
                       <Text style={styles.productName}>{customer.values.name}</Text>
-                      <Text style={styles.detail}>
-                        {customer.values.phoneNumber || 'بدون هاتف'} · ID: {customer.id}
-                      </Text>
+                      <Text style={styles.detail}>{customer.values.phoneNumber || 'بدون هاتف'} · ID: {customer.id}</Text>
                     </Pressable>
                   ))}
-                  {typedCustomerName && !exactCustomer && (
-                    <>
-                      <Text style={styles.detail}>
-                        لا يوجد عميل بهذا الاسم. سيُضاف كعميل جديد وتكمل الفاتورة.
-                      </Text>
-                      <ActionButton
-                        label={addingCustomer ? 'جارٍ إضافة العميل...' : `➕ إضافة «${typedCustomerName}» كعميل جديد`}
-                        disabled={addingCustomer}
-                        onPress={() => void addCustomerAndContinue()}
-                      />
-                    </>
-                  )}
+                  {duplicateCustomers.length > 0 && duplicateContactKey === contactDraftKey && <>
+                    <Text style={styles.notice}>وجدنا الاسم أو الرقم في سجلات الشركة. لن نغيّر بيانات عميل موجود تلقائياً.</Text>
+                    {duplicateCustomers.map(record => <Pressable key={record.id} accessibilityRole="button"
+                      disabled={record.incomplete || record.values.status !== 'active' || addingCustomer || busy !== null}
+                      onPress={() => chooseCustomer(record.id)} style={styles.matchRow}>
+                      <Text style={styles.productName}>{record.values.name || 'اسم غير متاح'}</Text>
+                      <Text style={styles.detail}>{record.values.phoneNumber || 'بدون هاتف'} · {record.values.status === 'active' && !record.incomplete ? 'نشط' : 'غير متاح للاختيار'}</Text>
+                    </Pressable>)}
+                    <ActionButton label="إنشاء عميل مستقل رغم التطابق" secondary
+                      disabled={addingCustomer || busy !== null || !typedCustomerName}
+                      onPress={() => void addCustomerAndContinue(true)} />
+                  </>}
+                  {typedCustomerPhone && !typedCustomerName && <Text style={styles.detail}>
+                    ابحث عن الرقم واختر العميل الموجود، أو أدخل اسماً لإنشاء عميل جديد. لن يُستخدم الرقم اسماً للعميل.
+                  </Text>}
+                  {typedCustomerName && !(duplicateCustomers.length > 0 && duplicateContactKey === contactDraftKey) && <>
+                    <Text style={styles.detail}>يمكن اختيار عميل موجود أو إضافة الاسم والرقم بعد التأكد من عدم وجود تطابق.</Text>
+                    <ActionButton label={addingCustomer ? 'جارٍ التحقق...' : `اختيار أو إضافة «${typedCustomerName}»`}
+                      disabled={addingCustomer || busy !== null || !canSell(role, permissions)} onPress={() => void addCustomerAndContinue()} />
+                  </>}
                   <View style={styles.scanRow}>
-                    <ActionButton label="👥 كل العملاء" secondary
-                      onPress={() => { setPickerSearch(''); setPicker('customers'); }} />
-                    <Chip label="زبون نقدي" active={!customerId && !quickCash}
-                      onPress={() => { setCustomerId(''); setQuickCash(false); }} />
-                    <Chip label="⚡ بيع سريع نقدي بدون عميل" active={quickCash}
-                      onPress={toggleQuickCash} />
+                    <ActionButton label="👥 كل العملاء" secondary onPress={() => { setPickerSearch(''); setPicker('customers'); }} />
+                    <Chip label="زبون نقدي" active={!customerId && !quickCash && !customerSearch.trim() && !customerPhone.trim()}
+                      onPress={selectCashCustomer} />
+                    <Chip label="⚡ بيع سريع نقدي بدون عميل" active={quickCash} onPress={toggleQuickCash} />
                   </View>
                 </>
               )}
 
               <Text style={styles.label}>تاريخ الفاتورة</Text>
               <View style={styles.searchRow}>
-                <TextInput
+                <TextInput editable={busy === null}
                   accessibilityLabel="تاريخ الفاتورة"
                   value={invoiceDate}
                   onChangeText={setInvoiceDate}
@@ -1030,7 +1180,7 @@ export function SalesScreen() {
 
               <Text style={styles.label}>المنتجات والخدمات</Text>
               <View style={styles.searchRow}>
-                <TextInput
+                <TextInput editable={busy === null}
                   accessibilityLabel="بحث عن منتج"
                   value={productSearch}
                   onChangeText={setProductSearch}
@@ -1074,7 +1224,7 @@ export function SalesScreen() {
                     setShowNewProduct((v) => !v);
                   }} />
                 {invoiceLines.length > 0 && (
-                  <ActionButton label="إفراغ الفاتورة" secondary onPress={clearInvoice} />
+                  <ActionButton label="إفراغ الفاتورة" secondary onPress={() => confirmRecordAction('إفراغ المسودة', 'ستُمسح بيانات الفاتورة غير المحفوظة فقط.', clearInvoice)} />
                 )}
               </View>
 
@@ -1082,19 +1232,19 @@ export function SalesScreen() {
                 <View style={styles.stockWarning}>
                   <Text style={styles.stockWarningTitle}>➕ منتج جديد من نفس الشاشة</Text>
                   <Text style={styles.label}>اسم المنتج</Text>
-                  <TextInput accessibilityLabel="اسم المنتج الجديد" value={newProductName}
+                  <TextInput editable={busy === null} accessibilityLabel="اسم المنتج الجديد" value={newProductName}
                     onChangeText={setNewProductName} placeholder="اسم المنتج"
                     placeholderTextColor="#718096" style={styles.input} />
                   <Text style={styles.label}>سعر البيع (د.ع)</Text>
-                  <TextInput accessibilityLabel="سعر المنتج الجديد" value={newProductPrice}
+                  <TextInput editable={busy === null} accessibilityLabel="سعر المنتج الجديد" value={newProductPrice}
                     onChangeText={setNewProductPrice} keyboardType="number-pad" placeholder="0"
                     placeholderTextColor="#718096" style={styles.input} />
                   <Text style={styles.label}>الوحدة</Text>
-                  <TextInput accessibilityLabel="وحدة المنتج الجديد" value={newProductUnit}
+                  <TextInput editable={busy === null} accessibilityLabel="وحدة المنتج الجديد" value={newProductUnit}
                     onChangeText={setNewProductUnit} placeholder="قطعة"
                     placeholderTextColor="#718096" style={styles.input} />
                   <Text style={styles.label}>الباركود (اختياري)</Text>
-                  <TextInput accessibilityLabel="باركود المنتج الجديد" value={newProductBarcode}
+                  <TextInput editable={busy === null} accessibilityLabel="باركود المنتج الجديد" value={newProductBarcode}
                     onChangeText={setNewProductBarcode} placeholder="الباركود"
                     placeholderTextColor="#718096" style={styles.input} />
                   <ActionButton
@@ -1118,14 +1268,14 @@ export function SalesScreen() {
                         - (lineDiscountOf(product) || 0)))} د.ع
                     </Text>
                     <View style={styles.searchRow}>
-                      <TextInput
+                      <TextInput editable={busy === null}
                         accessibilityLabel={`سعر سطر ${product.input.name}`}
                         value={linePrices[product.id] ?? product.input.salePrice}
                         onChangeText={(text) => setLinePrices(
                           (current) => ({ ...current, [product.id]: text }))}
                         keyboardType="number-pad" placeholder="سعر السطر"
                         placeholderTextColor="#718096" style={styles.input} />
-                      <TextInput
+                      <TextInput editable={busy === null}
                         accessibilityLabel={`خصم سطر ${product.input.name}`}
                         value={lineDiscounts[product.id] ?? ''}
                         onChangeText={(text) => setLineDiscounts(
@@ -1174,7 +1324,7 @@ export function SalesScreen() {
                     >
                       <Text style={styles.stepText}>+</Text>
                     </Pressable>
-                    <TextInput
+                    <TextInput editable={busy === null}
                       accessibilityLabel={`كمية ${product.input.name}`}
                       value={quantities[product.id] ?? ''}
                       onChangeText={(text) => setQuantities((current) => ({ ...current, [product.id]: text }))}
@@ -1207,7 +1357,7 @@ export function SalesScreen() {
               ))}
 
               <Text style={styles.label}>الخصم (د.ع)</Text>
-              <TextInput
+              <TextInput editable={busy === null}
                 accessibilityLabel="الخصم"
                 value={discount}
                 onChangeText={setDiscount}
@@ -1217,7 +1367,7 @@ export function SalesScreen() {
                 style={styles.input}
               />
               <Text style={styles.label}>الواصل (د.ع)</Text>
-              <TextInput
+              <TextInput editable={busy === null}
                 accessibilityLabel="الواصل"
                 value={quickCash ? String(totals.total) : paid}
                 onChangeText={(text) => { setQuickCash(false); setPaid(text); }}
@@ -1238,7 +1388,7 @@ export function SalesScreen() {
                   { key: 'cash', label: '💵 نقدي' },
                   { key: 'transfer', label: '🏦 تحويل' },
                   { key: 'debt', label: '📒 دين' },
-                ] as Array<{ key: PaymentMethod; label: string }>).map((option) => (
+                ] as { key: PaymentMethod; label: string }[]).map((option) => (
                   <Chip key={option.key} label={option.label}
                     active={(quickCash ? 'cash' : paymentMethod) === option.key}
                     onPress={() => {
@@ -1254,7 +1404,7 @@ export function SalesScreen() {
                 </Text>
               )}
               <Text style={styles.label}>ملاحظة على الفاتورة (اختياري)</Text>
-              <TextInput
+              <TextInput editable={busy === null}
                 accessibilityLabel="ملاحظة الفاتورة"
                 value={invoiceNote}
                 onChangeText={setInvoiceNote}
@@ -1345,7 +1495,7 @@ export function SalesScreen() {
 
               <ActionButton
                 label={busy === 'sale' ? 'جارٍ حفظ الفاتورة وخصم المخزون...' : 'حفظ الفاتورة وخصم المخزون'}
-                disabled={busy !== null || !canSell(role, permissions) || !warehouseId || totals.itemCount === 0 || saveBlockedByStock}
+                disabled={busy !== null || addingCustomer || addingProduct || !canSell(role, permissions) || !warehouseId || totals.itemCount === 0 || saveBlockedByStock}
                 onPress={() => void saveSale()}
               />
             </View>
@@ -1353,7 +1503,12 @@ export function SalesScreen() {
 
             {view === 'stock' && (
             <>
-            <View style={styles.card}>
+            <RecordTabs busy={busy !== null} tab={stockTab} count={stockRows.length}
+              detailsEnabled={stockFormVisible || !!selectedBalance} detailsLabel={stockFormVisible ? 'إدخال كمية' : 'تفاصيل الرصيد'}
+              onList={() => { const showList = () => { setStockQuantity(''); setStockFormVisible(false); stockWorkspace.list(); };
+                if (stockDirty) confirmRecordAction('ترك إدخال المخزون', 'سيُمسح حقل الكمية غير المحفوظ.', showList); else showList(); }}
+              onDetails={() => { if (selectedBalance) stockWorkspace.open(); }} />
+            {stockFormVisible && <View style={styles.card}>
               <Text style={styles.cardTitle}>إدخال كمية مخزون</Text>
               <Text style={styles.detail}>
                 استخدمها للكمية الافتتاحية أو عند استلام بضاعة، وستُسجل كحركة مخزون في المخزن المختار.
@@ -1382,7 +1537,7 @@ export function SalesScreen() {
               </View>
               <Text style={styles.label}>الكمية المضافة</Text>
               <TextInput
-                accessibilityLabel="الكمية المضافة للمخزون"
+                accessibilityLabel="الكمية المضافة للمخزون" editable={busy === null}
                 value={stockQuantity}
                 onChangeText={setStockQuantity}
                 keyboardType="number-pad"
@@ -1395,23 +1550,24 @@ export function SalesScreen() {
                 disabled={busy !== null || !canManageStock(role, permissions) || !warehouseId || !stockProductId}
                 onPress={() => void saveStock()}
               />
-            </View>
-
-            <View style={styles.card}>
-              <Text style={styles.cardTitle}>أرصدة المخزون</Text>
-              {stock.length === 0
-                ? <Text style={styles.detail}>لا توجد أرصدة مخزون بعد. أدخل كمية افتتاحية أولاً.</Text>
-                : stock.filter((item) => products.find((r) => r.id === item.productId)?.input.itemType !== 'service').map((item) => {
-                  const product = products.find((record) => record.id === item.productId);
-                  const warehouse = warehouses.find((record) => record.id === item.warehouseId);
-                  return (
-                    <Text key={item.id} style={styles.detail}>
-                      {product ? `📦 ${product.input.name} · SKU ${product.sku}` : 'منتج'} — {warehouse?.values.name ?? 'مخزن'}: {numberFormat.format(item.quantity)} {product?.input.unit ?? ''}
-                    </Text>
-                  );
-                })}
-            </View>
-
+            </View>}
+            {stockTab === 'list' && <>
+              <TextInput value={stockSearch} onChangeText={value => { setStockSearch(value); stockWorkspace.clear(); }}
+                placeholder="ابحث عن صنف أو مخزن" style={styles.input} accessibilityLabel="بحث في أرصدة المخزون" />
+              <RecordTable disabled={busy !== null} selectedId={selectedBalance?.id} onSelect={stockWorkspace.select}
+                columns={[{ label: 'الصنف', flex: 1.4 }, { label: 'المخزن' }, { label: 'الرصيد' }]}
+                rows={stockRows.map(item => {
+                  const fields = balanceFields(item);
+                  return { id: item.id, label: fields[0].value,
+                    cells: [{ value: fields[0].value, secondary: fields[1].value }, { value: fields[2].value }, { value: fields[3].value }] };
+                })} />
+            </>}
+            {stockTab === 'details' && !stockFormVisible && selectedBalance && <>
+              <SelectedRecord title={balanceFields(selectedBalance)[0].value} index={stockWorkspace.index}
+                total={stockRows.length} onMove={stockWorkspace.move} busy={busy !== null} />
+              <DetailFields title="رصيد المخزون" fields={balanceFields(selectedBalance)} />
+              <Text style={styles.detail}>الرصيد يُعدّل بحركات المخزون المسجلة فقط، ولا يُحذف مباشرة.</Text>
+            </>}
             </>
             )}
 
@@ -1438,8 +1594,8 @@ export function SalesScreen() {
                     {(role === 'owner' || role === 'admin') && (
                       <View style={styles.chips}>
                         <Chip label="إلغاء الفاتورة المعلقة" active={false}
-                          onPress={() => void salesRepository().cancelPending(companyId, entry.id)
-                            .then(() => refresh())} />
+                          onPress={() => confirmRecordAction('إلغاء الفاتورة المعلقة', `سيُلغى السجل المؤقت ${entry.tempNumber} فقط.`,
+                            () => void salesRepository().cancelPending(companyId, entry.id).then(() => refresh()))} />
                         {entry.status === 'conflict' && (
                           <Chip label="إعادة المحاولة بعد تعديل المخزون" active={false}
                             onPress={() => void salesRepository().retryPending(companyId, entry.id)
@@ -1455,7 +1611,10 @@ export function SalesScreen() {
 
             {view === 'invoices' && (
             <View style={styles.card}>
-              <Text style={styles.cardTitle}>قائمة المبيعات</Text>
+              <RecordTabs busy={busy !== null} tab={invoiceTab} count={scopedSales.length} detailsEnabled={!!selectedSale} onList={invoiceWorkspace.list}
+                onDetails={() => invoiceWorkspace.open()} detailsLabel="تفاصيل الفاتورة" />
+              <Text style={styles.detail}>اختر فاتورة من الجدول. لا يُعدّل أو يُحذف السجل المرحّل مباشرة؛ استخدم الإرجاع عند الحاجة.</Text>
+              {invoiceTab === 'list' && <>
 
               <View style={styles.summaryStrip}>
                 <View style={styles.summaryCell}>
@@ -1475,7 +1634,7 @@ export function SalesScreen() {
               <TextInput
                 accessibilityLabel="بحث في الفواتير"
                 value={invoiceSearch}
-                onChangeText={setInvoiceSearch}
+                onChangeText={value => { setInvoiceSearch(value); invoiceWorkspace.clear(); }}
                 placeholder="🔎 ابحث عن فاتورة أو زبون..."
                 placeholderTextColor="#718096"
                 style={[styles.input, styles.invoiceSearch]}
@@ -1486,10 +1645,11 @@ export function SalesScreen() {
                   { key: 'paid', label: 'مدفوعة' },
                   { key: 'partial', label: 'جزئية' },
                   { key: 'unpaid', label: 'غير مدفوعة' },
+                  { key: 'returned', label: 'مرتجعة' },
                 ] as const).map((option) => (
                   <Chip key={option.key} label={option.label}
                     active={invoiceFilter === option.key}
-                    onPress={() => setInvoiceFilter(option.key)} />
+                    onPress={() => { setInvoiceFilter(option.key); invoiceWorkspace.clear(); }} />
                 ))}
               </View>
 
@@ -1498,107 +1658,48 @@ export function SalesScreen() {
                   onPress={() => void exportSalesCsv()} />
               )}
 
-              {sales.length === 0
-                ? <Text style={styles.detail}>لا توجد فواتير بيع بعد.</Text>
-                : visibleSales.length === 0
-                  ? <Text style={styles.detail}>لا توجد فواتير مطابقة للبحث أو الفلتر.</Text>
-                  : (
-                    <>
-                      <View style={styles.tableHead}>
-                        <Text style={[styles.tableHeadText, styles.colInvoice]}>الفاتورة</Text>
-                        <Text style={[styles.tableHeadText, styles.colCustomer]}>الزبون</Text>
-                        <Text style={[styles.tableHeadText, styles.colTotal]}>المجموع</Text>
-                        <Text style={[styles.tableHeadText, styles.colStatus]}>الحالة</Text>
-                      </View>
-                      {visibleSales.map((sale, index) => {
-                        const status = saleStatus(sale);
-                        const expanded = expandedSaleId === sale.id;
-                        return (
-                          <View key={sale.id} style={[styles.saleRow, index % 2 === 1 && styles.saleRowAlt]}>
-                            <Pressable accessibilityRole="button"
-                              accessibilityLabel={`تفاصيل فاتورة ${sale.invoiceNumber}`}
-                              accessibilityState={{ expanded }}
-                              onPress={() => setExpandedSaleId(expanded ? null : sale.id)}
-                              style={styles.saleMainRow}>
-                              <View style={styles.colInvoice}>
-                                <Text style={styles.saleInvoiceNumber}>{sale.invoiceNumber}</Text>
-                                <Text style={styles.saleDate}>
-                                  {(sale.invoiceDate ?? sale.createdAt)
-                                    ? (sale.invoiceDate ?? sale.createdAt)!.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', day: '2-digit', month: '2-digit', year: 'numeric' })
-                                    : '—'}
-                                </Text>
-                              </View>
-                              <Text style={[styles.saleCustomer, styles.colCustomer]} numberOfLines={2}>
-                                {sale.customerName}
-                              </Text>
-                              <Text style={[styles.saleTotal, styles.colTotal]} numberOfLines={1} adjustsFontSizeToFit>
-                                {numberFormat.format(sale.total)} د.ع
-                              </Text>
-                              <View style={styles.colStatus}>
-                                <Text style={[
-                                  styles.statusBadge,
-                                  status.key === 'paid' && styles.statusPaid,
-                                  status.key === 'partial' && styles.statusPartial,
-                                  status.key === 'unpaid' && styles.statusUnpaid,
-                                  status.key === 'returned' && styles.statusReturned,
-                                ]}>{status.label}</Text>
-                              </View>
-                            </Pressable>
-                            <Text style={styles.salePaidLine}>
-                              المدفوع {numberFormat.format(sale.paidAmount)} د.ع
-                              {' · '}الباقي {numberFormat.format(sale.remainingAmount)} د.ع
-                              {'  '}{expanded ? '▲ إخفاء التفاصيل' : '▼ التفاصيل والطباعة والدفع'}
-                            </Text>
-
-                            {expanded && (
-                              <>
-                                <Text style={styles.detail}>
-                                  {sale.warehouseName} · {numberFormat.format(sale.itemCount)} صنف
-                                  {(sale.invoiceDate ?? sale.createdAt)
-                                    ? ` · ${(sale.invoiceDate ?? sale.createdAt)!.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', dateStyle: 'medium' })}`
-                                    : ''}
-                                </Text>
-                                <Text style={styles.detail}>
-                                  طريقة الدفع: {paymentMethodLabel(sale.paymentMethod)}
-                                  {sale.remainingAmount > 0 && sale.dueDate
-                                    ? ` · 🔔 الاستحقاق ${sale.dueDate.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad' })}${debtTiming(sale.dueDate, reportNow) === 'overdue' ? ' (متأخر)' : debtTiming(sale.dueDate, reportNow) === 'soon' ? ' (يستحق خلال 3 أيام)' : ''}`
-                                    : ''}
-                                  {sale.note ? ` · ملاحظة: ${sale.note}` : ''}
-                                </Text>
-                                {sale.status === 'returned' && (
-                                  <Text style={styles.returnedText}>هذه الفاتورة مرتجعة ورجعت كمياتها للمخزون.</Text>
-                                )}
-                                <InvoiceActions invoice={sale} branding={branding} />
-                                {sale.status === 'posted' && sale.remainingAmount > 0 && (
-                                  <View style={styles.paymentRow}>
-                                    <TextInput
-                                      accessibilityLabel={`مبلغ دفعة ${sale.invoiceNumber}`}
-                                      value={paymentAmounts[sale.id] ?? ''}
-                                      onChangeText={(text) => setPaymentAmounts((current) => ({ ...current, [sale.id]: text }))}
-                                      keyboardType="number-pad"
-                                      placeholder={`دفعة من المتبقي ${numberFormat.format(sale.remainingAmount)}`}
-                                      placeholderTextColor="#718096"
-                                      style={styles.paymentInput}
-                                    />
-                                    <Pressable accessibilityRole="button" disabled={busy !== null}
-                                      onPress={() => void recordPayment(sale)} style={styles.paymentButton}>
-                                      <Text style={styles.paymentButtonText}>💳 تسجيل دفعة</Text>
-                                    </Pressable>
-                                  </View>
-                                )}
-                                {sale.status === 'posted' && (
-                                  <Pressable accessibilityRole="button" disabled={busy !== null}
-                                    onPress={() => void returnInvoice(sale)} style={styles.returnButton}>
-                                    <Text style={styles.returnButtonText}>↩️ إرجاع الفاتورة للمخزون</Text>
-                                  </Pressable>
-                                )}
-                              </>
-                            )}
-                          </View>
-                        );
-                      })}
-                    </>
-                  )}
+              <RecordTable disabled={busy !== null} selectedId={selectedSale?.id} onSelect={invoiceWorkspace.select}
+                columns={[{ label: 'الفاتورة', flex: 1.35 }, { label: 'العميل', flex: 1.2 }, { label: 'المبلغ' }, { label: 'الحالة', flex: 0.9 }]}
+                rows={scopedSales.map(sale => {
+                  const status = saleStatus(sale);
+                  return { id: sale.id, label: `فاتورة ${sale.invoiceNumber} — ${sale.customerName}`,
+                    cells: [
+                      { value: sale.invoiceNumber, secondary: dateText(sale.invoiceDate ?? sale.createdAt) },
+                      { value: sale.customerName },
+                      { value: numberFormat.format(sale.total), secondary: 'د.ع' },
+                      { value: status.label.replace(/^[^\p{L}]+/u, ''), tone: status.key === 'paid' ? 'good'
+                        : (status.key === 'returned' || status.key === 'cancelled' || status.key === 'draft') ? 'neutral' : 'warning' },
+                    ] };
+                })} />
+              {selectedSale && <SelectedRecord title={selectedSale.invoiceNumber} subtitle={selectedSale.customerName}
+                index={invoiceWorkspace.index} total={scopedSales.length} onMove={invoiceWorkspace.move} busy={busy !== null} />}
+              </>}
+              {invoiceTab === 'details' && selectedSale && <>
+                <SelectedRecord title={selectedSale.invoiceNumber} subtitle={selectedSale.customerName}
+                  index={invoiceWorkspace.index} total={scopedSales.length} onMove={invoiceWorkspace.move} busy={busy !== null} />
+                <DetailFields fields={invoiceFields(selectedSale)} />
+                <DetailFields title="الأصناف" fields={selectedSale.items.map(item => ({
+                  label: item.productName, value: `${numberFormat.format(item.quantity)} ${item.unit} × ${numberFormat.format(item.unitPrice)} = ${numberFormat.format(item.total)} د.ع`,
+                }))} />
+                {selectedSale.remainingAmount > 0 && selectedSale.dueDate && <Text style={styles.detail}>
+                  الاستحقاق: {debtTiming(selectedSale.dueDate, reportNow) === 'overdue' ? 'متأخر' : debtTiming(selectedSale.dueDate, reportNow) === 'soon' ? 'يستحق خلال 3 أيام' : dateText(selectedSale.dueDate)}
+                </Text>}
+                {selectedSale.status === 'returned' && <Text style={styles.returnedText}>هذه الفاتورة مرتجعة ورجعت كمياتها للمخزون.</Text>}
+                <InvoiceActions invoice={selectedSale} branding={branding} />
+                {selectedSale.status === 'posted' && selectedSale.remainingAmount > 0 && canSell(role, permissions) && <>
+                  <View style={styles.paymentRow}>
+                    <TextInput accessibilityLabel={`مبلغ دفعة ${selectedSale.invoiceNumber}`}
+                      value={paymentAmounts[selectedSale.id] ?? ''}
+                      onChangeText={text => setPaymentAmounts(current => ({ ...current, [selectedSale.id]: text }))}
+                      keyboardType="number-pad" placeholder={`دفعة من المتبقي ${numberFormat.format(selectedSale.remainingAmount)}`}
+                      placeholderTextColor="#718096" style={styles.paymentInput} />
+                    <Pressable accessibilityRole="button" disabled={busy !== null}
+                      onPress={() => void recordPayment(selectedSale)} style={styles.paymentButton}>
+                      <Text style={styles.paymentButtonText}>تسجيل دفعة</Text>
+                    </Pressable>
+                  </View>
+                </>}
+              </>}
             </View>
             )}
           </>
@@ -1614,7 +1715,7 @@ export function SalesScreen() {
             </Text>
           </View>
           <Pressable accessibilityRole="button"
-            disabled={busy !== null || !canSell(role, permissions) || saveBlockedByStock}
+            disabled={busy !== null || addingCustomer || addingProduct || !canSell(role, permissions) || saveBlockedByStock}
             onPress={() => void saveSale()} style={[styles.stickySave, saveBlockedByStock && styles.disabled]}>
             <Text style={styles.stickySaveText}>{busy === 'sale' ? 'جارٍ الحفظ...' : 'حفظ الفاتورة'}</Text>
           </Pressable>
@@ -1634,17 +1735,22 @@ export function SalesScreen() {
             <TextInput
               accessibilityLabel="بحث في القائمة"
               value={pickerSearch}
-              onChangeText={setPickerSearch}
+              onChangeText={value => { lookupGeneration.current += 1; setCustomerLookupBusy(false); setPickerSearch(value); }}
+              onSubmitEditing={() => { if (picker === 'customers') void lookupCompanyCustomers(pickerSearch); }}
               placeholder={picker === 'customers'
                 ? '🔎 ابحث بالاسم أو الهاتف أو ID'
                 : '🔎 ابحث بالاسم أو SKU أو الباركود'}
               placeholderTextColor="#718096"
               style={[styles.input, styles.pickerSearch]}
             />
+            {picker === 'customers' && !!pickerSearch.trim() && (
+              <ActionButton label={customerLookupBusy ? 'جارٍ البحث...' : 'بحث في جميع العملاء'}
+                disabled={customerLookupBusy} secondary onPress={() => void lookupCompanyCustomers(pickerSearch)} />
+            )}
             <ScrollView keyboardShouldPersistTaps="handled">
               {picker === 'customers' && (
                 <Pressable accessibilityRole="button"
-                  onPress={() => { setCustomerId(''); setPicker(null); }}
+                  onPress={() => { selectCashCustomer(); setPicker(null); }}
                   style={styles.matchRow}>
                   <Text style={styles.productName}>💵 زبون نقدي</Text>
                   <Text style={styles.detail}>بدون عميل مسجل</Text>
@@ -1653,7 +1759,7 @@ export function SalesScreen() {
               {picker === 'customers'
                 ? pickerCustomers.map((customer) => (
                   <Pressable key={customer.id} accessibilityRole="button"
-                    onPress={() => { setCustomerId(customer.id); setPicker(null); }}
+                    onPress={() => { chooseCustomer(customer.id); setPicker(null); }}
                     style={styles.matchRow}>
                     <Text style={styles.productName}>{customer.values.name}</Text>
                     <Text style={styles.detail}>
@@ -1694,8 +1800,9 @@ export function SalesScreen() {
 
 const styles = StyleSheet.create({
   safe: { flex: 1, width: '100%', maxWidth: '100%', overflow: 'hidden', backgroundColor: '#F6F8FC' },
+  fixedCommands: { width: '100%', maxWidth: 960, alignSelf: 'center', paddingHorizontal: 14, paddingBottom: 4, backgroundColor: '#EEF2F8' },
   content: {
-    width: '100%', maxWidth: 720, alignSelf: 'center',
+    width: '100%', maxWidth: 960, alignSelf: 'center',
     paddingHorizontal: 14, paddingTop: 18, paddingBottom: 32,
   },
   top: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10, width: '100%' },

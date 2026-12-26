@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ComponentRef } from 'react';
-import { ActivityIndicator, Alert, FlatList, Image, Platform, Pressable, SafeAreaView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, FlatList, Image, Pressable, SafeAreaView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
 import * as ImagePicker from 'expo-image-picker';
 import { useCompanySession } from '../session/CompanySession';
@@ -8,7 +8,11 @@ import { emptyProduct, ProductValidationError, validateProduct, type ProductInpu
 import { deleteProductImage, loadProductImage, uploadProductImage } from './productImages';
 import { productRepository, type CategoryRecord, type ProductRecord } from './repository';
 import { matchesSearch } from '../searchText';
-import { ErpMaskHeader, ErpRecordNav } from '../components/ErpMask';
+import { ErpMaskHeader } from '../components/ErpMask';
+import { useWorkspaceDraftGuard } from '../components/useWorkspaceDraftGuard';
+import { DetailFields, RecordTabs, RecordTable, SelectedRecord, useRecordWorkspace } from '../components/RecordWorkspace';
+import { masterCommands, upsertVisibleRecord } from '../components/recordWorkspaceModel';
+import { printRecord } from '../components/recordPrint';
 
 // Keep in sync with the deployed Firestore and Storage rules.
 const PRODUCT_WRITES_ENABLED = true;
@@ -56,6 +60,11 @@ function formatNumber(value: string | number | undefined): string {
 
 export function ProductScreen() {
   const { companyId, user } = useCompanySession();
+  return <CompanyProductScreen key={JSON.stringify([companyId, user.uid])} />;
+}
+
+function CompanyProductScreen() {
+  const { companyId, user } = useCompanySession();
   const [records, setRecords] = useState<ProductRecord[]>([]);
   const [categories, setCategories] = useState<CategoryRecord[]>([]);
   const [nextId, setNextId] = useState<string | null>(null);
@@ -73,7 +82,7 @@ export function ProductScreen() {
   const [removeImage, setRemoveImage] = useState(false);
   const [categoryName, setCategoryName] = useState('');
   const [search, setSearch] = useState('');
-  const [index, setIndex] = useState(0);
+
   const [warehouses, setWarehouses] = useState<{ id: string; name: string }[]>([]);
   const [stock, setStock] = useState<{ warehouseId: string; productId: string; quantity: number }[]>([]);
   const generation = useRef(0);
@@ -104,10 +113,15 @@ export function ProductScreen() {
     if (action !== 'new' || state !== 'ready' || !canEdit || !PRODUCT_WRITES_ENABLED) return;
     const key = `${companyId}-new-${t ?? ''}`;
     if (handledAction.current === key) return;
-    handledAction.current = key;
-    setEditing(null); setForm(emptyProduct()); setSelectedImage(null);
-    setRemoveImage(false); setMessage(null);
-  }, [action, t, state, canEdit, companyId]);
+    if (form || saving) { handledAction.current = key; return; }
+    // Handle the external route event once, without overriding an active form.
+    const timer = setTimeout(() => {
+      handledAction.current = key;
+      setEditing(null); setForm(emptyProduct()); setSelectedImage(null);
+      setRemoveImage(false); setMessage(null);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [action, t, state, canEdit, companyId, form, saving]);
 
   const refresh = () => {
     generation.current += 1; setMoreBusy(false); setState('loading'); setAttempt((value) => value + 1);
@@ -180,7 +194,19 @@ export function ProductScreen() {
           catch { throw new Error('حُفظ المنتج والصورة الجديدة، لكن تعذر حذف الصورة القديمة من التخزين.'); }
         }
       }
-      if (mounted.current) { setForm(null); setEditing(null); setSelectedImage(null); setRemoveImage(false); setMessage(null); refresh(); }
+      const savedId = product.id;
+      const confirmed = await repo.getById(companyId, savedId).catch(() => null);
+      if (mounted.current) {
+        setForm(null); setEditing(null); setSelectedImage(null); setRemoveImage(false); setSearch('');
+        if (confirmed) {
+          setRecords(current => upsertVisibleRecord(current, confirmed));
+          workspace.open(savedId); setMessage('تم الحفظ وعرض السجل المحدد.');
+        } else {
+          setRecords(current => current.filter(row => row.id !== savedId));
+          workspace.clear(); setMessage('تم الحفظ، لكن تعذر التحقق من المنتج. أعد فتح القائمة ولا تكرر الإنشاء.');
+          refresh();
+        }
+      }
     } catch (error) {
       if (mounted.current) {
         const detail = error instanceof ProductValidationError ? error.message
@@ -191,6 +217,7 @@ export function ProductScreen() {
     } finally { if (mounted.current) setSaving(false); }
   };
   const startEditing = (record?: ProductRecord) => {
+    if (record) workspace.open(record.id); else workspace.clear();
     setEditing(record ? { id: record.id, imageId: record.imageId } : null);
     setForm(record ? { ...record.input } : emptyProduct());
     setSelectedImage(null); setRemoveImage(false); setMessage(null);
@@ -212,39 +239,34 @@ export function ProductScreen() {
     categories.find((c) => c.id === record.input.categoryId)?.name ?? '',
     ...stockSummaryFor(record.id).filter((e) => e.quantity !== 0).map((e) => e.name),
   ].join(' '), search));
-  const safeIndex = Math.min(index, Math.max(0, visibleRecords.length - 1));
-  const currentRecord = visibleRecords[safeIndex];
+  const scopedRecords = state === 'ready' ? visibleRecords : [];
+  const workspace = useRecordWorkspace(scopedRecords, `${companyId}:${user.uid}:products`);
+  const currentRecord = workspace.selected;
+  const tab = form ? 'details' : currentRecord ? workspace.tab : 'list';
+  const canWrite = canEdit && PRODUCT_WRITES_ENABLED;
+  const commands = masterCommands(currentRecord?.input.status, canWrite,
+    state === 'ready', false, saving || !!form);
+  const fieldsFor = (item: ProductRecord) => [
+    { label: 'الاسم', value: item.input.name },
+    { label: 'رقم السجل', value: item.id },
+    { label: 'رمز المنتج', value: item.sku },
+    { label: 'التصنيف', value: categories.find(c => c.id === item.input.categoryId)?.name ?? 'بدون تصنيف' },
+    { label: 'النوع', value: item.input.itemType === 'service' ? 'خدمة بدون مخزون' : 'منتج يخصم مخزون' },
+    ...fields.filter(field => field.key !== 'name').map(field => ({ label: field.label, value: item.input[field.key] || '—' })),
+    { label: 'الحالة', value: item.input.status === 'active' ? 'نشط' : 'غير نشط' },
+    { label: 'آخر تعديل بواسطة', value: item.editorName ?? 'غير مسجل' },
+    ...(item.input.itemType === 'service' ? [] : stockSummaryFor(item.id).map(entry => ({
+      label: `رصيد مخزن ${entry.name}`, value: `${formatNumber(entry.quantity)} ${item.input.unit}`,
+    }))),
+  ];
   const header = (
     <>
-      <ErpMaskHeader
-        title="📦 المنتجات"
-        actions={[
-          { key: 'new', disabled: !canEdit || state !== 'ready' || !PRODUCT_WRITES_ENABLED,
-            onPress: () => startEditing() },
-          { key: 'save', disabled: !form || saving, onPress: () => void save() },
-          { key: 'edit', disabled: !canEdit || !currentRecord,
-            onPress: () => { if (currentRecord) startEditing(currentRecord); } },
-          { key: 'delete', label: 'حذف (تعطيل)', disabled: !canEdit || !currentRecord,
-            onPress: () => {
-              if (!currentRecord) return;
-              startEditing(currentRecord);
-              setForm({ ...currentRecord.input, status: 'inactive' });
-              setMessage('الحذف النهائي ممنوع لحماية الفواتير. راجع الحالة «غير نشط» واضغط حفظ للتعطيل.');
-            } },
-          { key: 'search', onPress: () => {
-              listRef.current?.scrollToOffset({ offset: 0, animated: true });
-              searchRef.current?.focus();
-            } },
-          { key: 'print', onPress: () => {
-              if (Platform.OS === 'web') globalThis.print?.();
-              else Alert.alert('طباعة', 'الطباعة من نسخة الويب، أو شارك الفاتورة PDF من خانة المبيعات.');
-            } },
-        ]}
-      />
-      <Text style={styles.muted}>بيانات الشركة الحالية فقط. رقم الصنف يُنشأ تلقائياً، والمخزون سيُربط لاحقاً.</Text>
+
+      <Text style={styles.muted}>بيانات الشركة الحالية فقط. رقم الصنف يُنشأ تلقائياً.</Text>
       {!PRODUCT_WRITES_ENABLED && <Text style={styles.notice}>الحفظ والصور غير مفعّلين حتى مراجعة ونشر قواعد الحماية.</Text>}
       {state === 'ready' && !canEdit && <Text style={styles.notice}>صلاحيتك تتيح عرض البيانات فقط.</Text>}
-      {state === 'ready' && canEdit && !form && <Button label="+ إضافة منتج / خدمة" onPress={() => startEditing()} disabled={!PRODUCT_WRITES_ENABLED} />}
+      <RecordTabs busy={saving} tab={tab} count={scopedRecords.length} detailsEnabled={!!currentRecord || !!form}
+        listEnabled={!form} onList={workspace.list} onDetails={() => workspace.open()} />
       {form && (
         <View style={styles.card}>
           <Text style={styles.cardTitle}>{editing ? 'تعديل المنتج / الخدمة' : 'إضافة منتج / خدمة'}</Text>
@@ -284,118 +306,70 @@ export function ProductScreen() {
             onPress={() => setForm({ ...form, status: form.status === 'active' ? 'inactive' : 'active' })} disabled={saving} secondary />
           <Text style={styles.muted}>آخر محرر يُسجّل تلقائياً.</Text>
           <Button label={saving ? 'جارٍ الحفظ...' : 'حفظ'} onPress={() => void save()} disabled={saving} />
-          <Button label="إلغاء" onPress={() => { setForm(null); setMessage(null); refresh(); }} disabled={saving} secondary />
+          <Button label="إلغاء" onPress={() => { setForm(null); setEditing(null); setMessage(null); if (!currentRecord) workspace.list(); }} disabled={saving} secondary />
         </View>
       )}
-      {message && <Text accessibilityRole="alert" style={styles.error}>{message}</Text>}
+      {message && <Text accessibilityRole="alert" style={message.startsWith('تم الحفظ وعرض') ? styles.success : styles.error}>{message}</Text>}
       {state === 'loading' && <ActivityIndicator style={styles.loading} color="#246BFD" />}
       {state === 'error' && <View style={styles.card}><Text style={styles.error}>تعذر تحميل المنتجات أو التصنيفات. تحقق من الاتصال والصلاحيات.</Text><Button label="إعادة المحاولة" onPress={refresh} secondary /></View>}
-      {state === 'ready' && records.length > 0 && (
+      {state === 'ready' && tab === 'list' && (
         <TextInput ref={searchRef} accessibilityLabel="بحث عن منتج" value={search}
-          onChangeText={(text) => { setSearch(text); setIndex(0); }}
-          placeholder="🔎 ابحث بالاسم أو SKU أو الباركود أو ID أو المخزن"
+          onChangeText={(text) => { setSearch(text); workspace.clear(); }}
+          placeholder="ابحث بالاسم أو رمز المنتج أو الباركود أو المخزن"
           placeholderTextColor="#718096" style={styles.searchInput} />
       )}
-      {state === 'ready' && records.length > 0 && visibleRecords.length === 0 && (
-        <Text style={styles.notice}>لا توجد نتائج مطابقة للبحث.</Text>
-      )}
-      {state === 'ready' && records.length === 0 && <Text style={styles.notice}>لا توجد منتجات بعد.</Text>}
+      {state === 'ready' && tab === 'list' && <>
+        <RecordTable disabled={saving} selectedId={currentRecord?.id} onSelect={workspace.select}
+          columns={[{ label: 'الصنف', flex: 1.6 }, { label: 'سعر البيع' }, { label: 'الحالة', flex: 0.8 }]}
+          rows={scopedRecords.map(item => ({
+            id: item.id, label: item.input.name,
+            cells: [{ value: item.input.name, secondary: item.sku },
+              { value: `${formatNumber(item.input.salePrice)} د.ع`, secondary: item.input.itemType === 'service'
+                ? 'خدمة' : `رصيد ${formatNumber(stockSummaryFor(item.id).reduce((sum, entry) => sum + entry.quantity, 0))}` },
+              { value: item.input.status === 'active' ? 'نشط' : 'غير نشط', tone: item.input.status === 'active' ? 'good' : 'neutral' }],
+          }))} />
+        {currentRecord && <SelectedRecord title={currentRecord.input.name} subtitle={currentRecord.sku}
+          index={workspace.index} total={scopedRecords.length} onMove={workspace.move} busy={saving} />}
+      </>}
     </>
   );
+  useWorkspaceDraftGuard(!!form, saving, () => { setForm(null); setEditing(null); setSelectedImage(null); setRemoveImage(false); setMessage(null); workspace.list(); });
   return (
     <SafeAreaView style={styles.safe}>
+      <View style={styles.fixedCommands}>
+        <ErpMaskHeader selectedLabel={currentRecord?.input.name}
+        title="📦 المنتجات"
+        actions={[
+          { key: 'new', label: 'إضافة منتج', disabled: !commands.create, onPress: () => startEditing() },
+          { key: 'view', disabled: !currentRecord || !!form, onPress: () => { workspace.open(); listRef.current?.scrollToOffset({ offset: 0, animated: true }); } },
+          ...(form ? [{ key: 'save' as const, disabled: !canWrite || saving, onPress: () => void save() }] : [
+            { key: 'edit' as const, disabled: !commands.edit, onPress: () => { if (currentRecord) startEditing(currentRecord); } },
+            { key: 'delete' as const, label: 'تعطيل', disabled: !commands.deactivate,
+              onPress: () => { if (!currentRecord) return; startEditing(currentRecord);
+                setForm({ ...currentRecord.input, status: 'inactive' });
+                setMessage('راجع الحالة «غير نشط» واضغط حفظ لتأكيد التعطيل. الحذف النهائي ممنوع لحماية الفواتير.');
+              } },
+          ]),
+          { key: 'print', disabled: !commands.print || !!form, onPress: () => { if (currentRecord) void printRecord('بيانات المنتج', fieldsFor(currentRecord)); } },
+        ]}
+      />
+      </View>
       <FlatList ref={listRef} contentContainerStyle={styles.content}
-        data={state === 'ready' && currentRecord ? [currentRecord] : []}
-        keyExtractor={(item) => item.id} keyboardShouldPersistTaps="handled" ListHeaderComponent={header}
-        renderItem={({ item }) => {
-          const stockEntries = stockSummaryFor(item.id);
-          const totalStock = stockEntries.reduce((sum, entry) => sum + entry.quantity, 0);
-          const isService = item.input.itemType === 'service';
-          const categoryName = categories.find((category) => category.id === item.input.categoryId)?.name
-            ?? (item.input.categoryId ? 'غير متاح' : 'بدون تصنيف');
-          const tiles: { icon: string; label: string; value: string }[] = [
-            { icon: '🧾', label: 'الباركود', value: item.input.barcode || '—' },
-            { icon: '🗂️', label: 'التصنيف', value: categoryName },
-            { icon: '📐', label: 'الوحدة', value: item.input.unit || '—' },
-            { icon: '💰', label: 'سعر الشراء', value: item.input.purchasePrice ? `${formatNumber(item.input.purchasePrice)} د.ع` : '—' },
-            { icon: '⚠️', label: 'الحد الأدنى للمخزون', value: item.input.minimumStock ? `${formatNumber(item.input.minimumStock)} ${item.input.unit}` : '—' },
-            { icon: '🏷️', label: 'النوع', value: isService ? 'خدمة بدون مخزون' : 'منتج يخصم مخزون' },
-            ...(item.input.description ? [{ icon: '📝', label: 'الوصف', value: item.input.description }] : []),
-            ...(item.input.notes ? [{ icon: '🗒️', label: 'ملاحظات', value: item.input.notes }] : []),
-            { icon: '👤', label: 'آخر تعديل بواسطة', value: item.editorName ?? 'غير مسجل' },
-          ];
-          return (
-          <View style={styles.bigCard} accessibilityLabel="بطاقة منتج موحدة">
-            <ErpRecordNav
-              index={safeIndex}
-              total={visibleRecords.length}
-              recordId={`${item.id} · SKU ${item.sku}`}
-              hasMore={!!nextId}
-              onFirst={() => setIndex(0)}
-              onPrev={() => setIndex(Math.max(0, safeIndex - 1))}
-              onLast={() => setIndex(Math.max(0, visibleRecords.length - 1))}
-              onNext={() => {
-                if (safeIndex < visibleRecords.length - 1) setIndex(safeIndex + 1);
-                else void loadMore().then(() => setIndex(safeIndex + 1));
-              }}
-            />
-            <View style={styles.idRow}>
-              <Text style={[styles.statusPill, item.input.status === 'active' ? styles.statusActive : styles.statusInactive]}>
-                {item.input.status === 'active' ? '● متاح' : '● غير نشط'}
-              </Text>
-              <Text style={styles.idPill}>ID: {item.id} · SKU: {item.sku}</Text>
-            </View>
-            <View style={styles.hero}>
-              <View style={styles.heroImage}>
-                {item.imageId
-                  ? <ProductImage key={item.imageId} companyId={companyId} productId={item.id} imageId={item.imageId} large />
-                  : <Text style={styles.heroEmoji}>{isService ? '🛎️' : '📦'}</Text>}
-              </View>
-              <View style={styles.heroSide}>
-                <View style={styles.priceBox}>
-                  <Text style={styles.priceLabel}>🏷️ سعر البيع</Text>
-                  <Text style={styles.priceValue}>{formatNumber(item.input.salePrice)} د.ع</Text>
-                </View>
-                <View style={styles.stockBox}>
-                  <Text style={styles.stockLabel}>📦 المخزون</Text>
-                  {isService
-                    ? <Text style={styles.stockValue}>خدمة{'\n'}بدون مخزون</Text>
-                    : <>
-                        <Text style={styles.stockValue}>{formatNumber(totalStock)} {item.input.unit}</Text>
-                        <Text style={[styles.stockState, totalStock > 0 ? styles.stockOk : styles.stockLow]}>
-                          {totalStock > 0 ? '● متوفر' : '● غير متوفر / نقص'}
-                        </Text>
-                      </>}
-                </View>
-              </View>
-            </View>
-            <Text style={styles.bigName}>{item.input.name}</Text>
-            <Text style={styles.bigSubtitle}>{categoryName} · {isService ? 'خدمة' : 'منتج'}</Text>
-            {!isService && stockEntries.length > 0 && (
-              <View style={styles.warehouseBox}>
-                <Text style={styles.warehouseTitle}>🏬 المخزون حسب المخزن</Text>
-                {stockEntries.map((entry) => (
-                  <View key={entry.name} style={styles.warehouseRow}>
-                    <Text style={styles.warehouseQty}>{formatNumber(entry.quantity)} {item.input.unit}</Text>
-                    <Text style={styles.warehouseName}>{entry.name}</Text>
-                  </View>
-                ))}
-              </View>
-            )}
-            <View style={styles.tileGrid}>
-              {tiles.map((tile) => (
-                <View key={tile.label} style={styles.tile}>
-                  <Text style={styles.tileIcon}>{tile.icon}</Text>
-                  <Text style={styles.tileLabel}>{tile.label}</Text>
-                  <Text style={styles.tileValue}>{tile.value}</Text>
-                </View>
-              ))}
-            </View>
-            {canEdit && <Button label="✏️ تعديل المنتج" onPress={() => startEditing(item)} disabled={!PRODUCT_WRITES_ENABLED} />}
+        data={tab === 'details' && currentRecord && !form ? [currentRecord] : []}
+        keyExtractor={item => item.id} keyboardShouldPersistTaps="handled" ListHeaderComponent={header}
+        renderItem={({ item }) => <>
+          <SelectedRecord title={item.input.name} subtitle={item.sku}
+            index={workspace.index} total={scopedRecords.length} onMove={workspace.move} busy={saving} />
+          <View style={styles.card}>
+            {item.imageId
+              ? <ProductImage key={item.imageId} companyId={companyId} productId={item.id} imageId={item.imageId} large />
+              : <Text style={{ textAlign: 'center', fontSize: 45 }}>{item.input.itemType === 'service' ? '🛎️' : '📦'}</Text>}
           </View>
-          );
-        }}
-        ListFooterComponent={state === 'ready' && nextId ? <Button label={moreBusy ? 'جارٍ التحميل...' : 'عرض المزيد'} onPress={() => void loadMore()} disabled={moreBusy} secondary /> : undefined}
+          <DetailFields fields={fieldsFor(item)} />
+        </>}
+        ListFooterComponent={tab === 'list' && state === 'ready' && nextId
+          ? <Button label={moreBusy ? 'جارٍ التحميل...' : 'عرض المزيد'} onPress={() => void loadMore()} disabled={moreBusy} secondary />
+          : undefined}
       />
     </SafeAreaView>
   );
@@ -403,7 +377,8 @@ export function ProductScreen() {
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: '#F6F8FC' },
-  content: { width: '100%', maxWidth: 720, alignSelf: 'center', paddingHorizontal: 20, paddingTop: 24, paddingBottom: 36 },
+  fixedCommands: { width: '100%', maxWidth: 960, alignSelf: 'center', paddingHorizontal: 14, paddingBottom: 4, backgroundColor: '#EEF2F8' },
+  content: { width: '100%', maxWidth: 960, alignSelf: 'center', paddingHorizontal: 14, paddingTop: 8, paddingBottom: 36 },
   top: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   title: { color: '#14213D', fontSize: 20, fontWeight: '800', textAlign: 'right', writingDirection: 'rtl' },
   card: { backgroundColor: '#fff', borderRadius: 16, padding: 16, marginTop: 14 },
@@ -419,6 +394,7 @@ const styles = StyleSheet.create({
   detail: { color: '#43516A', textAlign: 'right', marginTop: 5 },
   muted: { color: '#718096', textAlign: 'right', marginTop: 8 },
   notice: { color: '#806018', backgroundColor: '#FFF8E7', borderRadius: 10, padding: 12, textAlign: 'right', marginTop: 12 },
+  success: { color: '#137047', textAlign: 'right', lineHeight: 20, marginTop: 10, fontWeight: '700' },
   error: { color: '#B3261E', textAlign: 'right', marginTop: 10 },
   loading: { margin: 20 },
   image: { width: 120, height: 120, borderRadius: 10, alignSelf: 'flex-end', marginTop: 10 },
@@ -433,7 +409,7 @@ const styles = StyleSheet.create({
   },
   nextButton: {
     backgroundColor: '#246BFD', borderRadius: 12,
-    paddingHorizontal: 20, paddingVertical: 13,
+    paddingHorizontal: 14, paddingVertical: 13,
   },
   nextButtonText: { color: '#FFFFFF', fontWeight: '900', fontSize: 14 },
   prevButton: {

@@ -4,6 +4,13 @@ import {
   StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import { ErpMaskHeader } from '../components/ErpMask';
+import { useWorkspaceDraftGuard } from '../components/useWorkspaceDraftGuard';
+import { RecordTabs, RecordTable, SelectedRecord, useRecordWorkspace } from '../components/RecordWorkspace';
+import { printRecord } from '../components/recordPrint';
+import { matchesSearch } from '../searchText';
+import { confirmRecordAction } from '../components/confirmRecordAction';
+import { ContactPickerButton } from '../contacts/ContactPickerButton';
+import { normalizeDigits, fillContactForm } from '../contacts/contactModel';
 import { isCompanyAdmin, useCompanySession, type CompanySession } from '../session/CompanySession';
 import {
   NO_PERMISSIONS, PERMISSION_LABELS, ROLE_LABELS,
@@ -15,10 +22,11 @@ import {
 } from './repository';
 
 function PermissionChecks({
-  value, onChange,
+  value, onChange, disabled = false,
 }: {
   value: Permissions;
   onChange: (next: Permissions) => void;
+  disabled?: boolean;
 }) {
   return (
     <View>
@@ -28,7 +36,7 @@ function PermissionChecks({
           <Pressable
             key={key}
             accessibilityRole="checkbox"
-            accessibilityState={{ checked }}
+            accessibilityState={{ checked, disabled }} disabled={disabled}
             accessibilityLabel={label}
             onPress={() => onChange({ ...value, [key]: !checked })}
             style={styles.checkRow}
@@ -78,6 +86,8 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
   const [lastWorkerId, setLastWorkerId] = useState('');
   const [makeAdmin, setMakeAdmin] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [search, setSearch] = useState('');
   const [editingPermissions, setEditingPermissions] = useState<Permissions>(NO_PERMISSIONS);
 
   useEffect(() => {
@@ -95,8 +105,31 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
     return () => { active = false; };
   }, [admin, session.companyId, attempt]);
 
+  const scopedRows = admin && state === 'ready' ? [
+    ...members.map(member => ({ id: 'member:' + member.id, kind: 'member' as const, record: member })),
+    ...invitations.map(invite => ({ id: 'invite:' + invite.id, kind: 'invite' as const, record: invite })),
+  ].filter(row => matchesSearch(`${row.record.displayName} ${row.record.workerId ?? ''}`, search)) : [];
+  const workspace = useRecordWorkspace(scopedRows, `${session.companyId}:${session.user.uid}:workers`);
+  const selection = workspace.selected;
+  const tab = inviteOpen || editingId ? 'details' : selection ? workspace.tab : 'list';
+  const selectedMember = selection?.kind === 'member' ? selection.record : undefined;
+  const selectedInvite = selection?.kind === 'invite' ? selection.record : undefined;
+  const canEditMember = !!selectedMember && selectedMember.role !== 'owner' && selectedMember.id !== session.user.uid;
+  const canChange = admin && state === 'ready' && !busy && !inviteOpen && !editingId;
+  const invitationStatus = (invite: Invitation) => invite.status === 'pending' ? 'بانتظار القبول'
+    : invite.status === 'accepted' ? 'تم قبولها' : invite.status === 'cancelled' ? 'ملغاة' : 'منتهية';
+  const printSelection = () => {
+    if (!selection || !admin) return;
+    const record = selection.record;
+    void printRecord(selection.kind === 'member' ? 'بيانات العامل' : 'بيانات الدعوة', [
+      { label: 'الاسم', value: record.displayName }, { label: 'رمز العامل', value: record.workerId || '—' },
+      { label: 'الدور', value: ROLE_LABELS[record.role] ?? record.role },
+      { label: 'الحالة', value: selection.kind === 'member' ? (record.status === 'active' ? 'نشط' : 'موقوف') : invitationStatus(selection.record) },
+      { label: 'الصلاحيات', value: permissionSummary(record.permissions) },
+    ]);
+  };
   const run = async (action: () => Promise<void>, ok: string) => {
-    if (busy) return;
+    if (busy || !admin || state !== 'ready') return;
     setBusy(true); setMessage(null); setSuccess(null);
     try {
       await action();
@@ -119,6 +152,19 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
     setWorkerWhatsApp('');
   }, 'تم إنشاء الدعوة. انسخ الرابط أو شاركه مع العامل؛ الرابط صالح 7 أيام ويُستخدم مرة واحدة.');
 
+  const changeMember = (member: Member) => {
+    if (!admin || member.role === 'owner' || member.id === session.user.uid || busy) return;
+    const deactivate = member.status === 'active';
+    confirmRecordAction(deactivate ? 'إيقاف العامل' : 'إعادة تفعيل العامل',
+      `${member.displayName} — ${deactivate ? 'سيُمنع من الوصول إلى بيانات الشركة.' : 'سيستعيد الصلاحيات المحددة له.'}`,
+      () => void run(() => companyRepository().setMemberStatus(session.companyId, member.id, deactivate ? 'inactive' : 'active'),
+        deactivate ? 'تم إيقاف العامل.' : 'تمت إعادة تفعيل العامل.'));
+  };
+  const cancelInvitation = (invitation: Invitation) => {
+    if (!admin || busy || invitation.status !== 'pending') return;
+    confirmRecordAction('إلغاء الدعوة', `هل تريد إلغاء الدعوة الخاصة بـ ${invitation.displayName}؟ لن يعمل رابطها بعد ذلك.`,
+      () => void run(() => companyRepository().cancelInvitation(session.companyId, invitation.id), 'تم إلغاء الدعوة.'));
+  };
   const shareLink = async (link: string) => {
     try {
       if (Platform.OS === 'web') {
@@ -136,17 +182,26 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
     }
   };
 
+  useWorkspaceDraftGuard(inviteOpen || !!editingId, busy, () => { setInviteOpen(false); setEditingId(null); setName(''); setWorkerWhatsApp(''); setLastLink(''); workspace.list(); });
   return (
     <SafeAreaView style={styles.safe}>
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <ErpMaskHeader
+      <View style={styles.fixedCommands}>
+        <ErpMaskHeader selectedLabel={selection?.record.displayName}
           title="👷 العمال والصلاحيات"
           actions={[
-            { key: 'new', label: 'جديد (دعوة)', disabled: !admin, onPress: () => void createInvite() },
-            { key: 'search', label: 'بحث (تحديث)', onPress: () => setAttempt((v) => v + 1) },
-            { key: 'print', onPress: () => { if (Platform.OS === 'web') globalThis.print?.(); } },
+            { key: 'new', label: 'دعوة جديدة', disabled: !canChange, onPress: () => { setInviteOpen(true); workspace.clear(); setLastLink(''); setLastWorkerId(''); } },
+            { key: 'view', disabled: !selection || inviteOpen || !!editingId, onPress: () => workspace.open() },
+            { key: 'edit', label: 'الصلاحيات', disabled: !canChange || !canEditMember,
+              onPress: () => { if (!selectedMember) return; workspace.open(); setEditingId(selectedMember.id); setEditingPermissions(selectedMember.permissions); } },
+            { key: 'delete', label: selectedInvite ? 'إلغاء الدعوة' : selectedMember?.status === 'inactive' ? 'تفعيل' : 'إيقاف',
+              disabled: !canChange || (!canEditMember && selectedInvite?.status !== 'pending'),
+              onPress: () => { if (selectedMember && canEditMember) changeMember(selectedMember); else if (selectedInvite) cancelInvitation(selectedInvite); } },
+            { key: 'print', disabled: !selection || inviteOpen || !!editingId, onPress: printSelection },
           ]}
         />
+      </View>
+      <ScrollView key={`${tab}:${inviteOpen ? 'invite' : editingId ? 'permissions' : 'record'}`} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+
 
         {!admin && (
           <View style={styles.card}>
@@ -172,17 +227,41 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
             {message && <Text style={styles.error}>{message}</Text>}
             {success && <Text style={styles.success}>{success}</Text>}
 
-            <View style={styles.card}>
+            <RecordTabs busy={busy} tab={tab} count={scopedRows.length} detailsEnabled={!!selection || inviteOpen}
+              listEnabled={!inviteOpen && !editingId} onList={workspace.list} onDetails={() => workspace.open()} />
+            {tab === 'list' && <>
+              <TextInput value={search} onChangeText={value => { setSearch(value); workspace.clear(); }}
+                placeholder="بحث عن عامل أو دعوة" accessibilityLabel="بحث في العمال والدعوات" style={styles.input} />
+              <RecordTable disabled={busy} selectedId={selection?.id} onSelect={workspace.select}
+                columns={[{ label: 'الاسم', flex: 1.5 }, { label: 'النوع' }, { label: 'الحالة' }]}
+                rows={scopedRows.map(row => ({ id: row.id, label: row.record.displayName,
+                  cells: [{ value: row.record.displayName, secondary: row.record.workerId },
+                    { value: row.kind === 'member' ? ROLE_LABELS[row.record.role] ?? row.record.role : 'دعوة' },
+                    { value: row.kind === 'member' ? row.record.status === 'active' ? 'نشط' : 'موقوف' : invitationStatus(row.record),
+                      tone: row.record.status === 'active' || row.record.status === 'accepted' ? 'good' : row.record.status === 'pending' ? 'warning' : 'neutral' }] }))} />
+            </>}
+            {tab === 'details' && selection && !inviteOpen && <SelectedRecord title={selection.record.displayName}
+              subtitle={selection.record.workerId} index={workspace.index} total={scopedRows.length}
+              onMove={workspace.move} busy={busy || !!editingId} />}
+            {inviteOpen &&             <View style={styles.card}>
               <Text style={styles.cardTitle}>دعوة عامل جديد</Text>
               <Text style={styles.hint}>
                 النظام يولّد للعامل ID خاصاً. العامل يفتح الرابط أول مرة فقط ويضع كلمة مروره،
                 ثم يدخل دائماً بـID العامل وكلمة مروره ويرى فقط ما سمحت له به.
                 لا توجد كلمة مرور مشتركة.
               </Text>
+              <ContactPickerButton currentName={name} currentPhone={workerWhatsApp} disabled={busy}
+                phoneNote="رقم الاستعادة يقبل رقماً عراقياً فقط حسب إعدادات VIT. تستطيع استخدام الاسم وحده أو تعديل الرقم قبل إنشاء الدعوة."
+                onApply={values => {
+                  const filled = fillContactForm({ name, phoneNumber: workerWhatsApp }, values);
+                  setName(filled.name); setWorkerWhatsApp(filled.phoneNumber);
+                  setMessage(null);
+                }} />
               <Text style={styles.label}>اسم العامل *</Text>
               <TextInput
                 accessibilityLabel="اسم العامل"
                 value={name}
+                editable={!busy}
                 onChangeText={setName}
                 placeholder="مثال: أحمد"
                 placeholderTextColor="#8A94A6"
@@ -192,7 +271,8 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
               <TextInput
                 accessibilityLabel="رقم واتساب العامل"
                 value={workerWhatsApp}
-                onChangeText={setWorkerWhatsApp}
+                editable={!busy}
+                onChangeText={value => setWorkerWhatsApp(normalizeDigits(value))}
                 placeholder="07701234567"
                 placeholderTextColor="#8A94A6"
                 keyboardType="phone-pad"
@@ -203,7 +283,7 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
                 (بعد تفعيل خدمة الإرسال)، أو تطلب له دعوة جديدة من هنا.
               </Text>
               <Text style={styles.label}>صلاحيات العامل</Text>
-              <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: makeAdmin }}
+              <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: makeAdmin, disabled: busy }} disabled={busy}
                 accessibilityLabel="مدير admin بكل الصلاحيات"
                 onPress={() => setMakeAdmin(!makeAdmin)} style={styles.checkRow}>
                 <View style={[styles.checkBox, makeAdmin && styles.checkBoxOn]}>
@@ -214,7 +294,7 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
                   <Text style={styles.checkCaption}>يدير العمال والدعوات وكل الأقسام مثل صاحب المحل</Text>
                 </View>
               </Pressable>
-              {!makeAdmin && <PermissionChecks value={permissions} onChange={setPermissions} />}
+              {!makeAdmin && <PermissionChecks disabled={busy} value={permissions} onChange={setPermissions} />}
               <Pressable accessibilityRole="button" disabled={busy}
                 onPress={() => void createInvite()}
                 style={[styles.primary, busy && styles.disabled]}>
@@ -241,10 +321,13 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
                   </Pressable>
                 </>
               )}
-            </View>
+                          <Pressable accessibilityRole="button" disabled={busy} style={styles.secondary}
+                onPress={() => { setInviteOpen(false); workspace.list(); }}>
+                <Text style={styles.secondaryText}>العودة إلى القائمة</Text>
+              </Pressable>
+            </View>}
 
-            <Text style={styles.section}>العمال الحاليون ({members.length})</Text>
-            {members.map((member) => (
+            {(tab === 'details' && selectedMember && !inviteOpen ? [selectedMember] : []).map((member) => (
               <View key={member.id} style={styles.card}>
                 <Text style={styles.memberName}>
                   {member.displayName} — {ROLE_LABELS[member.role] ?? member.role}
@@ -258,7 +341,7 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
                   <>
                     {editingId === member.id ? (
                       <>
-                        <PermissionChecks value={editingPermissions} onChange={setEditingPermissions} />
+                        <PermissionChecks disabled={busy} value={editingPermissions} onChange={setEditingPermissions} />
                         <Pressable accessibilityRole="button" disabled={busy} style={styles.primary}
                           onPress={() => void run(async () => {
                             await companyRepository().updateMemberPermissions(
@@ -284,15 +367,7 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
                     )}
                     <Pressable accessibilityRole="button" disabled={busy}
                       style={member.status === 'active' ? styles.danger : styles.secondary}
-                      onPress={() => void run(
-                        () => companyRepository().setMemberStatus(
-                          session.companyId, member.id,
-                          member.status === 'active' ? 'inactive' : 'active',
-                        ),
-                        member.status === 'active'
-                          ? 'تم إيقاف العامل؛ لن يستطيع الدخول إلى بيانات المحل.'
-                          : 'تمت إعادة تفعيل العامل.',
-                      )}>
+                      onPress={() => changeMember(member)}>
                       <Text style={member.status === 'active' ? styles.dangerText : styles.secondaryText}>
                         {member.status === 'active' ? 'إيقاف العامل' : 'إعادة تفعيل العامل'}
                       </Text>
@@ -302,11 +377,7 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
               </View>
             ))}
 
-            <Text style={styles.section}>الدعوات</Text>
-            {invitations.length === 0 && (
-              <View style={styles.card}><Text style={styles.notice}>لا توجد دعوات بعد.</Text></View>
-            )}
-            {invitations.map((invitation) => (
+            {(tab === 'details' && selectedInvite && !inviteOpen ? [selectedInvite] : []).map((invitation) => (
               <View key={invitation.id} style={styles.card}>
                 <Text style={styles.memberName}>{invitation.displayName}</Text>
                 {invitation.workerId
@@ -332,10 +403,7 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
                       </Text>
                     </Pressable>
                     <Pressable accessibilityRole="button" disabled={busy} style={styles.danger}
-                      onPress={() => void run(
-                        () => companyRepository().cancelInvitation(session.companyId, invitation.id),
-                        'تم إلغاء الدعوة.',
-                      )}>
+                      onPress={() => cancelInvitation(invitation)}>
                       <Text style={styles.dangerText}>إلغاء الدعوة</Text>
                     </Pressable>
                   </>
@@ -351,7 +419,8 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: '#F6F8FC' },
-  content: { width: '100%', maxWidth: 720, alignSelf: 'center', paddingHorizontal: 20, paddingTop: 24, paddingBottom: 40 },
+  fixedCommands: { width: '100%', maxWidth: 960, alignSelf: 'center', paddingHorizontal: 14, paddingBottom: 4, backgroundColor: '#EEF2F8' },
+  content: { width: '100%', maxWidth: 960, alignSelf: 'center', paddingHorizontal: 20, paddingTop: 8, paddingBottom: 40 },
   top: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 },
   back: { paddingVertical: 8, paddingRight: 8 },
   backText: { color: '#246BFD', fontWeight: '700', fontSize: 13 },

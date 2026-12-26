@@ -1,20 +1,20 @@
 import { useEffect, useRef, useState, type ComponentRef } from 'react';
-import { ActivityIndicator, Alert, FlatList, Platform, Pressable, SafeAreaView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, FlatList, Pressable, SafeAreaView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
 import { useCompanySession } from '../session/CompanySession';
 import { definitions, emptyForm, MasterValidationError, type FormValues, type MasterKind } from './definitions';
 import { MASTER_DATA_WRITES_ENABLED, masterDataRepository, type MasterRecord } from './repository';
 import { matchesSearch } from '../searchText';
-import { ErpMaskHeader, ErpRecordNav } from '../components/ErpMask';
+import { ContactPickerButton } from '../contacts/ContactPickerButton';
+import { isPhoneOnlyName, matchesPhoneQuery, normalizeDigits, fillContactForm } from '../contacts/contactModel';
+import { confirmRecordAction } from '../components/confirmRecordAction';
+import { ErpMaskHeader } from '../components/ErpMask';
+import { useWorkspaceDraftGuard } from '../components/useWorkspaceDraftGuard';
+import { DetailFields, RecordTabs, RecordTable, SelectedRecord, useRecordWorkspace } from '../components/RecordWorkspace';
+import { masterCommands, upsertVisibleRecord } from '../components/recordWorkspaceModel';
+import { printRecord } from '../components/recordPrint';
 
 type LoadState = 'loading' | 'ready' | 'error';
-
-const fieldIcons: Record<string, string> = {
-  phoneNumber: '📞', address: '📍', email: '✉️', businessName: '🏢',
-  customerCategory: '🏷️', creditLimit: '💳', notes: '📝', code: '🔢',
-  sku: '🔢', barcode: '🧾', unit: '📐', purchasePrice: '💰',
-  salePrice: '🏷️', minimumStock: '⚠️', itemType: '🗂️',
-};
 
 function formatValue(name: string, value: string | number | undefined): string {
   if (value === undefined || value === '') return '—';
@@ -27,6 +27,11 @@ function formatValue(name: string, value: string | number | undefined): string {
 
 export function MasterDataScreen({ kind }: { kind: MasterKind }) {
   const { companyId, user } = useCompanySession();
+  return <CompanyMasterDataScreen key={JSON.stringify([companyId, user.uid, kind])} kind={kind} />;
+}
+
+function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
+  const { companyId, user } = useCompanySession();
   const definition = definitions[kind];
   const [records, setRecords] = useState<MasterRecord[]>([]);
   const [nextId, setNextId] = useState<string | null>(null);
@@ -34,12 +39,18 @@ export function MasterDataScreen({ kind }: { kind: MasterKind }) {
   const [canEdit, setCanEdit] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [search, setSearch] = useState('');
-  const [index, setIndex] = useState(0);
+
   const [moreBusy, setMoreBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [form, setForm] = useState<FormValues | null>(null);
   const [editingId, setEditingId] = useState<string | undefined>();
   const [saving, setSaving] = useState(false);
+  const [contactSearchBusy, setContactSearchBusy] = useState(false);
+  const [duplicateCandidates, setDuplicateCandidates] = useState<MasterRecord[]>([]);
+  const [duplicateKey, setDuplicateKey] = useState('');
+  const searchToken = useRef(0);
+  const contactKind = kind === 'customers' || kind === 'suppliers' ? kind : null;
+  const draftKey = JSON.stringify([form?.name ?? '', form?.phoneNumber ?? '', editingId ?? '']);
   const { action, t } = useLocalSearchParams<{ action?: string; t?: string }>();
   const handledAction = useRef<string | null>(null);
   const mounted = useRef(false);
@@ -79,14 +90,18 @@ export function MasterDataScreen({ kind }: { kind: MasterKind }) {
   // Side-menu "create new" deep link: open the add form once per tap,
   // only when data is ready and the user may edit.
   useEffect(() => {
-    if (action !== 'new' || loadState !== 'ready' || !canEdit) return;
+    if (action !== 'new' || loadState !== 'ready' || !canEdit || !MASTER_DATA_WRITES_ENABLED) return;
     const key = `${kind}-new-${t ?? ''}`;
     if (handledAction.current === key) return;
-    handledAction.current = key;
-    setEditingId(undefined);
-    setForm(emptyForm(kind));
-    setMessage(null);
-  }, [action, t, loadState, canEdit, kind]);
+    if (form || saving) { handledAction.current = key; return; }
+    // This is an external navigation event, processed after the current
+    // focused render. Cancel if a newer route or form state arrives first.
+    const timer = setTimeout(() => {
+      handledAction.current = key;
+      setEditingId(undefined); setForm(emptyForm(kind)); setMessage(null);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [action, t, loadState, canEdit, kind, form, saving]);
 
   const refresh = () => {
     generation.current += 1;
@@ -113,7 +128,7 @@ export function MasterDataScreen({ kind }: { kind: MasterKind }) {
     }
   };
 
-  const save = async () => {
+  const save = async (allowDuplicate = false) => {
     if (!form || !canEdit || saving) return;
     if (!MASTER_DATA_WRITES_ENABLED) {
       setMessage('الحفظ غير مفعّل حتى مراجعة ونشر قواعد الحماية.');
@@ -122,10 +137,32 @@ export function MasterDataScreen({ kind }: { kind: MasterKind }) {
     setSaving(true);
     setMessage(null);
     try {
-      await masterDataRepository().save(companyId, kind, form, editingId, user.uid);
+      const repository = masterDataRepository();
+      if (contactKind && !editingId && (form.name?.trim() || form.phoneNumber?.trim())
+        && !(allowDuplicate && duplicateKey === draftKey)) {
+        const matches = await repository.findContactRecords(companyId, contactKind,
+          { name: form.name, phone: form.phoneNumber, exact: true });
+        if (!mounted.current) return;
+        if (matches.length) {
+          setDuplicateCandidates(matches); setDuplicateKey(draftKey);
+          setMessage('وجدنا سجلات مطابقة للاسم أو الرقم. اختر الموجود أو أكد إنشاء سجل مستقل.');
+          return;
+        }
+      }
+      const savedId = await repository.save(companyId, kind, form, editingId, user.uid);
+      const confirmed = await repository.getById(companyId, kind, savedId).catch(() => null);
       if (!mounted.current) return;
-      setForm(null);
-      refresh();
+      setForm(null); setEditingId(undefined); setSearch(''); setDuplicateCandidates([]); setDuplicateKey('');
+      if (confirmed) {
+        setRecords(current => upsertVisibleRecord(current, confirmed));
+        workspace.open(savedId);
+        setMessage('تم الحفظ وعرض السجل المحدد.');
+      } else {
+        setRecords(current => current.filter(row => row.id !== savedId));
+        workspace.clear();
+        setMessage('تم الحفظ، لكن تعذر التحقق من السجل الجديد. أعد فتح القائمة ولا تكرر الإنشاء.');
+        setLoadState('loading'); setAttempt(value => value + 1);
+      }
     } catch (error) {
       if (mounted.current) {
         setMessage(error instanceof MasterValidationError
@@ -137,73 +174,77 @@ export function MasterDataScreen({ kind }: { kind: MasterKind }) {
     }
   };
 
+  const searchAllContacts = async () => {
+    const query = search.trim();
+    if (!contactKind || !query || contactSearchBusy || loadState !== 'ready') return;
+    const token = ++searchToken.current;
+    const request = generation.current;
+    setContactSearchBusy(true); setMessage(null);
+    try {
+      const matches = await masterDataRepository().findContactRecords(companyId, contactKind,
+        isPhoneOnlyName(query) ? { phone: query } : { name: query });
+      if (!mounted.current || request !== generation.current || token !== searchToken.current) return;
+      setRecords(current => matches.reduce((rows, record) => upsertVisibleRecord(rows, record), current));
+      setMessage(matches.length ? `تم العثور على ${matches.length} سجل مطابق في الشركة.` : 'لا توجد سجلات مطابقة في الشركة.');
+    } catch { if (mounted.current && token === searchToken.current) setMessage('تعذر البحث في جميع السجلات. حاول مجدداً.'); }
+    finally { if (mounted.current && token === searchToken.current) setContactSearchBusy(false); }
+  };
   // Partial Arabic-aware search (see ../searchText): «تشيبس» finds all
   // chips and «تشيبس ليز» narrows to the matching one.
-  const visibleRecords = records.filter((record) => matchesSearch(
+  const visibleRecords = records.filter((record) => (contactKind && isPhoneOnlyName(search) && matchesPhoneQuery(record.values.phoneNumber, search)) || matchesSearch(
     [record.id, ...Object.values(record.values)]
       .filter((value) => typeof value === 'string').join(' '), search));
-  const safeIndex = Math.min(index, Math.max(0, visibleRecords.length - 1));
-  const currentRecord = visibleRecords[safeIndex];
+  const scopedRecords = loadState === 'ready' ? visibleRecords : [];
+  const workspace = useRecordWorkspace(scopedRecords, `${companyId}:${user.uid}:${kind}`);
+  const currentRecord = workspace.selected;
+  const tab = form ? 'details' : currentRecord ? workspace.tab : 'list';
+  const canWrite = canEdit && MASTER_DATA_WRITES_ENABLED;
+  const commands = masterCommands(currentRecord?.values.status, canWrite,
+    loadState === 'ready', !!currentRecord?.incomplete, saving || !!form);
+  const fieldsFor = (record: MasterRecord) => [
+    { label: 'رقم السجل', value: record.id },
+    ...definition.fields.map(field => ({ label: field.label, value: formatValue(field.name, record.values[field.name]) })),
+    { label: 'الحالة', value: record.values.status === 'active' ? 'نشط' : 'غير نشط' },
+    ...(kind === 'customers' ? [{ label: 'آخر تعديل بواسطة', value: record.editorName ?? 'غير مسجل' }] : []),
+  ];
+  const begin = (item?: MasterRecord, deactivate = false) => {
+    if (item) workspace.open(item.id); else workspace.clear();
+    setDuplicateCandidates([]); setDuplicateKey('');
+    setEditingId(item?.id);
+    setForm(item ? { ...item.values, ...(deactivate ? { status: 'inactive' as const } : {}) } : emptyForm(kind));
+    setMessage(deactivate ? 'راجع الحالة «غير نشط» واضغط حفظ لتأكيد التعطيل. الحذف النهائي ممنوع لحماية الفواتير.' : null);
+    listRef.current?.scrollToOffset({ offset: 0, animated: true });
+  };
 
   const header = (
     <>
-      <ErpMaskHeader
-        title={`${definition.icon} ${definition.title}`}
-        actions={[
-          { key: 'new', disabled: !canEdit || loadState !== 'ready',
-            onPress: () => { setEditingId(undefined); setForm(emptyForm(kind)); setMessage(null); } },
-          { key: 'save', disabled: !form || saving, onPress: () => void save() },
-          { key: 'edit', disabled: !canEdit || !currentRecord || currentRecord.incomplete,
-            onPress: () => {
-              if (!currentRecord) return;
-              setEditingId(currentRecord.id);
-              setForm({ ...currentRecord.values });
-              setMessage(null);
-            } },
-          { key: 'delete', label: 'حذف (تعطيل)', disabled: !canEdit || !currentRecord || currentRecord.incomplete,
-            onPress: () => {
-              if (!currentRecord) return;
-              setEditingId(currentRecord.id);
-              setForm({ ...currentRecord.values, status: 'inactive' });
-              setMessage('الحذف النهائي ممنوع لحماية الفواتير. راجع الحالة «غير نشط» واضغط حفظ للتعطيل.');
-            } },
-          { key: 'search', onPress: () => {
-              listRef.current?.scrollToOffset({ offset: 0, animated: true });
-              searchRef.current?.focus();
-            } },
-          { key: 'print', onPress: () => {
-              if (Platform.OS === 'web') globalThis.print?.();
-              else Alert.alert('طباعة', 'الطباعة من نسخة الويب، أو شارك الفاتورة PDF من خانة المبيعات.');
-            } },
-        ]}
-      />
+
       <Text style={styles.intro}>بيانات الشركة الحالية فقط</Text>
       {kind === 'warehouses' && (
-        <Text style={styles.notice}>المخازن معرّفة بشكل مستقل؛ كميات المخزون وحركات البيع والشراء ستُربط في المرحلة التالية.</Text>
+        <Text style={styles.notice}>تُدار تعريفات المخازن هنا؛ راجع الأرصدة في قسم المخزون.</Text>
       )}
       {!MASTER_DATA_WRITES_ENABLED && (
         <Text style={styles.notice}>العرض متاح؛ الحفظ متوقف إلى أن تُراجع قواعد الحماية وتُنشر بموافقتك.</Text>
       )}
       {loadState === 'ready' && !canEdit && <Text style={styles.notice}>صلاحيتك تتيح عرض البيانات فقط.</Text>}
-      {loadState === 'ready' && canEdit && !form && (
-        <Pressable accessibilityRole="button" style={styles.primaryButton} onPress={() => {
-          setEditingId(undefined);
-          setForm(emptyForm(kind));
-          setMessage(null);
-        }}>
-          <Text style={styles.primaryButtonText}>+ إضافة {definition.singular}</Text>
-        </Pressable>
-      )}
+      <RecordTabs busy={saving} tab={tab} count={scopedRecords.length} detailsEnabled={!!currentRecord || !!form}
+        listEnabled={!form} onList={workspace.list} onDetails={() => workspace.open()} />
       {form && (
         <View style={styles.card}>
           <Text style={styles.cardTitle}>{editingId ? 'تعديل' : 'إضافة'} {definition.singular}</Text>
+          {contactKind && <ContactPickerButton currentName={form.name} currentPhone={form.phoneNumber}
+            disabled={saving} onApply={values => {
+              setForm(current => current && fillContactForm(current, values));
+              setDuplicateCandidates([]); setDuplicateKey(''); setMessage(null);
+            }} />}
           {definition.fields.map((field) => (
             <View key={field.name} style={styles.field}>
               <Text style={styles.label}>{field.label}{field.required ? ' *' : ''}</Text>
               <TextInput
                 accessibilityLabel={field.label}
                 value={form[field.name] ?? ''}
-                onChangeText={(text) => setForm((current) => current && { ...current, [field.name]: text })}
+                editable={!saving}
+                onChangeText={(text) => setForm((current) => current && { ...current, [field.name]: field.name === 'phoneNumber' ? normalizeDigits(text) : text })}
                 keyboardType={field.numeric ? 'number-pad' : field.name === 'phoneNumber' ? 'phone-pad' : field.name === 'email' ? 'email-address' : 'default'}
                 autoCapitalize={field.name === 'email' ? 'none' : 'sentences'}
                 multiline={field.name === 'notes'}
@@ -213,7 +254,7 @@ export function MasterDataScreen({ kind }: { kind: MasterKind }) {
             </View>
           ))}
           {kind === 'products' && (
-            <Pressable accessibilityRole="button" style={styles.secondaryButton}
+            <Pressable accessibilityRole="button" style={styles.secondaryButton} disabled={saving}
               onPress={() => setForm({ ...form, itemType: form.itemType === 'service' ? 'product' : 'service' })}>
               <Text style={styles.secondaryText}>
                 النوع: {form.itemType === 'service' ? 'خدمة (بدون مخزون) ✂' : 'منتج (يخصم مخزون)'} — اضغط للتغيير
@@ -221,19 +262,33 @@ export function MasterDataScreen({ kind }: { kind: MasterKind }) {
             </Pressable>
           )}
           {kind === 'customers' && <Text style={styles.muted}>الموظف المسؤول: يُسجّل تلقائياً عند الحفظ.</Text>}
-          <Pressable accessibilityRole="button" style={styles.secondaryButton} onPress={() => setForm({ ...form, status: form.status === 'active' ? 'inactive' : 'active' })}>
+          <Pressable accessibilityRole="button" style={styles.secondaryButton} disabled={saving} onPress={() => setForm({ ...form, status: form.status === 'active' ? 'inactive' : 'active' })}>
             <Text style={styles.secondaryText}>الحالة: {form.status === 'active' ? 'نشط' : 'غير نشط'} (تغيير)</Text>
           </Pressable>
+          {contactKind && duplicateCandidates.length > 0 && duplicateKey === draftKey && <View style={styles.card}>
+            <Text style={styles.notice}>سجلات موجودة تحمل الاسم أو الهاتف نفسه. لا تُعدّل تلقائياً.</Text>
+            {duplicateCandidates.map(record => <Pressable key={record.id} accessibilityRole="button"
+              disabled={saving} style={styles.secondaryButton}
+              onPress={() => confirmRecordAction('عرض السجل الموجود', 'سيتم ترك بيانات النموذج غير المحفوظة.', () => {
+                setRecords(current => upsertVisibleRecord(current, record)); setSearch(''); setForm(null);
+                setEditingId(undefined); setDuplicateCandidates([]); setDuplicateKey(''); setMessage(null); workspace.open(record.id);
+              })}>
+              <Text style={styles.secondaryText}>{record.values.name || 'اسم غير متاح'} • {record.values.phoneNumber || 'بدون هاتف'} • {record.values.status === 'active' ? 'نشط' : 'غير نشط'}</Text>
+            </Pressable>)}
+            <Pressable accessibilityRole="button" disabled={saving} style={styles.secondaryButton} onPress={() => void save(true)}>
+              <Text style={styles.secondaryText}>حفظ سجل مستقل رغم التطابق</Text>
+            </Pressable>
+          </View>}
           <Pressable accessibilityRole="button" accessibilityState={{ disabled: !MASTER_DATA_WRITES_ENABLED || saving }}
             disabled={!MASTER_DATA_WRITES_ENABLED || saving} style={[styles.primaryButton, (!MASTER_DATA_WRITES_ENABLED || saving) && styles.disabled]} onPress={() => void save()}>
             <Text style={styles.primaryButtonText}>{saving ? 'جارٍ الحفظ...' : 'حفظ'}</Text>
           </Pressable>
-          <Pressable accessibilityRole="button" style={styles.secondaryButton} onPress={() => { setForm(null); setMessage(null); }}>
+          <Pressable accessibilityRole="button" style={styles.secondaryButton} disabled={saving} onPress={() => { setForm(null); setMessage(null); if (!currentRecord) workspace.list(); }}>
             <Text style={styles.secondaryText}>إلغاء</Text>
           </Pressable>
         </View>
       )}
-      {message && <Text accessibilityRole="alert" style={styles.error}>{message}</Text>}
+      {message && <Text accessibilityRole="alert" style={(message.startsWith('تم الحفظ وعرض') || message.startsWith('تم العثور')) ? styles.success : styles.error}>{message}</Text>}
       {loadState === 'loading' && <ActivityIndicator style={styles.loading} color="#246BFD" />}
       {loadState === 'error' && (
         <View style={styles.card}>
@@ -241,108 +296,65 @@ export function MasterDataScreen({ kind }: { kind: MasterKind }) {
           <Pressable accessibilityRole="button" onPress={refresh} style={styles.secondaryButton}><Text style={styles.secondaryText}>إعادة المحاولة</Text></Pressable>
         </View>
       )}
-      {loadState === 'ready' && records.length > 0 && (
+      {loadState === 'ready' && tab === 'list' && (
         <TextInput
           ref={searchRef}
           accessibilityLabel="بحث في السجلات"
           value={search}
-          onChangeText={(text) => { setSearch(text); setIndex(0); }}
-          placeholder={`🔎 ابحث في ${definition.title} بالاسم أو الهاتف أو الرمز أو ID`}
+          onChangeText={(text) => { searchToken.current += 1; setContactSearchBusy(false); setSearch(text); workspace.clear(); }}
+          onSubmitEditing={() => void searchAllContacts()}
+          placeholder={`ابحث في ${definition.title} بالاسم أو الهاتف أو الرمز أو ID`}
           placeholderTextColor="#718096"
           style={styles.searchInput}
         />
       )}
-      {loadState === 'ready' && records.length === 0 && <Text style={styles.notice}>لا توجد سجلات بعد. اضغط زر الإضافة أعلاه للبدء.</Text>}
-      {loadState === 'ready' && records.length > 0 && visibleRecords.length === 0 && (
-        <Text style={styles.notice}>لا توجد نتائج مطابقة للبحث.</Text>
+      {contactKind && loadState === 'ready' && tab === 'list' && !!search.trim() && (
+        <Pressable accessibilityRole="button" disabled={contactSearchBusy} onPress={() => void searchAllContacts()} style={styles.secondaryButton}>
+          <Text style={styles.secondaryText}>{contactSearchBusy ? 'جارٍ البحث...' : 'بحث في جميع سجلات الشركة'}</Text>
+        </Pressable>
       )}
+      {loadState === 'ready' && tab === 'list' && <>
+        <RecordTable disabled={saving} selectedId={currentRecord?.id} onSelect={workspace.select}
+          columns={[{ label: 'الاسم', flex: 1.5 }, { label: kind === 'warehouses' ? 'رمز المخزن' : 'الهاتف' }, { label: 'الحالة', flex: 0.8 }]}
+          rows={scopedRecords.map(item => ({
+            id: item.id, label: item.values.name || 'اسم غير متاح',
+            cells: [{ value: item.values.name || 'اسم غير متاح', secondary: item.id },
+              { value: formatValue(kind === 'warehouses' ? 'code' : 'phoneNumber', item.values[kind === 'warehouses' ? 'code' : 'phoneNumber']) },
+              { value: item.values.status === 'active' ? 'نشط' : 'غير نشط', tone: item.values.status === 'active' ? 'good' : 'neutral' }],
+          }))} />
+        {currentRecord && <SelectedRecord title={currentRecord.values.name} subtitle={currentRecord.id}
+          index={workspace.index} total={scopedRecords.length} onMove={workspace.move} busy={saving} />}
+      </>}
     </>
   );
 
+  useWorkspaceDraftGuard(!!form, saving, () => { setForm(null); setEditingId(undefined); setMessage(null); workspace.list(); });
   return (
     <SafeAreaView style={styles.safe}>
-      <FlatList
-        ref={listRef}
-        contentContainerStyle={styles.content}
-        data={loadState === 'ready' && currentRecord ? [currentRecord] : []}
-        keyExtractor={(item) => item.id}
-        keyboardShouldPersistTaps="handled"
-        ListHeaderComponent={header}
-        renderItem={({ item }) => {
-          const primaryField = kind === 'customers'
-            ? (item.values.creditLimit ? 'creditLimit' : 'phoneNumber')
-            : kind === 'warehouses' ? 'code' : 'phoneNumber';
-          const primaryDefinition = definition.fields.find((field) => field.name === primaryField);
-          const tiles = definition.fields
-            .filter((field) => field.name !== 'name' && field.name !== primaryField && item.values[field.name])
-            .map((field) => ({
-              icon: fieldIcons[field.name] ?? '📌',
-              label: field.label,
-              value: formatValue(field.name, item.values[field.name]),
-            }));
-          if (kind === 'customers') {
-            tiles.push({ icon: '👤', label: 'آخر تعديل بواسطة', value: item.editorName ?? 'غير مسجل' });
-          }
-          return (
-          <View style={styles.bigCard} accessibilityLabel="بطاقة سجل موحدة">
-            <ErpRecordNav
-              index={safeIndex}
-              total={visibleRecords.length}
-              recordId={item.id}
-              hasMore={!!nextId}
-              onFirst={() => setIndex(0)}
-              onPrev={() => setIndex(Math.max(0, safeIndex - 1))}
-              onLast={() => setIndex(Math.max(0, visibleRecords.length - 1))}
-              onNext={() => {
-                if (safeIndex < visibleRecords.length - 1) setIndex(safeIndex + 1);
-                else void loadMore().then(() => setIndex(safeIndex + 1));
-              }}
-            />
-            <View style={styles.idRow}>
-              <Text style={[styles.statusPill, item.values.status === 'active' ? styles.statusActive : styles.statusInactive]}>
-                {item.values.status === 'active' ? '● نشط' : '● غير نشط'}
-              </Text>
-              <Text style={styles.idPill}>ID: {item.id}</Text>
-            </View>
-            {item.incomplete && <Text style={styles.error}>بيانات هذا السجل غير مكتملة؛ يلزم التحقق منها قبل التعديل.</Text>}
-            <View style={styles.hero}>
-              <View style={styles.heroIconBox}>
-                <Text style={styles.heroEmoji}>{definition.icon}</Text>
-              </View>
-              <View style={styles.primaryBox}>
-                <Text style={styles.primaryLabel}>
-                  {fieldIcons[primaryField] ?? '📌'} {primaryDefinition?.label ?? 'الأهم'}
-                </Text>
-                <Text style={styles.primaryValue}>{formatValue(primaryField, item.values[primaryField])}</Text>
-              </View>
-            </View>
-            <Text style={styles.bigName}>{item.values.name || 'اسم غير متاح'}</Text>
-            <Text style={styles.bigSubtitle}>{definition.singular}</Text>
-            {tiles.length > 0 && (
-              <View style={styles.tileGrid}>
-                {tiles.map((tile) => (
-                  <View key={tile.label} style={styles.tile}>
-                    <Text style={styles.tileIcon}>{tile.icon}</Text>
-                    <Text style={styles.tileLabel}>{tile.label}</Text>
-                    <Text style={styles.tileValue}>{tile.value}</Text>
-                  </View>
-                ))}
-              </View>
-            )}
-            {canEdit && !item.incomplete && (
-              <Pressable accessibilityRole="button" onPress={() => {
-                setEditingId(item.id);
-                setForm({ ...item.values });
-                setMessage(null);
-                listRef.current?.scrollToOffset({ offset: 0, animated: true });
-              }} style={styles.primaryButton}>
-                <Text style={styles.primaryButtonText}>✏️ تعديل {definition.singular}</Text>
-              </Pressable>
-            )}
-          </View>
-          );
-        }}
-        ListFooterComponent={loadState === 'ready' && nextId ? (
+      <View style={styles.fixedCommands}>
+        <ErpMaskHeader selectedLabel={currentRecord?.values.name}
+        title={`${definition.icon} ${definition.title}`}
+        actions={[
+          { key: 'new', label: `إضافة ${definition.singular}`, disabled: !commands.create, onPress: () => begin() },
+          { key: 'view', disabled: !currentRecord || !!form, onPress: () => { workspace.open(); listRef.current?.scrollToOffset({ offset: 0, animated: true }); } },
+          ...(form ? [{ key: 'save' as const, disabled: !canWrite || saving, onPress: () => void save() }] : [
+            { key: 'edit' as const, disabled: !commands.edit, onPress: () => { if (currentRecord) begin(currentRecord); } },
+            { key: 'delete' as const, label: 'تعطيل', disabled: !commands.deactivate, onPress: () => { if (currentRecord) begin(currentRecord, true); } },
+          ]),
+          { key: 'print', disabled: !commands.print || !!form, onPress: () => { if (currentRecord) void printRecord(definition.singular, fieldsFor(currentRecord)); } },
+        ]}
+      />
+      </View>
+      <FlatList ref={listRef} contentContainerStyle={styles.content}
+        data={tab === 'details' && currentRecord && !form ? [currentRecord] : []}
+        keyExtractor={item => item.id} keyboardShouldPersistTaps="handled" ListHeaderComponent={header}
+        renderItem={({ item }) => <>
+          <SelectedRecord title={item.values.name} subtitle={item.id} index={workspace.index}
+            total={scopedRecords.length} onMove={workspace.move} busy={saving} />
+          {item.incomplete && <Text style={styles.error}>بيانات هذا السجل غير مكتملة؛ يلزم التحقق منها قبل التعديل.</Text>}
+          <DetailFields fields={fieldsFor(item)} />
+        </>}
+        ListFooterComponent={tab === 'list' && loadState === 'ready' && nextId ? (
           <Pressable accessibilityRole="button" disabled={moreBusy} onPress={() => void loadMore()} style={styles.secondaryButton}>
             <Text style={styles.secondaryText}>{moreBusy ? 'جارٍ التحميل...' : 'عرض المزيد'}</Text>
           </Pressable>
@@ -354,7 +366,8 @@ export function MasterDataScreen({ kind }: { kind: MasterKind }) {
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: '#F6F8FC' },
-  content: { width: '100%', maxWidth: 720, alignSelf: 'center', paddingHorizontal: 20, paddingTop: 24, paddingBottom: 36 },
+  fixedCommands: { width: '100%', maxWidth: 960, alignSelf: 'center', paddingHorizontal: 14, paddingBottom: 4, backgroundColor: '#EEF2F8' },
+  content: { width: '100%', maxWidth: 960, alignSelf: 'center', paddingHorizontal: 14, paddingTop: 8, paddingBottom: 36 },
   top: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   back: { paddingVertical: 8, paddingRight: 8 },
   backText: { color: '#246BFD', fontWeight: '700', fontSize: 13 },
@@ -373,6 +386,7 @@ const styles = StyleSheet.create({
   secondaryButton: { backgroundColor: '#E8F0FF', borderRadius: 12, padding: 12, alignItems: 'center', marginTop: 12 },
   secondaryText: { color: '#246BFD', fontWeight: '700', textAlign: 'center' },
   disabled: { opacity: 0.5 },
+  success: { color: '#137047', textAlign: 'right', lineHeight: 20, marginTop: 10, fontWeight: '700' },
   error: { color: '#AF3131', textAlign: 'right', writingDirection: 'rtl', lineHeight: 20, marginTop: 10 },
   loading: { marginTop: 24 },
 
@@ -382,7 +396,7 @@ const styles = StyleSheet.create({
   },
   nextButton: {
     backgroundColor: '#246BFD', borderRadius: 12,
-    paddingHorizontal: 20, paddingVertical: 13,
+    paddingHorizontal: 14, paddingVertical: 13,
   },
   nextButtonText: { color: '#FFFFFF', fontWeight: '900', fontSize: 14 },
   prevButton: {

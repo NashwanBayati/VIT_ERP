@@ -9,7 +9,10 @@
             "googleServicesFile": "./google-services.json",
             "package": "com.vit.erp",
             "predictiveBackGestureEnabled": false,
-            "versionCode": 111
+            "versionCode": 111,
+            "blockedPermissions": [
+                "android.permission.WRITE_CONTACTS"
+            ]
         },
         "experiments": {
             "baseUrl": "/VIT_ERP"
@@ -30,6 +33,12 @@
                 {
                     "microphonePermission": false,
                     "photosPermission": "يسمح VIT باختيار صور المنتجات من جهازك."
+                }
+            ],
+            [
+                "expo-contacts",
+                {
+                    "contactsPermission": "يسمح VIT بقراءة اسم ورقم جهة الاتصال التي تختارها لتعبئة الحقول؛ لا نقرأ قائمة جهات الاتصال كاملة."
                 }
             ],
             "./plugins/withKotlinVersion",

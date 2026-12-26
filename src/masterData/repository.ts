@@ -2,6 +2,7 @@ import type { Firestore } from 'firebase/firestore';
 import { getFirebaseDb } from '../firebase';
 import type { FormValues, MasterKind, MasterValues } from './definitions';
 import { definitions, validateMasterForm } from './definitions';
+import { contactRecordMatches, type ContactQuery } from '../contacts/contactModel';
 import { normalizePermissions, type PermissionKey } from '../company/permissions';
 import {
   collection, deleteField, doc, documentId, getDocFromServer, getDocsFromServer, limit,
@@ -72,6 +73,37 @@ export function createMasterDataRepository(db: Firestore, writeEnabled: boolean)
         }
       }
       return { records, nextId: records.length === pageSize ? records[records.length - 1].id : null };
+    },
+    async findContactRecords(companyId: string, kind: 'customers' | 'suppliers', query: ContactQuery): Promise<MasterRecord[]> {
+      if (!query.name?.trim() && !query.phone?.trim()) return [];
+      const matches: MasterRecord[] = [];
+      const seen = new Set<string>();
+      let cursor: string | undefined;
+      // The collection is already scoped by company access/rules. No contact
+      // name/phone is transmitted as a new document or external search.
+      do {
+        const page = await this.list(companyId, kind, cursor, { requireLive: true, includeEditorNames: false });
+        matches.push(...page.records.filter(record => contactRecordMatches(record, query)));
+        if (!page.nextId) return matches;
+        if (seen.has(page.nextId)) throw new Error('Repeating contact search cursor');
+        seen.add(page.nextId);
+        cursor = page.nextId;
+      } while (cursor);
+      return matches;
+    },
+    // Read the exact saved company record, independent of list pagination.
+    async getById(companyId: string, kind: MasterKind, id: string): Promise<MasterRecord> {
+      const snapshot = await getDocFromServer(doc(db, 'companies', companyId, kind, id));
+      if (!snapshot.exists()) throw new Error('Saved record unavailable');
+      const record = decode(kind, snapshot.id, snapshot.data());
+      if (record.updatedBy) {
+        try {
+          const member = await getDocFromServer(doc(db, 'companies', companyId, 'members', record.updatedBy));
+          const name = member.data()?.displayName;
+          record.editorName = typeof name === 'string' && name.trim() ? name.trim() : 'غير متاح';
+        } catch { record.editorName = 'غير متاح'; }
+      }
+      return record;
     },
     // During first-run setup, an empty company needs a usable warehouse
     // before stock can be received. Never overwrite or re-enable an existing

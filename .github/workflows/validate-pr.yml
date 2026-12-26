@@ -23,6 +23,10 @@ jobs:
         if: ${{ !cancelled() }}
       - run: npm run test:finance
         if: ${{ !cancelled() }}
+      - run: npm run test:workspace
+        if: ${{ !cancelled() }}
+      - run: npm run test:contacts
+        if: ${{ !cancelled() }}
       - name: Export web build (no deployment)
         if: ${{ !cancelled() }}
         run: npx expo export --platform web --output-dir dist

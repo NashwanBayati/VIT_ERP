@@ -9,6 +9,7 @@
     "@react-native-firebase/storage": "27.1.1",
     "expo": "~58.0.26",
     "expo-constants": "~58.0.16",
+    "expo-contacts": "~58.0.11",
     "expo-file-system": "~58.0.15",
     "expo-image-picker": "~58.0.10",
     "expo-linking": "~58.0.17",
@@ -38,7 +39,9 @@
     "web": "expo start --web",
     "lint": "expo lint",
     "typecheck": "tsc --noEmit",
-    "test:finance": "node --experimental-strip-types --test tests/finance-reporting.test.mjs"
+    "test:finance": "node --experimental-strip-types --test tests/finance-reporting.test.mjs",
+    "test:workspace": "node --experimental-strip-types --test tests/record-workspace.test.mjs",
+    "test:contacts": "node --experimental-strip-types --test tests/contact-picker.test.mjs"
   },
   "private": true
 }

@@ -1,9 +1,13 @@
 import { useEffect, useState } from 'react';
 import {
-  ActivityIndicator, Platform, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View,
+  ActivityIndicator, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View,
 } from 'react-native';
-import { router } from 'expo-router';
 import { ErpMaskHeader } from '../components/ErpMask';
+import { useWorkspaceDraftGuard } from '../components/useWorkspaceDraftGuard';
+import { RecordTabs, RecordTable, SelectedRecord, useRecordWorkspace } from '../components/RecordWorkspace';
+import { printRecord } from '../components/recordPrint';
+import { confirmRecordAction } from '../components/confirmRecordAction';
+import { matchesSearch } from '../searchText';
 import { useCompanySession } from '../session/CompanySession';
 import {
   superAdminRepository, type CompanyLicense, type Pricing,
@@ -33,6 +37,11 @@ function monthlyPrice(pricing: Pricing | null, workerLimit: number): number | nu
 
 export function SuperAdminScreen() {
   const session = useCompanySession();
+  return <ScopedSuperAdmin key={session.user.uid} />;
+}
+
+function ScopedSuperAdmin() {
+  const session = useCompanySession();
   const [allowed, setAllowed] = useState<boolean | null>(null);
   const [companies, setCompanies] = useState<CompanyLicense[]>([]);
   const [pricing, setPricing] = useState<Pricing | null>(null);
@@ -44,6 +53,9 @@ export function SuperAdminScreen() {
   const [supportReplies, setSupportReplies] = useState<Record<string, string>>({});
   const [loadingData, setLoadingData] = useState(false);
   const [dataError, setDataError] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
+  const [savingLicense, setSavingLicense] = useState(false);
+  const [licenseEditId, setLicenseEditId] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -86,7 +98,21 @@ export function SuperAdminScreen() {
     }
   };
 
+  const scopedCompanies = allowed && !loadingData ? companies.filter(company => matchesSearch(`${company.name} ${company.id}`, search)) : [];
+  const workspace = useRecordWorkspace(scopedCompanies, `${session.user.uid}:licenses`);
+  const selectedCompany = workspace.selected;
+  const tab = selectedCompany ? workspace.tab : 'list';
+  const fieldsFor = (company: CompanyLicense) => [
+    { label: 'الشركة', value: company.name },
+    { label: 'معرف الشركة', value: company.id },
+    { label: 'تاريخ التسجيل', value: dateLabel(company.createdAt) },
+    { label: 'نهاية التجربة', value: dateLabel(company.trialEndsAt) },
+    { label: 'الحالة', value: company.licenseStatus },
+    { label: 'نهاية الترخيص', value: dateLabel(company.licenseEndsAt) },
+    { label: 'عدد العمال المسموح', value: nf.format(company.workerLimit) },
+  ];
   const activate = async (company: CompanyLicense) => {
+    if (!allowed || loadingData || savingLicense || company.id !== licenseEditId) return;
     const monthCount = Number(months[company.id] ?? '12');
     const workerLimit = Number(limits[company.id] ?? String(company.workerLimit || 1));
     if (!Number.isSafeInteger(monthCount) || monthCount <= 0
@@ -94,27 +120,45 @@ export function SuperAdminScreen() {
       setMessage('أدخل مدة وعدد عمال صحيحين.');
       return;
     }
+    setSavingLicense(true);
     try {
       await superAdminRepository().activate(
         company.id, session.user.uid, monthCount, workerLimit,
       );
+      setLicenseEditId(null);
       setMessage(`تم تفعيل ترخيص ${company.name} وسُجل في سجل التدقيق.`);
       setAttempt((value) => value + 1);
     } catch {
       setMessage('تعذر التفعيل. تأكد أن قواعد Firebase الجديدة منشورة وصلاحية Super Admin مفعلة لحسابك.');
-    }
+    } finally { setSavingLicense(false); }
   };
 
+  const cancelLicense = () => {
+    if (licenseEditId) {
+      const id = licenseEditId;
+      setMonths(current => Object.fromEntries(Object.entries(current).filter(([key]) => key !== id)));
+      setLimits(current => Object.fromEntries(Object.entries(current).filter(([key]) => key !== id)));
+    }
+    setLicenseEditId(null);
+  };
+  useWorkspaceDraftGuard(!!licenseEditId || Object.values(supportReplies).some(value => !!value.trim()),
+    savingLicense, () => { cancelLicense(); setSupportReplies({}); });
   return (
     <SafeAreaView style={styles.safe}>
-      <ScrollView contentContainerStyle={styles.content}>
-        <ErpMaskHeader
+      <View style={styles.fixedCommands}>
+        <ErpMaskHeader selectedLabel={selectedCompany?.name}
           title="👑 Super Admin — تراخيص VIT"
           actions={[
-            { key: 'search', label: 'بحث (تحديث)', onPress: () => setAttempt((v) => v + 1) },
-            { key: 'print', onPress: () => { if (Platform.OS === 'web') globalThis.print?.(); } },
+            { key: 'view', disabled: !selectedCompany || !!licenseEditId, onPress: () => workspace.open() },
+            { key: 'edit', label: 'الترخيص', disabled: !selectedCompany || savingLicense || !!licenseEditId, onPress: () => { if (!selectedCompany) return; workspace.open(); setLicenseEditId(selectedCompany.id); } },
+            { key: 'print', disabled: !selectedCompany || !!licenseEditId || savingLicense, onPress: () => {
+              if (selectedCompany) void printRecord('ترخيص الشركة', fieldsFor(selectedCompany));
+            } },
           ]}
         />
+      </View>
+      <ScrollView key={`${tab}:${licenseEditId ? 'edit' : 'record'}`} contentContainerStyle={styles.content}>
+
         {allowed === null && <ActivityIndicator color="#246BFD" style={styles.loading} />}
         {allowed === false && (
           <View style={styles.card}>
@@ -188,7 +232,21 @@ export function SuperAdminScreen() {
                 </Text>
               </View>
             )}
-            {companies.map((company) => {
+            <RecordTabs busy={savingLicense} listEnabled={!licenseEditId} tab={tab} count={scopedCompanies.length} detailsEnabled={!!selectedCompany}
+              onList={workspace.list} onDetails={() => workspace.open()} detailsLabel="تفاصيل الترخيص" />
+            {tab === 'list' && <>
+              <TextInput value={search} onChangeText={value => { setSearch(value); workspace.clear(); }}
+                placeholder="بحث عن شركة" accessibilityLabel="بحث في الشركات" style={styles.input} />
+              <RecordTable disabled={savingLicense || !!licenseEditId} selectedId={selectedCompany?.id} onSelect={workspace.select}
+                columns={[{ label: 'الشركة', flex: 1.5 }, { label: 'الانتهاء' }, { label: 'الترخيص' }]}
+                rows={scopedCompanies.map(company => ({ id: company.id, label: company.name,
+                  cells: [{ value: company.name, secondary: company.id }, { value: dateLabel(company.licenseEndsAt) },
+                    { value: company.licenseStatus === 'active' ? 'نشط' : company.licenseStatus === 'trial' ? 'تجريبي' : company.licenseStatus,
+                      tone: company.licenseStatus === 'active' ? 'good' : 'neutral' }] }))} />
+            </>}
+            {tab === 'details' && selectedCompany && <SelectedRecord title={selectedCompany.name} subtitle={selectedCompany.id}
+              index={workspace.index} total={scopedCompanies.length} onMove={workspace.move} busy={savingLicense || !!licenseEditId} />}
+            {(tab === 'details' && selectedCompany ? [selectedCompany] : []).map((company) => {
               const monthCount = Number(months[company.id] ?? '12');
               const workerLimit = Number(limits[company.id] ?? String(company.workerLimit || 1));
               const monthly = monthlyPrice(pricing, workerLimit);
@@ -208,6 +266,7 @@ export function SuperAdminScreen() {
                 <Text style={styles.line}>
                   العمال: {company.workerCount ?? '—'} حالياً / {nf.format(company.workerLimit)} مسموح
                 </Text>
+                {licenseEditId === company.id && <>
                 <View style={styles.row}>
                   <View style={styles.field}>
                     <Text style={styles.fieldLabel}>مدة الترخيص (أشهر)</Text>
@@ -223,8 +282,9 @@ export function SuperAdminScreen() {
                       onChangeText={(value) => setLimits((c) => ({ ...c, [company.id]: value }))}
                       keyboardType="number-pad" placeholder="عمال" style={styles.input} />
                   </View>
-                  <Pressable accessibilityRole="button" style={styles.primary}
-                    onPress={() => void activate(company)}>
+                  <Pressable accessibilityRole="button" style={styles.primary} disabled={savingLicense || loadingData}
+                    onPress={() => confirmRecordAction('تفعيل أو تمديد الترخيص',
+                      `الشركة: ${company.name}، المدة: ${monthCount} شهر، العمال: ${workerLimit}.`, () => void activate(company))}>
                     <Text style={styles.primaryText}>تفعيل/تمديد</Text>
                   </Pressable>
                 </View>
@@ -236,6 +296,10 @@ export function SuperAdminScreen() {
                         ? ` · المجموع لمدة ${nf.format(monthCount)} شهر: ${nf.format(total)} د.ع`
                         : ' · أدخل مدة صحيحة بالأشهر لحساب المجموع.')}
                 </Text>
+                <Pressable accessibilityRole="button" disabled={savingLicense} style={styles.primary} onPress={cancelLicense}>
+                  <Text style={styles.primaryText}>إلغاء التعديل</Text>
+                </Pressable>
+                </>}
               </View>
               );
             })}
@@ -251,7 +315,8 @@ export function SuperAdminScreen() {
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: '#F6F8FC' },
-  content: { width: '100%', maxWidth: 760, alignSelf: 'center', paddingHorizontal: 18, paddingTop: 24, paddingBottom: 40 },
+  fixedCommands: { width: '100%', maxWidth: 960, alignSelf: 'center', paddingHorizontal: 14, paddingBottom: 4, backgroundColor: '#EEF2F8' },
+  content: { width: '100%', maxWidth: 960, alignSelf: 'center', paddingHorizontal: 18, paddingTop: 8, paddingBottom: 40 },
   top: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 },
   back: { paddingVertical: 8, paddingRight: 8 },
   backText: { color: '#246BFD', fontWeight: '700', fontSize: 13 },

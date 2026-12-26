@@ -34,7 +34,7 @@ export async function acknowledgeFinanceRequest(companyId:string,requestId:strin
 // Direct HTTPS callable protocol; the Firebase platform verifies the ID
 // token. A private local journal stores one pending request per account and
 // company before the first send. Requests are never automatically replayed.
-async function send<T>(command:FinancialRequest,projectId:string,uid:string):Promise<T>{
+async function send<T>(command:Record<string,unknown>,projectId:string,uid:string,endpoint='financialCommand'):Promise<T>{
   const user=getFirebaseAuth().currentUser;
   if(!user||user.uid!==uid)throw new FinanceCommandError('تغيّر الحساب. سجّل الدخول بنفس الحساب لمراجعة الطلب.',true);
   const token=await user.getIdToken();
@@ -43,7 +43,7 @@ async function send<T>(command:FinancialRequest,projectId:string,uid:string):Pro
   const timeout=setTimeout(()=>controller.abort(),45_000);
   let envelope:{result?:T;error?:{status?:string;message?:string}};
   try {
-    response=await fetch(`https://us-central1-${projectId}.cloudfunctions.net/financialCommand`,{
+    response=await fetch(`https://us-central1-${projectId}.cloudfunctions.net/${endpoint}`,{
       method:'POST',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},
       body:JSON.stringify({data:command}),signal:controller.signal,
     });
@@ -89,4 +89,11 @@ export async function resumePendingFinanceRequest(companyId:string):Promise<Reco
   const result=await send<Record<string,unknown>>(pending.command,session.projectId,session.user.uid);
   await clearFinanceRequest(session.scope,pending.command.requestId);
   return result;
+}
+
+// A stock observation is a read-only server snapshot; no journal reservation.
+export type StockObservation={warehouseId:string;productId:string;warehouseName:string;productName:string;quantity:number;version:string};
+export async function observeStock(companyId:string,warehouseId:string,productId:string):Promise<StockObservation>{
+  const session=sessionScope(companyId);
+  return send<StockObservation>({companyId,warehouseId,productId},session.projectId,session.user.uid,'stockOperationSnapshot');
 }

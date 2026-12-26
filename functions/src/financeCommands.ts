@@ -1,3 +1,4 @@
+import {postStockOperation} from './stockOperations';
 import {createHash} from 'node:crypto';
 import {FieldValue,Timestamp,type Firestore,type Transaction,type DocumentReference,type DocumentData} from 'firebase-admin/firestore';
 import {HttpsError,onCall} from 'firebase-functions/v2/https';
@@ -113,7 +114,7 @@ async function createSale(tx:Transaction,company:DocumentReference,companyData:O
   touchLock(tx,lock);
   return {saleId:saleRef.id,invoiceNumber,total,paidAmount:c.paidAmount,remainingAmount};
 }
-async function changeSale(tx:Transaction,company:DocumentReference,uid:string,c:Exclude<FinanceCommand,{kind:'sale'|'stock'}>){
+async function changeSale(tx:Transaction,company:DocumentReference,uid:string,c:Exclude<FinanceCommand,{kind:'sale'|'stock'|'transferStock'|'countStock'}>){
   const saleRef=company.collection('sales').doc(c.saleId);
   const snap=await tx.get(saleRef);const data=snap.data();
   if(!data||data.companyId!==c.companyId)return conflict('الفاتورة غير متاحة.');
@@ -208,7 +209,7 @@ export async function executeFinancialCommand(db:Firestore,uid:string,raw:unknow
       return p.result;
     }
     const result=c.kind==='sale'?await createSale(tx,company,companyData,actor,uid,c)
-      :c.kind==='stock'?await adjustStock(tx,company,uid,c):await changeSale(tx,company,uid,c);
+      :c.kind==='stock'?await adjustStock(tx,company,uid,c):c.kind==='transferStock'||c.kind==='countStock'?await postStockOperation(tx,company,uid,c):await changeSale(tx,company,uid,c);
     tx.create(commandRef,{uid,digest,kind:c.kind,result,createdAt:now()});
     return result;
   });

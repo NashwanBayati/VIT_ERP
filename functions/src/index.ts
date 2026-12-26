@@ -504,3 +504,5 @@ export const verifyWhatsAppPasswordRecovery = onCall(async (request) => {
 // Finance v2 is opt-in per company and fails closed before cutover.
 import { makeFinanceCallable } from './financeCommands';
 export const financialCommand = makeFinanceCallable(db);
+import {makeStockSnapshotCallable} from './stockOperations';
+export const stockOperationSnapshot = makeStockSnapshotCallable(db);

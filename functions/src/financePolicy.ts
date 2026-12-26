@@ -11,6 +11,8 @@ export type FinanceCommand = Base & (
   | {kind:'return'; saleId:string; reason:string}
   | {kind:'refund'; saleId:string; amount:number; method:Tender; reason:string}
   | {kind:'stock'; warehouseId:string; productId:string; quantity:number}
+  | {kind:'transferStock'; fromWarehouseId:string; toWarehouseId:string; items:{productId:string;quantity:number}[]; reason:string}
+  | {kind:'countStock'; warehouseId:string; productId:string; expectedQuantity:number; expectedVersion:string; countedQuantity:number; reason:string}
   | {kind:'dueDate'; saleId:string; dueDate:string|null}
 );
 
@@ -74,6 +76,22 @@ export function parseFinanceCommand(raw:unknown):FinanceCommand {
     return {...base,kind:'sale',warehouseId,...(input.customerId===undefined?{}:{customerId:docId(input.customerId,'العميل')}),items,discount:amount(input.discount,'خصم الفاتورة'),paidAmount,paymentMethod,invoiceDate,...(dueDate?{dueDate}:{}),note,...(stockOverrideReason?{stockOverrideReason}:{})};
   }
   if(input.kind==='stock') return {...base,kind:'stock',warehouseId:docId(input.warehouseId,'المخزن'),productId:docId(input.productId,'الصنف'),quantity:amount(input.quantity,'الكمية',true)};
+  if(input.kind==='transferStock') {
+    const fromWarehouseId=docId(input.fromWarehouseId,'المخزن المصدر'),toWarehouseId=docId(input.toWarehouseId,'المخزن المستلم');
+    if(fromWarehouseId===toWarehouseId)return fail('اختر مخزنين مختلفين.');
+    if(!Array.isArray(input.items)||!input.items.length||input.items.length>50)return fail('عدد الأصناف يجب أن يكون من 1 إلى 50.');
+    const totals=new Map<string,number>();
+    for(const entry of input.items){const row=record(entry,'الصنف'),productId=docId(row.productId,'الصنف');totals.set(productId,plus(totals.get(productId)??0,amount(row.quantity,'الكمية',true)));}
+    const items=[...totals].sort(([a],[b])=>a<b?-1:a>b?1:0).map(([productId,quantity])=>({productId,quantity}));
+    return {...base,kind:'transferStock',fromWarehouseId,toWarehouseId,items,reason:text(input.reason,'سبب التحويل',300,true)};
+  }
+  if(input.kind==='countStock'){
+    const expectedQuantity=input.expectedQuantity;
+    if(typeof expectedQuantity!=='number'||!Number.isSafeInteger(expectedQuantity))return fail('الرصيد المرجعي غير صالح.');
+    const expectedVersion=input.expectedVersion;
+    if(typeof expectedVersion!=='string'||! /^(missing|[0-9]{1,15}:[0-9]{1,9})$/.test(expectedVersion))return fail('نسخة الرصيد غير صالحة.');
+    return {...base,kind:'countStock',warehouseId:docId(input.warehouseId,'المخزن'),productId:docId(input.productId,'الصنف'),expectedQuantity,expectedVersion,countedQuantity:amount(input.countedQuantity,'الكمية الفعلية'),reason:text(input.reason,'سبب الجرد',300,true)};
+  }
   const saleId=docId(input.saleId,'الفاتورة');
   switch(input.kind){
     case 'collect':return {...base,kind:'collect',saleId,amount:amount(input.amount,'الدفعة',true),method:tender(input.method)};
@@ -86,7 +104,7 @@ export function parseFinanceCommand(raw:unknown):FinanceCommand {
 export function canExecuteFinance(member:Obj|undefined,kind:FinanceCommand['kind']):boolean {
   if(!member || member.status!=='active'||!['owner','admin','sales','warehouse','accounting'].includes(String(member.role))) return false;
   if(member.role==='owner'||member.role==='admin') return true;
-  if(kind==='return'||kind==='refund') return false;
+  if(kind==='return'||kind==='refund'||kind==='transferStock'||kind==='countStock') return false;
   const permission=kind==='stock'?'inventory':'sales';
   if(member.permissions && typeof member.permissions==='object' && !Array.isArray(member.permissions)){
     const p=member.permissions as Obj;

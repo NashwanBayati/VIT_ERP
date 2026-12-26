@@ -858,6 +858,11 @@ service cloud.firestore {
         allow delete: if false;
       }
 
+      match /stockOperations/{operationId} {
+        allow read: if isCompanyAdmin(companyId);
+        allow write: if false;
+      }
+
       match /inventoryMovements/{movementId} {
         allow read: if isMember(companyId) || isSuperAdmin();
         allow create: if legacyFinance(companyId) && (canManageStock(companyId) || canSell(companyId))

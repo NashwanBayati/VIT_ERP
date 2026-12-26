@@ -24,6 +24,8 @@ import { DetailFields, RecordTabs, RecordTable, SelectedRecord, useRecordWorkspa
 import { invoiceCommands } from '../components/recordWorkspaceModel';
 import { printRecord } from '../components/recordPrint';
 import { confirmRecordAction } from '../components/confirmRecordAction';
+import {FinanceTenderPicker,InvoiceFinanceControls} from '../components/InvoiceFinanceControls';
+import {FinanceCommandError,type Tender} from '../finance/commandClient';
 import { useWorkspaceDraftGuard, requestWorkspaceNavigation } from '../components/useWorkspaceDraftGuard';
 import { addBaghdadDays, baghdadDateKey, debtTiming, parseBaghdadDate } from '../finance/reporting';
 
@@ -334,8 +336,10 @@ function CompanySalesScreen() {
   const [lineWarehouseOverride, setLineWarehouseOverride] = useState<Record<string, string>>({});
   const [changingLineWarehouse, setChangingLineWarehouse] = useState('');
   const [stockOverrideApproved, setStockOverrideApproved] = useState(false);
+  const [stockOverrideReason,setStockOverrideReason]=useState('');
   const [nextInvoiceNumber, setNextInvoiceNumber] = useState<string | null>(null);
   const [paymentAmounts, setPaymentAmounts] = useState<Record<string, string>>({});
+  const [paymentTenders,setPaymentTenders]=useState<Record<string,Tender|undefined>>({});
   const [invoiceSearch, setInvoiceSearch] = useState('');
   const [invoiceFilter, setInvoiceFilter] = useState<'all' | 'paid' | 'partial' | 'unpaid' | 'returned'>('all');
   const [stockFormVisible, setStockFormVisible] = useState(true);
@@ -592,7 +596,7 @@ function CompanySalesScreen() {
     })
     .filter((entry) => entry.requested > entry.available);
   const isOwnerOrAdmin = role === 'owner' || role === 'admin';
-  const saveBlockedByStock = shortages.length > 0 && !(isOwnerOrAdmin && stockOverrideApproved);
+  const saveBlockedByStock = shortages.length > 0 && !(isOwnerOrAdmin && stockOverrideApproved && stockOverrideReason.trim());
   const addProductLine = (productId: string) => {
     setQuantities((current) => ({
       ...current,
@@ -627,7 +631,7 @@ function CompanySalesScreen() {
     setCustomerId('');
     setInvoiceDate(todayText());
     setMessage(null);
-    setStockOverrideApproved(false); setLineWarehouseOverride({});
+    setStockOverrideApproved(false); setStockOverrideReason(''); setLineWarehouseOverride({});
   };
 
   const invoiceDirty = totals.itemCount > 0 || !!customerId || !!customerSearch.trim() || !!customerPhone.trim() ||
@@ -829,7 +833,8 @@ function CompanySalesScreen() {
         items: lineItems,
         discount: parseAmount(discount),
         paidAmount: quickCash ? totals.total : parseAmount(paid),
-        allowStockOverride: isOwnerOrAdmin && stockOverrideApproved,
+        allowStockOverride: shortages.length>0 && isOwnerOrAdmin && stockOverrideApproved,
+        stockOverrideReason:stockOverrideReason.trim()||undefined,
         // Due date counts from the invoice date the user picked.
         dueDate: dueDays > 0 && totals.remaining > 0
           ? addBaghdadDays(parsedInvoiceDate, dueDays)
@@ -865,7 +870,7 @@ function CompanySalesScreen() {
       setDuplicateCustomers([]); setDuplicateContactKey('');
       setDueDays(0);
       setInvoiceDate(todayText());
-      setStockOverrideApproved(false);
+      setStockOverrideApproved(false); setStockOverrideReason('');
       setLineWarehouseOverride({});
       setLastInvoice(result);
       setSuccess(result.queuedOffline
@@ -883,7 +888,7 @@ function CompanySalesScreen() {
     } catch (error) {
       if (mounted.current) {
         const code = (error as { code?: unknown })?.code;
-        setMessage(error instanceof SalesValidationError
+        setMessage((error instanceof SalesValidationError || error instanceof FinanceCommandError)
           ? error.message
           : `تعذر حفظ الفاتورة. تحقق من الاتصال والصلاحيات والمخزون وحاول مجدداً.${typeof code === 'string' ? ` (${code})` : ''}`);
       }
@@ -895,38 +900,23 @@ function CompanySalesScreen() {
 
   const recordPayment = async (sale: RecentSale) => {
     if (busy || !canSell(role, permissions) || sale.status !== 'posted' || sale.remainingAmount <= 0) return;
+    const method=paymentTenders[sale.id];
+    if(!method){setMessage('اختر طريقة الدفعة الفعلية أولاً.');return;}
     setBusy('sale');
     setMessage(null);
     setSuccess(null);
     try {
       await salesRepository().receivePayment(
-        companyId, user.uid, sale.id, parseAmount(paymentAmounts[sale.id] ?? ''),
+        companyId, user.uid, sale.id, parseAmount(paymentAmounts[sale.id] ?? ''),method,
       );
       setPaymentAmounts((current) => ({ ...current, [sale.id]: '' }));
+      setPaymentTenders(current=>({...current,[sale.id]:undefined}));
       setSuccess(`تم تسجيل دفعة على الفاتورة ${sale.invoiceNumber} وحفظها في قاعدة البيانات.`);
       refresh();
     } catch (error) {
-      setMessage(error instanceof SalesValidationError
+      setMessage((error instanceof SalesValidationError || error instanceof FinanceCommandError)
         ? error.message
         : 'تعذر تسجيل الدفعة. تحقق من الاتصال والصلاحيات.');
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const returnInvoice = async (sale: RecentSale) => {
-    if (busy || !canSell(role, permissions) || sale.status !== 'posted') return;
-    setBusy('sale');
-    setMessage(null);
-    setSuccess(null);
-    try {
-      await salesRepository().returnSale(companyId, user.uid, sale.id);
-      setSuccess(`تم إرجاع الفاتورة ${sale.invoiceNumber} ورجعت الكميات إلى المخزون.`);
-      refresh();
-    } catch (error) {
-      setMessage(error instanceof SalesValidationError
-        ? error.message
-        : 'تعذر إرجاع الفاتورة. تحقق من الاتصال والصلاحيات.');
     } finally {
       setBusy(null);
     }
@@ -970,7 +960,7 @@ function CompanySalesScreen() {
       refresh();
     } catch (error) {
       if (mounted.current) {
-        setMessage(error instanceof SalesValidationError
+        setMessage((error instanceof SalesValidationError || error instanceof FinanceCommandError)
           ? error.message
           : 'تعذر إدخال المخزون. تحقق من الاتصال والصلاحيات وحاول مجدداً.');
       }
@@ -986,12 +976,8 @@ function CompanySalesScreen() {
           { key: 'new', label: 'فاتورة جديدة', disabled: !saleCommands.create, onPress: () => requestWorkspaceNavigation(() => router.push('/sales?view=new')) },
           { key: 'view', disabled: !saleCommands.view, onPress: () => invoiceWorkspace.open() },
           { key: 'edit', disabled: !saleCommands.edit },
-          { key: 'return', disabled: !saleCommands.return,
-            onPress: () => { if (!selectedSale) return; const sale = selectedSale;
-              confirmRecordAction(`إرجاع الفاتورة ${sale.invoiceNumber}`,
-                `سيُعاد المخزون وتصبح الفاتورة مرتجعة؛ لن تُحذف من السجل.${sale.paidAmount > 0 ? ' هذا الإجراء لا يسجل ردّ المبلغ المدفوع؛ تحقق من التسوية المالية أولاً.' : ''}`,
-                () => void returnInvoice(sale));
-            } },
+          { key: 'return', label:'المرتجع والتسوية', disabled: !selectedSale || !isOwnerOrAdmin || busy!==null || !['posted','returned'].includes(selectedSale.status),
+            onPress:()=>invoiceWorkspace.open() },
           { key: 'print', disabled: !saleCommands.print, onPress: () => {
             if (selectedSale) void printInvoice(selectedSale, 'a4', branding).catch(() => setMessage('تعذر تجهيز الفاتورة للطباعة.'));
           } },
@@ -1464,8 +1450,9 @@ function CompanySalesScreen() {
                           onPress={() => setStockOverrideApproved((v) => !v)}
                         />
                         <Chip label="إلغاء الموافقة والتعديل" active={false}
-                          onPress={() => setStockOverrideApproved(false)} />
+                          onPress={() => {setStockOverrideApproved(false);setStockOverrideReason('');}} />
                       </View>
+                      {stockOverrideApproved&&<TextInput value={stockOverrideReason} onChangeText={setStockOverrideReason} placeholder="سبب تجاوز المخزون (مطلوب)" maxLength={300} style={styles.input} />}
                     </>
                   ) : (
                     <Text style={styles.stockWarningText}>
@@ -1684,16 +1671,18 @@ function CompanySalesScreen() {
                 {selectedSale.remainingAmount > 0 && selectedSale.dueDate && <Text style={styles.detail}>
                   الاستحقاق: {debtTiming(selectedSale.dueDate, reportNow) === 'overdue' ? 'متأخر' : debtTiming(selectedSale.dueDate, reportNow) === 'soon' ? 'يستحق خلال 3 أيام' : dateText(selectedSale.dueDate)}
                 </Text>}
-                {selectedSale.status === 'returned' && <Text style={styles.returnedText}>هذه الفاتورة مرتجعة ورجعت كمياتها للمخزون.</Text>}
+                <InvoiceFinanceControls key={selectedSale.id} companyId={companyId} userId={user.uid} sale={selectedSale} isAdmin={isOwnerOrAdmin} disabled={busy!==null} onChanged={refresh} />
                 <InvoiceActions invoice={selectedSale} branding={branding} />
                 {selectedSale.status === 'posted' && selectedSale.remainingAmount > 0 && canSell(role, permissions) && <>
+                  <Text style={styles.label}>طريقة الدفعة الفعلية</Text>
+                  <FinanceTenderPicker value={paymentTenders[selectedSale.id]} onChange={method=>setPaymentTenders(current=>({...current,[selectedSale.id]:method}))} disabled={busy!==null} />
                   <View style={styles.paymentRow}>
                     <TextInput accessibilityLabel={`مبلغ دفعة ${selectedSale.invoiceNumber}`}
                       value={paymentAmounts[selectedSale.id] ?? ''}
                       onChangeText={text => setPaymentAmounts(current => ({ ...current, [selectedSale.id]: text }))}
                       keyboardType="number-pad" placeholder={`دفعة من المتبقي ${numberFormat.format(selectedSale.remainingAmount)}`}
                       placeholderTextColor="#718096" style={styles.paymentInput} />
-                    <Pressable accessibilityRole="button" disabled={busy !== null}
+                    <Pressable accessibilityRole="button" disabled={busy !== null || !paymentTenders[selectedSale.id]}
                       onPress={() => void recordPayment(selectedSale)} style={styles.paymentButton}>
                       <Text style={styles.paymentButtonText}>تسجيل دفعة</Text>
                     </Pressable>

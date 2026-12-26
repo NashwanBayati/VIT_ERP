@@ -1,4 +1,6 @@
 import { getFirebaseAuth } from '../firebase';
+import {reserveFinanceRequest,readFinanceRequest,clearFinanceRequest} from './requestJournal';
+import {safeFinanceScope,type FinancialRequest} from './requestJournalModel';
 
 export type Tender = 'cash' | 'transfer';
 export type FinanceMode = 'legacy' | 'server-v2';
@@ -14,47 +16,77 @@ export class FinanceCommandError extends Error {
   constructor(message: string, readonly uncertain = false) { super(message); }
 }
 
-// The client's command ID is chosen before the first attempt and must survive
-// ambiguous network failure. The callable endpoint independently validates
-// membership, authorization and every field; the user ID is never accepted
-// from the request body. No credentials outside the current app are used.
-export async function executeFinanceCommand<T>(command: {
-  companyId: string; requestId: string; kind: string; [key: string]: unknown;
-}): Promise<T> {
-  const projectId = process.env.EXPO_PUBLIC_FIREBASE_PROJECT_ID ?? '';
-  if (!/^[a-z][a-z0-9-]{4,60}$/.test(projectId)) {
-    throw new FinanceCommandError('إعداد خادم المعاملات غير متاح.');
-  }
-  if (!/^[A-Za-z0-9_-]{16,150}$/.test(command.requestId)) {
-    throw new FinanceCommandError('رقم الطلب غير صالح. احتفظ برقم ثابت للطلب عند إعادة المحاولة.');
-  }
-  const user = getFirebaseAuth().currentUser;
-  if (!user) throw new FinanceCommandError('سجّل الدخول أولاً.');
-  const token = await user.getIdToken();
-  let response: Response;
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 45_000);
+function sessionScope(companyId:string) {
+  const projectId=process.env.EXPO_PUBLIC_FIREBASE_PROJECT_ID??'';
+  if(!/^[a-z][a-z0-9-]{4,60}$/.test(projectId))throw new FinanceCommandError('إعداد خادم المعاملات غير متاح.');
+  const user=getFirebaseAuth().currentUser;
+  if(!user)throw new FinanceCommandError('سجّل الدخول أولاً.');
+  return {projectId,user,scope:safeFinanceScope(projectId,companyId,user.uid)};
+}
+
+export async function inspectPendingFinanceRequest(companyId:string) {
+  return readFinanceRequest(sessionScope(companyId).scope);
+}
+export async function acknowledgeFinanceRequest(companyId:string,requestId:string) {
+  await clearFinanceRequest(sessionScope(companyId).scope,requestId);
+}
+
+// Direct HTTPS callable protocol; the Firebase platform verifies the ID
+// token. A private local journal stores one pending request per account and
+// company before the first send. Requests are never automatically replayed.
+async function send<T>(command:FinancialRequest,projectId:string,uid:string):Promise<T>{
+  const user=getFirebaseAuth().currentUser;
+  if(!user||user.uid!==uid)throw new FinanceCommandError('تغيّر الحساب. سجّل الدخول بنفس الحساب لمراجعة الطلب.',true);
+  const token=await user.getIdToken();
+  let response:Response;
+  const controller=new AbortController();
+  const timeout=setTimeout(()=>controller.abort(),45_000);
+  let envelope:{result?:T;error?:{status?:string;message?:string}};
   try {
-    response = await fetch(`https://us-central1-${projectId}.cloudfunctions.net/financialCommand`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ data: command }),
-      signal: controller.signal,
+    response=await fetch(`https://us-central1-${projectId}.cloudfunctions.net/financialCommand`,{
+      method:'POST',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},
+      body:JSON.stringify({data:command}),signal:controller.signal,
     });
+    try{envelope=await response.json();}catch{throw new FinanceCommandError('لم يتم تأكيد الرد من الخادم. أعد المحاولة بنفس رقم الطلب.',true);}
   } catch {
-    throw new FinanceCommandError('لم نتمكن من تأكيد النتيجة من الخادم. أعد المحاولة بنفس الطلب؛ لا تنشئ طلباً جديداً.', true);
-  } finally { clearTimeout(timeout); }
-  let envelope: { result?: T; error?: { status?: string; message?: string } };
-  try { envelope = await response.json(); } catch {
-    throw new FinanceCommandError('لم يتم تأكيد الرد من الخادم. أعد المحاولة بنفس رقم الطلب.', true);
+    throw new FinanceCommandError('لم نتمكن من تأكيد النتيجة من الخادم. أعد المحاولة بنفس الطلب؛ لا تنشئ طلباً جديداً.',true);
+  } finally {clearTimeout(timeout);}
+  if(envelope.error||!response.ok){
+    const status=envelope.error?.status;
+    const uncertain=response.status>=500||!status||['UNKNOWN','INTERNAL','DEADLINE_EXCEEDED','UNAVAILABLE','ALREADY_EXISTS'].includes(status);
+    throw new FinanceCommandError(uncertain?'لم يتم تأكيد نتيجة الطلب. أعد المحاولة بنفس رقم الطلب.':(envelope.error?.message??'رفض الخادم المعاملة.'),uncertain);
   }
-  if (envelope.error || !response.ok) {
-    const status = envelope.error?.status;
-    const uncertain = response.status >= 500 || !status || ['UNKNOWN', 'INTERNAL', 'DEADLINE_EXCEEDED', 'UNAVAILABLE'].includes(status);
-    throw new FinanceCommandError(uncertain
-      ? 'لم يتم تأكيد نتيجة الطلب. أعد المحاولة بنفس رقم الطلب.'
-      : (envelope.error?.message ?? 'رفض الخادم المعاملة.'), uncertain);
-  }
-  if (envelope.result === undefined) throw new FinanceCommandError('الرد غير مكتمل؛ أعد المحاولة بنفس الطلب.', true);
+  if(envelope.result===undefined)throw new FinanceCommandError('الرد غير مكتمل؛ أعد المحاولة بنفس الطلب.',true);
   return envelope.result;
+}
+export async function executeFinanceCommand<T>(command:FinancialRequest):Promise<T>{
+  if(!/^[A-Za-z0-9_-]{16,150}$/.test(command.requestId))throw new FinanceCommandError('رقم الطلب غير صالح.');
+  const session=sessionScope(command.companyId);
+  let reservation;
+  try{reservation=await reserveFinanceRequest(session.scope,command);}catch(error){
+    throw new FinanceCommandError(error instanceof Error?error.message:'لم يتم حفظ رقم الطلب محلياً.');
+  }
+  try{
+    const result=await send<T>(reservation.pending.command,session.projectId,session.user.uid);
+    // Sale callers acknowledge only after reading the committed invoice.
+    if(command.kind!=='sale')await clearFinanceRequest(session.scope,reservation.pending.command.requestId);
+    return result;
+  }catch(error){
+    // A definitive first-attempt refusal made no mutation. A prior uncertain
+    // attempt cannot be discarded based on a later permission or other error.
+    if(!reservation.reused&&error instanceof FinanceCommandError&&!error.uncertain){
+      await clearFinanceRequest(session.scope,reservation.pending.command.requestId);
+    }
+    throw error;
+  }
+}
+
+// Explicit user-triggered recovery uses the same durable payload and ID. Never
+// replay after mount/reconnect. The caller must display confirmation and refresh.
+export async function resumePendingFinanceRequest(companyId:string):Promise<Record<string,unknown>>{
+  const session=sessionScope(companyId),pending=await readFinanceRequest(session.scope);
+  if(!pending)throw new FinanceCommandError('لا يوجد طلب سابق للمراجعة.');
+  const result=await send<Record<string,unknown>>(pending.command,session.projectId,session.user.uid);
+  await clearFinanceRequest(session.scope,pending.command.requestId);
+  return result;
 }

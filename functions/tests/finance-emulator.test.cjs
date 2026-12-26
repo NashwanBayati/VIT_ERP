@@ -5,6 +5,7 @@ const {getFirestore}=require('firebase-admin/firestore');
 const {executeFinancialCommand}=require('../lib/financeCommands.js');
 const projectId='demo-vit-finance';
 const emulator=Boolean(process.env.FIRESTORE_EMULATOR_HOST&&process.env.FIREBASE_AUTH_EMULATOR_HOST);
+if(process.env.VIT_REQUIRE_FINANCE_EMULATOR==='1'&&!emulator) throw new Error('Finance test needs both emulators; refusing to skip or use production');
 // No application credentials or production fallback. The ordinary unit test
 // job intentionally skips this suite; the dedicated emulator job runs it.
 test('Finance v2 emulator: ledger, atomic stock, retry, roles, cross-tenant and direct-write rules', {skip:!emulator}, async()=>{

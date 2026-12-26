@@ -21,6 +21,7 @@ import { signOut } from '../auth';
 import { matchesSearch } from '../searchText';
 import { ErpIcon, type ErpIconName } from './ErpIcon';
 import { requestWorkspaceNavigation } from './useWorkspaceDraftGuard';
+import { FinancePendingRecovery } from './FinancePendingRecovery';
 
 type MenuChild = { label: string; href: string; actionNew?: boolean };
 type MenuSection = {
@@ -162,7 +163,7 @@ function ConnectionBanner() {
       <Text style={styles.bannerOfflineText}>
         {online
           ? `متصل — ${pendingCount} فاتورة معلقة/تعارض بانتظار المعالجة`
-          : 'بدون إنترنت — البيانات تنحفظ بالجهاز وتتزامن من يرجع النت'}
+          : 'بدون إنترنت — المعاملات المالية لا تُرحَّل؛ انتظر الاتصال وتحقق من الحفظ'}
         {!online && pendingCount > 0 ? ` (${pendingCount} معلقة)` : ''}
       </Text>
     </View>
@@ -355,7 +356,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   if (wide) {
     return (
       <View style={styles.rootRow}>
-        <View style={styles.content}><ConnectionBanner />{children}</View>
+        <View style={styles.content}><ConnectionBanner /><FinancePendingRecovery key={session.companyId+':'+session.user.uid} companyId={session.companyId} userId={session.user.uid} />{children}</View>
         <View style={styles.sidebar}>{menu}</View>
       </View>
     );
@@ -374,7 +375,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <ErpIcon name="menu" size={23} color="#FFFFFF" />
         </Pressable>
       </View>
-      <View style={styles.content}><ConnectionBanner />{children}</View>
+      <View style={styles.content}><ConnectionBanner /><FinancePendingRecovery key={session.companyId+':'+session.user.uid} companyId={session.companyId} userId={session.user.uid} />{children}</View>
       <View style={styles.quickNav} accessibilityLabel="التنقل السريع">
         {visibleShortcuts.map(shortcut => {
           const active = activeSection === shortcut.id;

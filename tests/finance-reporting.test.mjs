@@ -94,3 +94,19 @@ test('cash report counts immutable payment/refund dates and flags partial legacy
   assert.equal(calculatePeriodReceipts(input,now,'month').complete,false);
   assert.equal(calculatePeriodReceipts({...input,payments:[{amount:30,method:'unknown',createdAt:day}]},now,'day').complete,false);
 });
+
+test('finance request journal preserves exact retry identity and blocks a different draft',async()=>{
+  const {safeFinanceScope,reserveRequest,requestContent,validatePending}=await import('../src/finance/requestJournalModel.ts');
+  const scope=safeFinanceScope('demo-project','shop','uidABC');
+  const original={companyId:'shop',requestId:'old-request-id-0001',kind:'collect',saleId:'inv',amount:100,method:'cash'};
+  const first=reserveRequest(scope,undefined,original,1000);
+  assert.equal(first.reused,false);
+  const newCandidate={...original,requestId:'new-request-id-0002'};
+  const restarted=reserveRequest(scope,JSON.parse(JSON.stringify(first.pending)),newCandidate,2000);
+  assert.equal(restarted.reused,true);
+  assert.equal(restarted.pending.command.requestId,original.requestId);
+  assert.equal(requestContent({...newCandidate,unused:undefined}),requestContent(original));
+  assert.throws(()=>reserveRequest(scope,first.pending,{...newCandidate,amount:101},2000),/طلب مالي سابق/);
+  assert.throws(()=>validatePending(safeFinanceScope('demo-project','other','uidABC'),first.pending));
+  assert.throws(()=>safeFinanceScope('demo-project','../other','uidABC'));
+});

@@ -84,7 +84,7 @@ export function parseFinanceCommand(raw:unknown):FinanceCommand {
   }
 }
 export function canExecuteFinance(member:Obj|undefined,kind:FinanceCommand['kind']):boolean {
-  if(!member || member.status!=='active') return false;
+  if(!member || member.status!=='active'||!['owner','admin','sales','warehouse','accounting'].includes(String(member.role))) return false;
   if(member.role==='owner'||member.role==='admin') return true;
   if(kind==='return'||kind==='refund') return false;
   const permission=kind==='stock'?'inventory':'sales';

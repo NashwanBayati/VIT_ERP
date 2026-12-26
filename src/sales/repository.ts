@@ -5,7 +5,7 @@ import { productRepository } from '../products/repository';
 import { resolveItemType } from '../products/productModel';
 import { baghdadDateKey, parseBaghdadDate, collectPages, snapshotUnitCost } from '../finance/reporting';
 import { normalizePermissions, type Permissions } from '../company/permissions';
-import { executeFinanceCommand, FinanceCommandError, type FinanceMode, type Tender, type CreditNoteSummary, type FinanceEvent, type FinanceEvents } from '../finance/commandClient';
+import { executeFinanceCommand, acknowledgeFinanceRequest, FinanceCommandError, type FinanceMode, type Tender, type CreditNoteSummary, type FinanceEvent, type FinanceEvents } from '../finance/commandClient';
 import {
   nextExpenseDue, type ExpenseRecurrence,
 } from '../expenses/expensePeriod';
@@ -198,11 +198,6 @@ function financeMetadata(data: Record<string, unknown>): Pick<RecentSale, 'finan
     creditNote,
     sellerIdentity:seller&&typeof seller.name==='string'?{name:seller.name,...(typeof seller.logoUrl==='string'?{logoUrl:seller.logoUrl}:{}),...(typeof seller.publicAddress==='string'?{publicAddress:seller.publicAddress}:{}),...(typeof seller.publicPhone==='string'?{publicPhone:seller.publicPhone}:{})}:undefined,
   };
-}
-
-function requireRequestId(value?:string):string {
-  if(!value)throw new SalesValidationError('هذا الإجراء يحتاج رقم طلب ثابت حتى لا تتكرر المعاملة. حدّث التطبيق.');
-  return value;
 }
 
 export function createSalesRepository(db: Firestore) {
@@ -406,7 +401,7 @@ export function createSalesRepository(db: Firestore) {
       input: { warehouseId: string; productId: string; quantity: number; requestId?:string },
     ): Promise<number> {
       if(await this.financeMode(companyId)==='server-v2') {
-        const result=await executeFinanceCommand<{quantity:number}>({companyId,requestId:requireRequestId(input.requestId),kind:'stock',warehouseId:input.warehouseId,productId:input.productId,quantity:input.quantity});
+        const result=await executeFinanceCommand<{quantity:number}>({companyId,requestId:input.requestId??this.newFinanceRequestId(companyId),kind:'stock',warehouseId:input.warehouseId,productId:input.productId,quantity:input.quantity});
         return result.quantity;
       }
       if (!input.warehouseId || !input.productId) {
@@ -476,13 +471,15 @@ export function createSalesRepository(db: Firestore) {
       if (browserOffline()) throw new SalesValidationError('الاتصال غير متاح. لم يتم ترحيل الفاتورة. احتفظ بالمسودة وأعد المحاولة عند الاتصال.');
       const mode=await this.financeMode(companyId);
       if(mode==='server-v2') {
-        const requestId=requireRequestId(options?.requestId??options?.fixedSaleId);
+        const requestId=options?.requestId??options?.fixedSaleId??this.newFinanceRequestId(companyId);
         if(input.allowStockOverride&&!input.stockOverrideReason?.trim())throw new SalesValidationError('اكتب سبب تجاوز المخزون بعد موافقة المدير.');
         const result=await executeFinanceCommand<{saleId:string}>({companyId,requestId,kind:'sale',warehouseId:input.warehouseId,
           customerId:input.customerId,items:input.items.filter(i=>i.quantity>0),discount:input.discount,paidAmount:input.paidAmount,
           invoiceDate:baghdadDateKey(input.invoiceDate??new Date()),dueDate:input.dueDate?baghdadDateKey(input.dueDate):undefined,
           paymentMethod:input.paymentMethod??'cash',note:input.note,stockOverrideReason:input.allowStockOverride?input.stockOverrideReason:undefined});
-        return this.confirmedFinanceSale(companyId,result.saleId);
+        const invoice=await this.confirmedFinanceSale(companyId,result.saleId);
+        await acknowledgeFinanceRequest(companyId,result.saleId);
+        return invoice;
       }
       // A transport failure may happen after a commit. Never invent a second
       // queue entry; callers should reuse the same request ID and reconcile.
@@ -717,6 +714,7 @@ export function createSalesRepository(db: Firestore) {
             ? {
               stockOverrideApproved: true,
               stockOverrideBy: String(member.data()?.displayName ?? userId),
+              ...(input.stockOverrideReason?.trim()?{stockOverrideReason:input.stockOverrideReason.trim().slice(0,300)}:{}),
             }
             : {}),
           cashAmount: paidPortion,
@@ -896,7 +894,7 @@ export function createSalesRepository(db: Firestore) {
     async setDueDate(
       companyId: string, userId: string, saleId: string, dueDate: Date | null, requestId?:string,
     ): Promise<void> {
-      if(await this.financeMode(companyId)==='server-v2'){await executeFinanceCommand({companyId,requestId:requireRequestId(requestId),kind:'dueDate',saleId,dueDate:dueDate?baghdadDateKey(dueDate):null});return;}
+      if(await this.financeMode(companyId)==='server-v2'){await executeFinanceCommand({companyId,requestId:requestId??this.newFinanceRequestId(companyId),kind:'dueDate',saleId,dueDate:dueDate?baghdadDateKey(dueDate):null});return;}
       void userId; // permission enforced by Firestore rules (canSell)
       await updateDoc(doc(db, ...company(companyId), 'sales', saleId), {
         dueDate: dueDate ? Timestamp.fromDate(dueDate) : deleteField(),
@@ -1079,7 +1077,7 @@ export function createSalesRepository(db: Firestore) {
       if (!isNonNegativeInteger(amount) || amount <= 0) throw new SalesValidationError('أدخل مبلغ دفعة صحيحاً أكبر من صفر.');
       if (browserOffline()) throw new SalesValidationError('الاتصال غير متاح. لم يتم ترحيل الدفعة.');
       if(await this.financeMode(companyId)==='server-v2'){
-        await executeFinanceCommand({companyId,requestId:requireRequestId(requestId),kind:'collect',saleId,amount,method});return 'posted';
+        await executeFinanceCommand({companyId,requestId:requestId??this.newFinanceRequestId(companyId),kind:'collect',saleId,amount,method});return 'posted';
       }
       await this.postPayment(companyId,userId,saleId,amount,requestId,method);
       return 'posted';
@@ -1141,13 +1139,13 @@ export function createSalesRepository(db: Firestore) {
       if(await this.financeMode(companyId)!=='server-v2') {
         throw new SalesValidationError('إرجاع الفاتورة يحتاج تفعيل نظام الإرجاع والتسوية المالية الآمن للشركة.');
       }
-      await executeFinanceCommand({companyId,requestId:requireRequestId(requestId),kind:'return',saleId,reason});
+      await executeFinanceCommand({companyId,requestId:requestId??this.newFinanceRequestId(companyId),kind:'return',saleId,reason});
     },
 
     async recordRefund(companyId:string,userId:string,saleId:string,amount:number,method:Tender,requestId?:string,reason?:string):Promise<void>{
       void userId;
       if(await this.financeMode(companyId)!=='server-v2')throw new SalesValidationError('نظام رد المبالغ الآمن غير مفعّل لهذه الشركة.');
-      await executeFinanceCommand({companyId,requestId:requireRequestId(requestId),kind:'refund',saleId,amount,method,reason:reason?.trim()||'تسجيل رد مبلغ تم فعلياً'});
+      await executeFinanceCommand({companyId,requestId:requestId??this.newFinanceRequestId(companyId),kind:'refund',saleId,amount,method,reason:reason?.trim()||'تسجيل رد مبلغ تم فعلياً'});
     },
 
   };

@@ -108,6 +108,7 @@ export const createCompany = onCall(async (request) => {
       updatedAt: now,
       createdBy: superAdmin.uid,
     });
+    transaction.set(companyRef.collection('barcodeSettings').doc('indexV1'), { ready: true });
     transaction.set(companyRef.collection('members').doc(adminUser.uid), {
       email: adminEmail,
       displayName: adminDisplayName,

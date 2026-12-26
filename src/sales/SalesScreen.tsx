@@ -16,6 +16,7 @@ import {
 import { masterDataRepository, type MasterRecord } from '../masterData/repository';
 import { productRepository, type ProductRecord } from '../products/repository';
 import { loadProductImage } from '../products/productImages';
+import { BarcodeInput } from '../barcode/BarcodeInput';
 import { matchesSearch } from '../searchText';
 import { ContactPickerButton } from '../contacts/ContactPickerButton';
 import { cleanPhone, isPhoneOnlyName, matchesPhoneQuery, normalizeDigits, resolveExactCustomer, validContactPhone, fillContactForm } from '../contacts/contactModel';
@@ -328,6 +329,7 @@ function CompanySalesScreen() {
   const [newProductPrice, setNewProductPrice] = useState('');
   const [newProductUnit, setNewProductUnit] = useState('قطعة');
   const [newProductBarcode, setNewProductBarcode] = useState('');
+  const [stockUnknownBarcode, setStockUnknownBarcode] = useState('');
   const [addingProduct, setAddingProduct] = useState(false);
   const [picker, setPicker] = useState<'customers' | 'products' | null>(null);
   const [pickerSearch, setPickerSearch] = useState('');
@@ -342,6 +344,8 @@ function CompanySalesScreen() {
   const [stockSearch, setStockSearch] = useState('');
   const [stockQuantity, setStockQuantity] = useState('');
   const [busy, setBusy] = useState<'sale' | 'stock' | null>(null);
+  const scanScope = useRef({ view, warehouseId, stockProductId, stockQuantity, busy, showNewProduct });
+  useEffect(() => { scanScope.current = { view, warehouseId, stockProductId, stockQuantity, busy, showNewProduct }; }, [view, warehouseId, stockProductId, stockQuantity, busy, showNewProduct]);
   const [message, setMessage] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [lastInvoice, setLastInvoice] = useState<SavedInvoice | null>(null);
@@ -476,7 +480,7 @@ function CompanySalesScreen() {
     const product = products.find(p => p.id === item.productId);
     const warehouse = warehouses.find(w => w.id === item.warehouseId);
     return product?.input.itemType !== 'service' &&
-      matchesSearch(`${product?.input.name ?? ''} ${product?.sku ?? ''} ${warehouse?.values.name ?? ''}`, stockSearch);
+      matchesSearch(`${product?.input.name ?? ''} ${product?.sku ?? ''} ${product?.input.barcode ?? ''} ${warehouse?.values.name ?? ''}`, stockSearch);
   }) : [];
   const stockWorkspace = useRecordWorkspace(stockRows, `${companyId}:${user.uid}:stock`);
   const selectedBalance = stockWorkspace.selected;
@@ -666,10 +670,10 @@ function CompanySalesScreen() {
 
   // Add a brand-new product from the invoice screen and put it on the invoice.
   const addNewProduct = async () => {
-    const name = newProductName.trim() || productSearch.trim();
+    const name = newProductName.trim() || (!newProductBarcode.trim() ? productSearch.trim() : '');
     const price = parseAmount(newProductPrice);
     if (!name) { setMessage('اكتب اسم المنتج الجديد.'); return; }
-    if (!Number.isSafeInteger(price)) { setMessage('أدخل سعر بيع صحيحاً للمنتج الجديد.'); return; }
+    if (!newProductPrice.trim() || !Number.isSafeInteger(price)) { setMessage('أدخل سعر بيع صحيحاً للمنتج الجديد.'); return; }
     if (addingProduct) return;
     setAddingProduct(true);
     setMessage(null);
@@ -692,8 +696,8 @@ function CompanySalesScreen() {
       setNewProductName(''); setNewProductPrice(''); setNewProductBarcode('');
       setProductSearch('');
       setSuccess(`أُضيف المنتج «${name}» وانضاف للفاتورة. أدخل كميته بالمخزون لاحقاً من خانة المخزون.`);
-    } catch {
-      setMessage('تعذر إضافة المنتج الجديد. تحقق من الاتصال والصلاحيات وقواعد Firebase.');
+    } catch (error) {
+      setMessage(error instanceof Error && /[\u0600-\u06FF]/.test(error.message) ? error.message : 'تعذر إضافة المنتج الجديد. تحقق من الاتصال والصلاحيات وقواعد Firebase.');
     } finally {
       setAddingProduct(false);
     }
@@ -741,53 +745,51 @@ function CompanySalesScreen() {
     } finally { setAddingCustomer(false); }
   };
 
-  const scanBarcode = async () => {
-    if (Platform.OS !== 'web') {
-      Alert.alert('مسح الباركود', 'مسح الكاميرا على Android وiPhone يحتاج بناءً جديداً للتطبيق. استخدم البحث بالباركود حالياً.');
-      return;
-    }
-    const detectorCtor = (globalThis as Record<string, unknown>).BarcodeDetector as
-      (new () => { detect: (source: unknown) => Promise<{ rawValue?: string }[]> }) | undefined;
-    if (!detectorCtor || !navigator.mediaDevices?.getUserMedia) {
-      Alert.alert('مسح الباركود', 'هذا المتصفح لا يدعم مسح الباركود. اكتب الباركود في البحث.');
-      return;
-    }
-    let stream: MediaStream | null = null;
-    const video = document.createElement('video');
-    video.setAttribute('playsinline', 'true');
-    video.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;object-fit:cover;z-index:9999;background:#000';
-    document.body.appendChild(video);
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
-      video.srcObject = stream;
-      await video.play();
-      const detector = new detectorCtor();
-      const deadline = Date.now() + 30000;
-      while (Date.now() < deadline) {
-        const codes = await detector.detect(video);
-        const value = codes[0]?.rawValue?.trim();
-        if (value) {
-          const product = products.find((item) => item.input.barcode === value);
-          if (product) {
-            setQuantities((current) => ({
-              ...current,
-              [product.id]: String((parseAmount(current[product.id] ?? '') || 0) + 1),
-            }));
-            setSuccess(`تم مسح «${product.input.name}» وإضافته للفاتورة.`);
-          } else {
-            setProductSearch(value);
-            setMessage('لم يُعثر على منتج بهذا الباركود.');
-          }
-          return;
-        }
-        await new Promise((resolve) => setTimeout(resolve, 350));
+  const lookupBarcode = async (value: string, context: 'sale' | 'stock') => {
+    if (busy || state !== 'ready') return;
+    if (context === 'stock' ? !canManageStock(role, permissions) : !canSell(role, permissions)) return;
+    const scope = scanScope.current;
+    const validScope = () => mounted.current && scanScope.current.view === scope.view
+      && !scanScope.current.busy && (context === 'sale' ?
+        scanScope.current.showNewProduct === scope.showNewProduct :
+        scanScope.current.warehouseId === scope.warehouseId && scanScope.current.stockProductId === scope.stockProductId
+        && scanScope.current.stockQuantity === scope.stockQuantity);
+    const result = await productRepository().findByBarcode(companyId, value);
+    if (!validScope()) throw new Error('تغيرت المسودة أثناء المسح؛ أعد المحاولة.');
+    setMessage(null);
+    if (result.kind === 'conflict') throw new Error('الباركود مكرر أو يحتاج مراجعة. لم تتم إضافة أي كمية.');
+    if (result.kind === 'inactive') throw new Error('المنتج المرتبط بالباركود غير نشط: ' + result.record.input.name);
+    if (result.kind === 'unknown') {
+      if (!result.writable) throw new Error('الباركود غير موجود، وتهيئة الفهرس لم تكتمل لهذه الشركة.');
+      if (context === 'sale') {
+        setProductSearch(''); setNewProductBarcode(value); setNewProductName('');
+        setNewProductPrice(''); setShowNewProduct(true);
+        setMessage('الباركود جديد. أدخل اسم المنتج وسعره والوحدة ثم أكد حفظه.');
+      } else {
+        setStockUnknownBarcode(value);
+        setMessage('الباركود جديد. سجّل المنتج أولاً ثم ارجع لإدخال كمية الاستلام.');
       }
-      setMessage('انتهت مهلة مسح الباركود. حاول مجدداً.');
-    } catch {
-      setMessage('تعذر فتح الكاميرا لمسح الباركود.');
-    } finally {
-      stream?.getTracks().forEach((track) => track.stop());
-      video.remove();
+      return;
+    }
+    const record = result.record;
+    if (context === 'stock' && record.input.itemType === 'service') throw new Error('الخدمة لا تدخل المخزون.');
+    if (record.input.itemType !== 'service') {
+      const balances = await productRepository().stockForProduct(companyId, record.id);
+      if (!validScope()) throw new Error('تغيرت المسودة أثناء المسح؛ أعد المحاولة.');
+      setStock(current => [...current.filter(item => item.productId !== record.id), ...balances]);
+    }
+    setProducts(current => [...current.filter(item => item.id !== record.id), record]);
+    if (context === 'sale') {
+      addProductLine(record.id);
+      setSuccess('أُضيف «' + record.input.name + '» إلى مسودة الفاتورة. لم يخصم المخزون بعد.');
+    } else {
+      if (stockProductId && stockProductId !== record.id && stockQuantity.trim()) {
+        throw new Error('لديك كمية غير محفوظة لمنتج آخر. أكدها أو امسحها أولاً.');
+      }
+      setStockUnknownBarcode('');
+      setStockProductId(record.id);
+      setStockQuantity(current => String((stockProductId === record.id ? parseAmount(current) || 0 : 0) + 1));
+      setSuccess('تمت قراءة «' + record.input.name + '». الكمية مسودة حتى تأكيد إدخال المخزون.');
     }
   };
 
@@ -1214,13 +1216,15 @@ function CompanySalesScreen() {
                   لا يوجد منتج مطابق. أضفه كمنتج جديد من نفس الشاشة أو جرّب «كل المنتجات».
                 </Text>
               )}
+              <BarcodeInput label="باركود البيع" disabled={busy !== null || !canSell(role, permissions)}
+                onResolve={code => lookupBarcode(code, 'sale')} />
               <View style={styles.scanRow}>
                 <ActionButton label="📦 كل المنتجات" secondary
                   onPress={() => { setPickerSearch(''); setPicker('products'); }} />
-                <ActionButton label="▦ مسح باركود بالكاميرا" secondary onPress={() => void scanBarcode()} />
+
                 <ActionButton label="➕ منتج جديد" secondary
                   onPress={() => {
-                    setNewProductName(productSearch.trim());
+                    setNewProductName(newProductBarcode.trim() ? '' : productSearch.trim());
                     setShowNewProduct((v) => !v);
                   }} />
                 {invoiceLines.length > 0 && (
@@ -1244,9 +1248,12 @@ function CompanySalesScreen() {
                     onChangeText={setNewProductUnit} placeholder="قطعة"
                     placeholderTextColor="#718096" style={styles.input} />
                   <Text style={styles.label}>الباركود (اختياري)</Text>
-                  <TextInput editable={busy === null} accessibilityLabel="باركود المنتج الجديد" value={newProductBarcode}
-                    onChangeText={setNewProductBarcode} placeholder="الباركود"
-                    placeholderTextColor="#718096" style={styles.input} />
+                  <BarcodeInput label="باركود المنتج الجديد" value={newProductBarcode} disabled={busy !== null || addingProduct}
+                    onChange={setNewProductBarcode} onResolve={async code => {
+                      const result = await productRepository().findByBarcode(companyId, code);
+                      if (result.kind !== 'unknown') throw new Error('الباركود مسجل أو يحتاج مراجعة. اختر المنتج الموجود.');
+                      if (!result.writable) throw new Error('تهيئة الباركود لم تكتمل.');
+                    }} />
                   <ActionButton
                     label={addingProduct ? 'جارٍ إضافة المنتج...' : 'حفظ المنتج وإضافته للفاتورة'}
                     disabled={addingProduct} onPress={() => void addNewProduct()} />
@@ -1535,7 +1542,14 @@ function CompanySalesScreen() {
                   />
                 ))}
               </View>
-              <Text style={styles.label}>الكمية المضافة</Text>
+              <BarcodeInput label="باركود استلام المخزون" disabled={busy !== null || !canManageStock(role, permissions)}
+                onResolve={code => lookupBarcode(code, 'stock')} />
+              {stockUnknownBarcode ? <ActionButton label="تسجيل منتج بالباركود الجديد" secondary
+                onPress={() => {
+                  if (stockQuantity.trim()) { setMessage('أكد أو امسح كمية الاستلام الحالية أولاً.'); return; }
+                  router.push({ pathname: '/master-data/[kind]', params: { kind: 'products', action: 'new', barcode: stockUnknownBarcode, t: String(Date.now()) } });
+                }} /> : null}
+              <Text style={styles.label}>الكمية المضافة (مسودة حتى التأكيد)</Text>
               <TextInput
                 accessibilityLabel="الكمية المضافة للمخزون" editable={busy === null}
                 value={stockQuantity}
@@ -1548,7 +1562,7 @@ function CompanySalesScreen() {
               <ActionButton
                 label={busy === 'stock' ? 'جارٍ إدخال المخزون...' : 'إضافة الكمية إلى المخزون'}
                 disabled={busy !== null || !canManageStock(role, permissions) || !warehouseId || !stockProductId}
-                onPress={() => void saveStock()}
+                onPress={() => confirmRecordAction('تأكيد استلام المخزون', 'سيتم تسجيل الكمية المدخلة كحركة مخزون في المخزن المختار.', () => void saveStock())}
               />
             </View>}
             {stockTab === 'list' && <>

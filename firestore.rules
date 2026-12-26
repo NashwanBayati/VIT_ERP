@@ -193,6 +193,11 @@ service cloud.firestore {
         && memberAfter.get('status', '') == 'active';
     }
 
+    function legacyFinance(companyId) {
+      let path = /databases/$(database)/documents/companies/$(companyId)/financeControl/config;
+      return !exists(path) || get(path).data.get('mode', '') == 'legacy';
+    }
+
     function canReadSales(companyId) {
       return hasPerm(companyId, 'sales') || hasPerm(companyId, 'dashboard');
     }
@@ -272,6 +277,58 @@ service cloud.firestore {
         && getAfter(productPath(companyId, request.resource.data.productId)).data.sku == string(request.resource.data.lastNumber);
     }
 
+    // The key must be independently derivable by rules; arbitrary client keys
+    // cannot evade uniqueness. GTIN checksum is evaluated on the padded digits.
+    function gtinPad(raw) {
+      return raw.size() == 8 ? '000000' + raw :
+        raw.size() == 12 ? '00' + raw : raw.size() == 13 ? '0' + raw : raw;
+    }
+    function gtinChecksum(p) {
+      return (3 * (int(p[0:1]) + int(p[2:3]) + int(p[4:5]) + int(p[6:7]) +
+        int(p[8:9]) + int(p[10:11]) + int(p[12:13])) +
+        int(p[1:2]) + int(p[3:4]) + int(p[5:6]) + int(p[7:8]) +
+        int(p[9:10]) + int(p[11:12]) + int(p[13:14])) % 10 == 0;
+    }
+    function barcodeKey(raw) {
+      return raw.matches('^([0-9]{8}|[0-9]{12}|[0-9]{13}|[0-9]{14})$')
+        && gtinChecksum(gtinPad(raw)) ? 'gtin_' + gtinPad(raw) : 'raw_' + raw.toUtf8().toHexString();
+    }
+    function barcodePath(companyId, key) {
+      return /databases/$(database)/documents/companies/$(companyId)/barcodeIndex/$(key);
+    }
+    function barcodeReady(companyId) {
+      let path = /databases/$(database)/documents/companies/$(companyId)/barcodeSettings/indexV1;
+      return exists(path) && get(path).data.ready == true;
+    }
+    // Compatibility stage: only a protected migration flag freezes old
+    // unindexed barcode assignments; ready companies always require claims.
+    function legacyBarcodeWrites(companyId) {
+      let path = /databases/$(database)/documents/companies/$(companyId)/barcodeSettings/indexV1;
+      return !exists(path) || (get(path).data.get('ready', false) == false
+        && get(path).data.get('migrating', false) == false);
+    }
+    function unindexedLegacyWrite(companyId, data) {
+      return legacyBarcodeWrites(companyId) && data.get('barcodeKey', '') == '';
+    }
+    function barcodeBound(companyId, productId, data) {
+      let raw = data.get('barcode', '');
+      let key = data.get('barcodeKey', '');
+      return raw == '' ? key == '' :
+        barcodeReady(companyId) && raw == raw.trim() && key == barcodeKey(raw)
+        && existsAfter(barcodePath(companyId, key))
+        && getAfter(barcodePath(companyId, key)).data.productId == productId
+        && getAfter(barcodePath(companyId, key)).data.status == 'claimed';
+    }
+    function barcodeUnchanged(before, after) {
+      return before.get('barcode', '') == after.get('barcode', '')
+        && before.get('barcodeKey', '') == after.get('barcodeKey', '');
+    }
+    function oldBarcodeReleased(companyId, before, after) {
+      let oldKey = before.get('barcodeKey', '');
+      return oldKey == '' || oldKey == after.get('barcodeKey', '')
+        || !existsAfter(barcodePath(companyId, oldKey));
+    }
+
     function validProduct(companyId, data) {
       return requiredText(data, 'name', 120) && requiredText(data, 'unit', 40)
         && data.status in ['active', 'inactive']
@@ -314,7 +371,7 @@ service cloud.firestore {
           'warehouseName', 'status', 'items', 'subtotal', 'discount', 'total',
           'paidAmount', 'remainingAmount', 'cashAmount', 'creditAmount', 'createdBy',
           'soldAt', 'createdAt', 'updatedAt', 'dueDate',
-          'stockOverrideApproved', 'stockOverrideBy', 'invoiceDate', 'paymentMethod', 'note'
+          'stockOverrideApproved', 'stockOverrideBy', 'stockOverrideReason', 'invoiceDate', 'paymentMethod', 'note'
         ])
         && data.keys().hasAll([
           'companyId', 'invoiceNumber', 'customerName', 'warehouseId', 'warehouseName',
@@ -356,6 +413,7 @@ service cloud.firestore {
         && (!('stockOverrideApproved' in data) || (
           data.stockOverrideApproved == true
           && optionalText(data, 'stockOverrideBy', 150)
+          && optionalText(data, 'stockOverrideReason', 300)
           && get(memberPath(companyId, request.auth.uid)).data.role in ['owner', 'admin']
         ))
         && data.soldAt == request.time
@@ -594,9 +652,9 @@ service cloud.firestore {
 
       match /sales/{saleId} {
         allow read: if canReadSales(companyId);
-        allow create: if canSell(companyId)
+        allow create: if legacyFinance(companyId) && canSell(companyId)
           && validSale(companyId, saleId, request.resource.data);
-        allow update: if canSell(companyId)
+        allow update: if legacyFinance(companyId) && canSell(companyId)
           && (
             (resource.data.status == 'posted'
               && request.resource.data.status == 'returned'
@@ -631,7 +689,7 @@ service cloud.firestore {
 
       match /payments/{paymentId} {
         allow read: if canReadSales(companyId);
-        allow create: if canSell(companyId)
+        allow create: if legacyFinance(companyId) && canSell(companyId)
           && request.resource.data.keys().hasOnly([
             'saleId', 'invoiceNumber', 'customerId', 'customerName', 'amount',
             'method', 'direction', 'createdBy', 'createdAt'
@@ -642,7 +700,7 @@ service cloud.firestore {
           && optionalText(request.resource.data, 'customerName', 120)
           && amount(request.resource.data, 'amount')
           && request.resource.data.amount > 0
-          && request.resource.data.method == 'cash'
+          && request.resource.data.method in ['cash', 'transfer']
           && request.resource.data.direction == 'customer'
           && request.resource.data.createdBy == request.auth.uid
           && request.resource.data.createdAt == request.time
@@ -654,7 +712,7 @@ service cloud.firestore {
       // temporary number, then post in order when connectivity returns.
       match /pendingSales/{pendingId} {
         allow read: if canSell(companyId) || isCompanyAdmin(companyId);
-        allow create: if canSell(companyId)
+        allow create: if legacyFinance(companyId) && canSell(companyId)
           && request.resource.data.keys().hasOnly([
             'status', 'tempNumber', 'warehouseId', 'warehouseName', 'customerId',
             'customerName', 'items', 'itemsSnapshot', 'discount', 'paidAmount',
@@ -675,7 +733,7 @@ service cloud.firestore {
           && optionalText(request.resource.data, 'note', 500)
           && request.resource.data.createdBy == request.auth.uid
           && request.resource.data.clientCreatedAt is int;
-        allow update: if (canSell(companyId) || isCompanyAdmin(companyId))
+        allow update: if legacyFinance(companyId) && (canSell(companyId) || isCompanyAdmin(companyId))
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'status', 'invoiceNumber', 'conflictMessage', 'conflictProduct',
             'conflictRequested', 'conflictAvailable', 'updatedAt'])
@@ -685,7 +743,7 @@ service cloud.firestore {
 
       match /pendingPayments/{pendingId} {
         allow read: if canSell(companyId) || isCompanyAdmin(companyId);
-        allow create: if canSell(companyId)
+        allow create: if legacyFinance(companyId) && canSell(companyId)
           && request.resource.data.keys().hasOnly([
             'status', 'saleId', 'amount', 'createdBy', 'clientCreatedAt',
             'createdAt', 'updatedAt'])
@@ -695,11 +753,36 @@ service cloud.firestore {
           && request.resource.data.amount > 0
           && request.resource.data.createdBy == request.auth.uid
           && request.resource.data.clientCreatedAt is int;
-        allow update: if (canSell(companyId) || isCompanyAdmin(companyId))
+        allow update: if legacyFinance(companyId) && (canSell(companyId) || isCompanyAdmin(companyId))
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'status', 'conflictMessage', 'updatedAt'])
           && request.resource.data.status in ['pending', 'posted', 'conflict', 'cancelled'];
         allow delete: if false;
+      }
+
+      // Finance v2 activation is a server operation, never a client setting.
+      match /financeControl/{docId} {
+        allow get: if docId == 'config' && isMember(companyId);
+        allow list, create, update, delete: if false;
+      }
+      match /financeCommands/{commandId} {
+        allow get: if isMember(companyId) && resource.data.uid == request.auth.uid;
+        allow list, create, update, delete: if false;
+      }
+      match /financeCustomerLocks/{customerId} {
+        allow read, write: if false;
+      }
+      match /creditNotes/{creditNoteId} {
+        allow read: if canReadSales(companyId);
+        allow write: if false;
+      }
+      match /refundStates/{saleId} {
+        allow read: if canReadSales(companyId);
+        allow write: if false;
+      }
+      match /refunds/{refundId} {
+        allow read: if canReadSales(companyId);
+        allow write: if false;
       }
 
       match /expenses/{expenseId} {
@@ -770,14 +853,14 @@ service cloud.firestore {
 
       match /warehouseStock/{stockId} {
         allow read: if isMember(companyId) || isSuperAdmin();
-        allow create, update: if (canManageStock(companyId) || canSell(companyId))
+        allow create, update: if legacyFinance(companyId) && (canManageStock(companyId) || canSell(companyId))
           && validStock(companyId, stockId, request.resource.data);
         allow delete: if false;
       }
 
       match /inventoryMovements/{movementId} {
         allow read: if isMember(companyId) || isSuperAdmin();
-        allow create: if (canManageStock(companyId) || canSell(companyId))
+        allow create: if legacyFinance(companyId) && (canManageStock(companyId) || canSell(companyId))
           && validMovement(companyId, request.resource.data);
         allow update, delete: if false;
       }
@@ -798,7 +881,7 @@ service cloud.firestore {
         allow create: if (sequenceId == 'products' && (hasPerm(companyId, 'products') || canSell(companyId))
             && request.resource.data.keys().hasOnly(['lastNumber', 'productId'])
             && request.resource.data.lastNumber == 100 && validSequenceWrite(companyId))
-          || (sequenceId == 'sales' && canSell(companyId)
+          || (sequenceId == 'sales' && legacyFinance(companyId) && canSell(companyId)
             && request.resource.data.keys().hasOnly(['lastNumber', 'saleId'])
             && request.resource.data.lastNumber == 1000
             && request.resource.data.saleId is string
@@ -806,7 +889,7 @@ service cloud.firestore {
         allow update: if (sequenceId == 'products' && (hasPerm(companyId, 'products') || canSell(companyId))
             && request.resource.data.keys().hasOnly(['lastNumber', 'productId'])
             && request.resource.data.lastNumber == resource.data.lastNumber + 1 && validSequenceWrite(companyId))
-          || (sequenceId == 'sales' && canSell(companyId)
+          || (sequenceId == 'sales' && legacyFinance(companyId) && canSell(companyId)
             && request.resource.data.keys().hasOnly(['lastNumber', 'saleId'])
             && request.resource.data.lastNumber == resource.data.lastNumber + 1
             && request.resource.data.saleId is string
@@ -814,16 +897,49 @@ service cloud.firestore {
         allow delete: if false;
       }
 
+      match /barcodeSettings/{configId} {
+        allow read: if configId == 'indexV1' && isMember(companyId);
+        // Only a genuinely new trial can initialize a ready marker from the
+        // client; existing companies must be reviewed by trusted migration.
+        allow create: if configId == 'indexV1' && isTrialOwner(companyId)
+          && !exists(/databases/$(database)/documents/companies/$(companyId))
+          && !exists(sequencePath(companyId))
+          && existsAfter(/databases/$(database)/documents/companies/$(companyId))
+          && getAfter(/databases/$(database)/documents/companies/$(companyId)).data.ownerId == request.auth.uid
+          && request.resource.data.keys().hasOnly(['ready'])
+          && request.resource.data.ready == true;
+        allow update, delete: if false;
+      }
+      match /barcodeIndex/{key} {
+        allow get: if isMember(companyId);
+        allow list: if false;
+        allow create: if barcodeReady(companyId)
+          && request.resource.data.keys().hasOnly(['productId', 'status'])
+          && request.resource.data.status == 'claimed'
+          && requiredText(request.resource.data, 'productId', 150)
+          && (hasPerm(companyId, 'products') || (canSell(companyId)
+            && !exists(productPath(companyId, request.resource.data.productId))))
+          && existsAfter(productPath(companyId, request.resource.data.productId))
+          && getAfter(productPath(companyId, request.resource.data.productId)).data.barcodeKey == key
+          && barcodeKey(getAfter(productPath(companyId, request.resource.data.productId)).data.barcode) == key;
+        allow update: if false;
+        allow delete: if hasPerm(companyId, 'products') && resource.data.status == 'claimed'
+          && existsAfter(productPath(companyId, resource.data.productId))
+          && getAfter(productPath(companyId, resource.data.productId)).data.get('barcodeKey', '') != key;
+      }
+
       match /products/{productId} {
         allow read: if isMember(companyId) || isSuperAdmin();
         // A seller may add a new product from the invoice screen.
         allow create: if (hasPerm(companyId, 'products') || canSell(companyId))
           && request.resource.data.keys().hasOnly([
-            'name', 'itemType', 'unit', 'barcode', 'description', 'notes', 'categoryId',
+            'name', 'itemType', 'unit', 'barcode', 'barcodeKey', 'description', 'notes', 'categoryId',
             'purchasePrice', 'salePrice', 'minimumStock', 'status', 'sku',
             'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
           ])
           && validProduct(companyId, request.resource.data)
+          && (barcodeBound(companyId, productId, request.resource.data)
+            || unindexedLegacyWrite(companyId, request.resource.data))
           && request.resource.data.createdBy == request.auth.uid
           && request.resource.data.updatedBy == request.auth.uid
           && request.resource.data.createdAt == request.time
@@ -832,10 +948,14 @@ service cloud.firestore {
           && request.resource.data.sku == string(getAfter(sequencePath(companyId)).data.lastNumber);
         allow update: if hasPerm(companyId, 'products')
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'name', 'unit', 'barcode', 'description', 'notes', 'categoryId',
+            'name', 'unit', 'barcode', 'barcodeKey', 'description', 'notes', 'categoryId',
             'purchasePrice', 'salePrice', 'minimumStock', 'status', 'updatedBy', 'updatedAt', 'imageId', 'itemType'
           ])
           && validProduct(companyId, request.resource.data)
+          && (barcodeUnchanged(resource.data, request.resource.data) ||
+            (resource.data.get('barcodeKey', '') == '' && unindexedLegacyWrite(companyId, request.resource.data)) ||
+            (barcodeReady(companyId) && barcodeBound(companyId, productId, request.resource.data)
+              && oldBarcodeReleased(companyId, resource.data, request.resource.data)))
           && request.resource.data.updatedBy == request.auth.uid
           && request.resource.data.updatedAt == request.time;
         allow delete: if false;

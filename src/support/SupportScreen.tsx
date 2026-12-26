@@ -1,13 +1,14 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View,
 } from 'react-native';
+import { mergeRows } from '../components/listPagination';
 import { ErpMaskHeader } from '../components/ErpMask';
 import { useWorkspaceDraftGuard } from '../components/useWorkspaceDraftGuard';
 import { confirmRecordAction } from '../components/confirmRecordAction';
 import { useCompanySession } from '../session/CompanySession';
 import { companyRepository } from '../company/repository';
-import { supportRepository, type SupportMessage } from './repository';
+import { supportRepository, type SupportMessage, type SupportCursor } from './repository';
 
 export function SupportScreen() {
   const session = useCompanySession();
@@ -17,6 +18,9 @@ export function SupportScreen() {
 function ScopedSupport() {
   const session = useCompanySession();
   const [messages, setMessages] = useState<SupportMessage[]>([]);
+  const [next, setNext] = useState<SupportCursor | null>(null);
+  const [moreBusy, setMoreBusy] = useState(false);
+  const generation = useRef(0);
   const [companyName, setCompanyName] = useState('');
   const [draft, setDraft] = useState('');
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
@@ -25,19 +29,30 @@ function ScopedSupport() {
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    let active = true;
+    let active = true; generation.current += 1;
     Promise.all([
       supportRepository().list(session.companyId),
       companyRepository().branding(session.companyId).catch(() => ({ name: '', logoUrl: '' })),
     ]).then(([rows, branding]) => {
       if (!active) return;
-      setMessages(rows);
+      setMoreBusy(false);
+      setMessages(rows.records); setNext(rows.next);
       setCompanyName(branding.name);
       setState('ready');
-    }).catch(() => { if (active) setState('error'); });
-    return () => { active = false; };
+    }).catch(() => { if (active) { setMoreBusy(false); setState('error'); } });
+    return () => { active = false; generation.current += 1; };
   }, [session.companyId, attempt]);
 
+  const older = async () => {
+    if (busy || moreBusy || !next || state !== 'ready') return;
+    const request = generation.current; setMoreBusy(true); setMessage(null);
+    try {
+      const page = await supportRepository().list(session.companyId, next);
+      if (request !== generation.current) return;
+      setMessages(rows => mergeRows(page.records, rows, row => row.id)); setNext(page.next);
+    } catch { if (request === generation.current) setMessage('تعذر تحميل الرسائل الأقدم. حاول مجدداً.'); }
+    finally { if (request === generation.current) setMoreBusy(false); }
+  };
   const send = async () => {
     if (busy || !draft.trim()) return;
     setBusy(true); setMessage(null);
@@ -87,6 +102,9 @@ function ScopedSupport() {
         {state === 'ready' && messages.length === 0 && (
           <Text style={styles.notice}>لا توجد رسائل بعد. اكتب أول رسالة للدعم بالأسفل.</Text>
         )}
+        {state === 'ready' && <Text style={styles.intro}>{messages.length} رسالة محمّلة{next ? ' — توجد رسائل أقدم.' : ''}</Text>}
+        {!!next && state === 'ready' && <Pressable accessibilityRole="button" disabled={moreBusy || busy}
+          style={styles.secondary} onPress={() => void older()}><Text style={styles.secondaryText}>{moreBusy ? 'جارٍ التحميل…' : 'تحميل الرسائل الأقدم'}</Text></Pressable>}
         {messages.map((entry) => (
           <View key={entry.id}
             style={[styles.bubble, entry.fromSupport ? styles.bubbleSupport : styles.bubbleCompany]}>

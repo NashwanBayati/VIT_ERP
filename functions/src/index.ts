@@ -108,6 +108,7 @@ export const createCompany = onCall(async (request) => {
       updatedAt: now,
       createdBy: superAdmin.uid,
     });
+    transaction.set(companyRef.collection('barcodeSettings').doc('indexV1'), { ready: true });
     transaction.set(companyRef.collection('members').doc(adminUser.uid), {
       email: adminEmail,
       displayName: adminDisplayName,
@@ -499,3 +500,7 @@ export const verifyWhatsAppPasswordRecovery = onCall(async (request) => {
     return invalid;
   }
 });
+
+// Finance v2 is opt-in per company and fails closed before cutover.
+import { makeFinanceCallable } from './financeCommands';
+export const financialCommand = makeFinanceCallable(db);

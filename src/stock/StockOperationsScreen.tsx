@@ -18,7 +18,7 @@ function Picker({companyId,kind,selected,onSelect,disabled,label}:{companyId:str
   const [term,setTerm]=useState(''),[results,setResults]=useState<Choice[]>([]),[message,setMessage]=useState(''),[searching,setSearching]=useState(false);
   const search=async()=>{if(searching||disabled||!term.trim())return;setSearching(true);setMessage('');try{
     const result=kind==='product'?await productRepository().searchDirect(companyId,term):await masterDataRepository().searchDirect(companyId,'warehouses',term);
-    const choices=result.records.flatMap(row=>'input' in row?row.input.status==='active'&&row.input.itemType!=='service'?[{id:row.id,name:row.input.name}]:[]:row.values.status==='active'?[{id:row.id,name:row.values.name}]:[]);
+    const choices=result.records.flatMap(row=>'input' in row?row.input.status==='active'&&row.input.itemType!=='service'?[{id:row.id,name:row.input.name}]:[]:row.values.status==='active'&&typeof row.values.name==='string'&&row.values.name.trim()?[{id:row.id,name:row.values.name}]:[]);
     setResults(choices);if(!choices.length)setMessage('ماكو نتائج نشطة.');else if(result.limited)setMessage('نتائج محدودة؛ ضيّق البحث.');
   }catch{setMessage('تعذر البحث من الخادم.');}finally{setSearching(false);}};
   return <View style={styles.section}><Text style={styles.label}>{label}: {selected?.name??'لم يتم الاختيار'}</Text>
@@ -47,7 +47,7 @@ function ScopedStockOperations(){
     const payload=mode==='transfer'?{kind:'transferStock' as const,fromWarehouseId:source.id,toWarehouseId:target!.id,items:[{productId:product.id,quantity:n}],reason}:{kind:'countStock' as const,warehouseId:source.id,productId:product.id,expectedQuantity:observed!.quantity,expectedVersion:observed!.version,countedQuantity:n,reason};
     const result=await submitStockOperation(companyId,requestId,payload);clear();setRefresh(v=>v+1);setMessage('تم تأكيد مستند المخزون: '+result.operationId);
     try{setSelected(await getStockOperation(companyId,result.operationId));}catch{setMessage('تم تأكيد العملية. ابحث عن المستند برقم '+result.operationId+'؛ لا تعِد الإرسال.');}
-  }catch(error){setMessage(error instanceof Error?error.message:'تعذر تأكيد العملية.');if(error instanceof FinanceCommandError&&error.uncertain)setUncertain(true);else if(!uncertain){requestIdRef.current=null;if(mode==='count')setObserved(null);}}finally{guard.current=false;setBusy(false);}};
+  }catch(error){setMessage(error instanceof Error?error.message:'تعذر تأكيد العملية.');if(!(error instanceof FinanceCommandError)||error.uncertain)setUncertain(true);else if(!uncertain){requestIdRef.current=null;if(mode==='count'){setObserved(null);setQuantity('');}}}finally{guard.current=false;setBusy(false);}};
   const lookupRecord=async()=>{if(guard.current)return;guard.current=true;setBusy(true);try{setSelected(await getStockOperation(companyId,lookup.trim()));setMessage('');}catch(error){setMessage(error instanceof Error?error.message:'تعذر العثور على المستند.');}finally{guard.current=false;setBusy(false);}};
   const loadMore=async()=>{if(!next||guard.current)return;guard.current=true;setBusy(true);try{const page=await loadStockOperations(companyId,next);setRows(old=>[...old,...page.records]);setNext(page.next);}catch{setMessage('تعذر تحميل الصفحة.');}finally{guard.current=false;setBusy(false);}};
   const locked=busy||uncertain;

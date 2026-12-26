@@ -35,6 +35,7 @@ test('stock transfer aggregation, simultaneous contention, ABA stale count, immu
   const transferResult=await run('transfer-multi-succeed-01',{...transfer(1),items:[{productId:'p',quantity:1},{productId:'q',quantity:2},{productId:'p',quantity:1}]});
   assert.equal(transferResult.items.length,2);assert.equal(transferResult.items[0].quantity,2);
   assert.deepEqual(await run('transfer-multi-succeed-01',{...transfer(2),items:[{productId:'q',quantity:2},{productId:'p',quantity:2}]}),transferResult);
+  await assert.rejects(run('transfer-multi-succeed-01',transfer(1)),/رقم الطلب/);
   assert.equal((await read('warehouseStock','a_p')).quantity,8);assert.equal((await read('warehouseStock','b_p')).quantity,2);assert.equal((await read('warehouseStock','a_q')).quantity,1);assert.equal((await read('warehouseStock','b_q')).quantity,2);
   const movements=await shop.collection('inventoryMovements').where('referenceId','==',transferResult.operationId).get();assert.equal(movements.size,4);assert.equal(movements.docs.reduce((sum,d)=>sum+d.data().quantity,0),0);assert.ok(movements.docs.every(d=>d.data().referenceType==='transfer'&&d.data().afterQuantity-d.data().beforeQuantity===d.data().quantity));
   assert.equal((await read('stockOperations',transferResult.operationId)).type,'transfer');

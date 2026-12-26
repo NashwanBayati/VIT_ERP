@@ -102,6 +102,7 @@ function fakeBackend({ known = true, deliveryOk = true, configured = true, dupli
     'firebase-functions/v2/https': { HttpsError, onCall: (handler) => handler },
     'firebase-functions/v2/firestore': { onDocumentCreated: (_path, handler) => handler },
     './recoveryPolicy': policy,
+    './stockOperations': { makeStockSnapshotCallable: () => () => { throw new Error('stock snapshot callable is not part of recovery tests'); } },
     './financeCommands': { makeFinanceCallable: () => () => { throw new Error('finance callable is not part of recovery tests'); } },
   };
   const exports = {};

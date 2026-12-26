@@ -49,13 +49,13 @@ export function createMasterDataRepository(db: Firestore, writeEnabled: boolean)
     async list(companyId: string, kind: MasterKind, afterId?: string, options?: { requireLive?: boolean; includeEditorNames?: boolean }): Promise<MasterPage> {
       const base = collection(db, 'companies', companyId, kind);
       const constraints = afterId
-        ? [orderBy(documentId()), startAfter(afterId), limit(pageSize)]
-        : [orderBy(documentId()), limit(pageSize)];
+        ? [orderBy(documentId()), startAfter(afterId), limit(pageSize + 1)]
+        : [orderBy(documentId()), limit(pageSize + 1)];
       const snapshot = await getDocsFromServer(query(base, ...constraints));
       if (options?.requireLive && (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites)) {
         throw new Error('Complete report requires an up-to-date connection');
       }
-      const records = snapshot.docs.map((item) => decode(kind, item.id, item.data()));
+      const records = snapshot.docs.slice(0, pageSize).map((item) => decode(kind, item.id, item.data()));
       if (kind === 'customers' && options?.includeEditorNames !== false) {
         const editorIds = [...new Set(records.map((record) => record.updatedBy).filter((id): id is string => !!id))];
         const editors = await Promise.all(editorIds.map(async (id) => {
@@ -72,7 +72,7 @@ export function createMasterDataRepository(db: Firestore, writeEnabled: boolean)
           if (record.updatedBy) record.editorName = names.get(record.updatedBy) ?? 'غير متاح';
         }
       }
-      return { records, nextId: records.length === pageSize ? records[records.length - 1].id : null };
+      return { records, nextId: snapshot.docs.length > pageSize ? records[records.length - 1].id : null };
     },
     async findContactRecords(companyId: string, kind: 'customers' | 'suppliers', query: ContactQuery): Promise<MasterRecord[]> {
       if (!query.name?.trim() && !query.phone?.trim()) return [];

@@ -8,6 +8,7 @@ import { emptyProduct, ProductValidationError, validateProduct, type ProductInpu
 import { deleteProductImage, loadProductImage, uploadProductImage } from './productImages';
 import { productRepository, type CategoryRecord, type ProductRecord } from './repository';
 import { matchesSearch } from '../searchText';
+import { PageContinuation } from '../components/PageContinuation';
 import { ErpMaskHeader } from '../components/ErpMask';
 import { useWorkspaceDraftGuard } from '../components/useWorkspaceDraftGuard';
 import { DetailFields, RecordTabs, RecordTable, SelectedRecord, useRecordWorkspace } from '../components/RecordWorkspace';
@@ -83,6 +84,7 @@ function CompanyProductScreen() {
   const [categoryName, setCategoryName] = useState('');
   const [search, setSearch] = useState('');
 
+  const [stockComplete, setStockComplete] = useState(false);
   const [warehouses, setWarehouses] = useState<{ id: string; name: string }[]>([]);
   const [stock, setStock] = useState<{ warehouseId: string; productId: string; quantity: number }[]>([]);
   const generation = useRef(0);
@@ -98,11 +100,11 @@ function CompanyProductScreen() {
       productRepository().list(companyId),
       productRepository().categories(companyId),
       masterDataRepository().canEdit(companyId, user.uid),
-      productRepository().stockAndWarehouses(companyId).catch(() => ({ warehouses: [], stock: [] })),
+      productRepository().stockAndWarehouses(companyId).catch(() => ({ warehouses: [], stock: [], complete: false })),
     ]).then(([page, list, allowed, stockData]) => {
       if (!active) return;
       setRecords(page.records); setNextId(page.nextId); setCategories(list); setCanEdit(allowed);
-      setWarehouses(stockData.warehouses); setStock(stockData.stock); setState('ready');
+      setWarehouses(stockData.warehouses); setStock(stockData.stock); setStockComplete(stockData.complete); setState('ready');
     }).catch(() => { if (active) setState('error'); });
     return () => { active = false; mounted.current = false; generation.current += 1; };
   }, [companyId, user.uid, attempt]);
@@ -255,7 +257,7 @@ function CompanyProductScreen() {
     ...fields.filter(field => field.key !== 'name').map(field => ({ label: field.label, value: item.input[field.key] || '—' })),
     { label: 'الحالة', value: item.input.status === 'active' ? 'نشط' : 'غير نشط' },
     { label: 'آخر تعديل بواسطة', value: item.editorName ?? 'غير مسجل' },
-    ...(item.input.itemType === 'service' ? [] : stockSummaryFor(item.id).map(entry => ({
+    ...(item.input.itemType === 'service' ? [] : !stockComplete ? [{ label: 'الرصيد', value: 'غير متاح — بيانات المخزون غير مكتملة' }] : stockSummaryFor(item.id).map(entry => ({
       label: `رصيد مخزن ${entry.name}`, value: `${formatNumber(entry.quantity)} ${item.input.unit}`,
     }))),
   ];
@@ -315,7 +317,7 @@ function CompanyProductScreen() {
       {state === 'ready' && tab === 'list' && (
         <TextInput ref={searchRef} accessibilityLabel="بحث عن منتج" value={search}
           onChangeText={(text) => { setSearch(text); workspace.clear(); }}
-          placeholder="ابحث بالاسم أو رمز المنتج أو الباركود أو المخزن"
+          placeholder="بحث في المنتجات المحمّلة بالاسم أو الرمز أو الباركود"
           placeholderTextColor="#718096" style={styles.searchInput} />
       )}
       {state === 'ready' && tab === 'list' && <>
@@ -325,7 +327,7 @@ function CompanyProductScreen() {
             id: item.id, label: item.input.name,
             cells: [{ value: item.input.name, secondary: item.sku },
               { value: `${formatNumber(item.input.salePrice)} د.ع`, secondary: item.input.itemType === 'service'
-                ? 'خدمة' : `رصيد ${formatNumber(stockSummaryFor(item.id).reduce((sum, entry) => sum + entry.quantity, 0))}` },
+                ? 'خدمة' : !stockComplete ? 'الرصيد غير مكتمل' : `رصيد ${formatNumber(stockSummaryFor(item.id).reduce((sum, entry) => sum + entry.quantity, 0))}` },
               { value: item.input.status === 'active' ? 'نشط' : 'غير نشط', tone: item.input.status === 'active' ? 'good' : 'neutral' }],
           }))} />
         {currentRecord && <SelectedRecord title={currentRecord.input.name} subtitle={currentRecord.sku}
@@ -367,8 +369,9 @@ function CompanyProductScreen() {
           </View>
           <DetailFields fields={fieldsFor(item)} />
         </>}
-        ListFooterComponent={tab === 'list' && state === 'ready' && nextId
-          ? <Button label={moreBusy ? 'جارٍ التحميل...' : 'عرض المزيد'} onPress={() => void loadMore()} disabled={moreBusy} secondary />
+        ListFooterComponent={tab === 'list' && state === 'ready'
+          ? <PageContinuation shown={scopedRecords.length} loaded={records.length} searching={!!search.trim()}
+              hasMore={!!nextId} busy={moreBusy || saving} onMore={() => void loadMore()} />
           : undefined}
       />
     </SafeAreaView>

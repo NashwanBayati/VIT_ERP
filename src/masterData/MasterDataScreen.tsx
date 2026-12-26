@@ -8,6 +8,7 @@ import { matchesSearch } from '../searchText';
 import { ContactPickerButton } from '../contacts/ContactPickerButton';
 import { isPhoneOnlyName, matchesPhoneQuery, normalizeDigits, fillContactForm } from '../contacts/contactModel';
 import { confirmRecordAction } from '../components/confirmRecordAction';
+import { PageContinuation } from '../components/PageContinuation';
 import { ErpMaskHeader } from '../components/ErpMask';
 import { useWorkspaceDraftGuard } from '../components/useWorkspaceDraftGuard';
 import { DetailFields, RecordTabs, RecordTable, SelectedRecord, useRecordWorkspace } from '../components/RecordWorkspace';
@@ -45,10 +46,8 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
   const [form, setForm] = useState<FormValues | null>(null);
   const [editingId, setEditingId] = useState<string | undefined>();
   const [saving, setSaving] = useState(false);
-  const [contactSearchBusy, setContactSearchBusy] = useState(false);
   const [duplicateCandidates, setDuplicateCandidates] = useState<MasterRecord[]>([]);
   const [duplicateKey, setDuplicateKey] = useState('');
-  const searchToken = useRef(0);
   const contactKind = kind === 'customers' || kind === 'suppliers' ? kind : null;
   const draftKey = JSON.stringify([form?.name ?? '', form?.phoneNumber ?? '', editingId ?? '']);
   const { action, t } = useLocalSearchParams<{ action?: string; t?: string }>();
@@ -174,21 +173,6 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
     }
   };
 
-  const searchAllContacts = async () => {
-    const query = search.trim();
-    if (!contactKind || !query || contactSearchBusy || loadState !== 'ready') return;
-    const token = ++searchToken.current;
-    const request = generation.current;
-    setContactSearchBusy(true); setMessage(null);
-    try {
-      const matches = await masterDataRepository().findContactRecords(companyId, contactKind,
-        isPhoneOnlyName(query) ? { phone: query } : { name: query });
-      if (!mounted.current || request !== generation.current || token !== searchToken.current) return;
-      setRecords(current => matches.reduce((rows, record) => upsertVisibleRecord(rows, record), current));
-      setMessage(matches.length ? `تم العثور على ${matches.length} سجل مطابق في الشركة.` : 'لا توجد سجلات مطابقة في الشركة.');
-    } catch { if (mounted.current && token === searchToken.current) setMessage('تعذر البحث في جميع السجلات. حاول مجدداً.'); }
-    finally { if (mounted.current && token === searchToken.current) setContactSearchBusy(false); }
-  };
   // Partial Arabic-aware search (see ../searchText): «تشيبس» finds all
   // chips and «تشيبس ليز» narrows to the matching one.
   const visibleRecords = records.filter((record) => (contactKind && isPhoneOnlyName(search) && matchesPhoneQuery(record.values.phoneNumber, search)) || matchesSearch(
@@ -301,17 +285,11 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
           ref={searchRef}
           accessibilityLabel="بحث في السجلات"
           value={search}
-          onChangeText={(text) => { searchToken.current += 1; setContactSearchBusy(false); setSearch(text); workspace.clear(); }}
-          onSubmitEditing={() => void searchAllContacts()}
-          placeholder={`ابحث في ${definition.title} بالاسم أو الهاتف أو الرمز أو ID`}
+          onChangeText={(text) => { setSearch(text); workspace.clear(); }}
+          placeholder={`بحث في ${definition.title} المحمّلة`}
           placeholderTextColor="#718096"
           style={styles.searchInput}
         />
-      )}
-      {contactKind && loadState === 'ready' && tab === 'list' && !!search.trim() && (
-        <Pressable accessibilityRole="button" disabled={contactSearchBusy} onPress={() => void searchAllContacts()} style={styles.secondaryButton}>
-          <Text style={styles.secondaryText}>{contactSearchBusy ? 'جارٍ البحث...' : 'بحث في جميع سجلات الشركة'}</Text>
-        </Pressable>
       )}
       {loadState === 'ready' && tab === 'list' && <>
         <RecordTable disabled={saving} selectedId={currentRecord?.id} onSelect={workspace.select}
@@ -354,10 +332,9 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
           {item.incomplete && <Text style={styles.error}>بيانات هذا السجل غير مكتملة؛ يلزم التحقق منها قبل التعديل.</Text>}
           <DetailFields fields={fieldsFor(item)} />
         </>}
-        ListFooterComponent={tab === 'list' && loadState === 'ready' && nextId ? (
-          <Pressable accessibilityRole="button" disabled={moreBusy} onPress={() => void loadMore()} style={styles.secondaryButton}>
-            <Text style={styles.secondaryText}>{moreBusy ? 'جارٍ التحميل...' : 'عرض المزيد'}</Text>
-          </Pressable>
+        ListFooterComponent={tab === 'list' && loadState === 'ready' ? (
+          <PageContinuation shown={scopedRecords.length} loaded={records.length} searching={!!search.trim()}
+            hasMore={!!nextId} busy={moreBusy || saving} onMore={() => void loadMore()} />
         ) : undefined}
       />
     </SafeAreaView>

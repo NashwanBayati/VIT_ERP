@@ -1,7 +1,8 @@
+import { cursorPage, type Page } from '../components/listPagination';
 import type { Firestore } from 'firebase/firestore';
 import { getFirebaseDb } from '../firebase';
 import {
-  collection, doc, getDocFromServer, getDocsFromServer, limit, orderBy, query,
+  collection, doc, documentId, startAfter, getDocFromServer, getDocsFromServer, limit, orderBy, query,
   runTransaction, serverTimestamp, setDoc, Timestamp, updateDoc,
 } from './firestoreApi';
 import {
@@ -243,19 +244,20 @@ export function createCompanyRepository(db: Firestore) {
       });
     },
 
-    async listMembers(companyId: string): Promise<Member[]> {
+    async listMembers(companyId: string, after?: string): Promise<Page<Member>> {
       const snapshot = await getDocsFromServer(query(
-        collection(db, 'companies', companyId, 'members'), limit(100),
+        collection(db, 'companies', companyId, 'members'), orderBy(documentId()),
+        ...(after ? [startAfter(after)] : []), limit(51),
       ));
-      return snapshot.docs.map((item) => memberFrom(item.id, item.data()));
+      return cursorPage(snapshot.docs, 50, item => memberFrom(item.id, item.data()), item => item.id);
     },
 
-    async listInvitations(companyId: string): Promise<Invitation[]> {
+    async listInvitations(companyId: string, after?: string): Promise<Page<Invitation>> {
       const snapshot = await getDocsFromServer(query(
-        collection(db, 'companies', companyId, 'invitations'),
-        orderBy('createdAt', 'desc'), limit(50),
+        collection(db, 'companies', companyId, 'invitations'), orderBy(documentId()),
+        ...(after ? [startAfter(after)] : []), limit(51),
       ));
-      return snapshot.docs.map((item) => {
+      return cursorPage(snapshot.docs, 50, item => {
         const data = item.data();
         const expiresAt = toDate(data.expiresAt);
         const status = data.status === 'accepted' || data.status === 'cancelled'
@@ -271,7 +273,7 @@ export function createCompanyRepository(db: Firestore) {
           expiresAt,
           createdAt: toDate(data.createdAt),
         };
-      });
+      }, item => item.id);
     },
 
     async createInvitation(

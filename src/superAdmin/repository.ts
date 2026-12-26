@@ -1,6 +1,7 @@
+import { cursorPage, type Page } from '../components/listPagination';
 import { getFirebaseDb } from '../firebase';
 import {
-  collection, doc, getDocFromServer, getDocsFromServer, limit, query,
+  collection, doc, documentId, orderBy, startAfter, getDocFromServer, getDocsFromServer, limit, query,
   serverTimestamp, setDoc, Timestamp, updateDoc,
 } from '../company/firestoreApi';
 
@@ -49,22 +50,14 @@ export function superAdminRepository() {
         return false;
       }
     },
-    async companies(): Promise<CompanyLicense[]> {
+    async companies(after?: string): Promise<Page<CompanyLicense>> {
       const snapshot = await getDocsFromServer(query(
-        collection(db, 'companies'), limit(200),
+        collection(db, 'companies'), orderBy(documentId()), ...(after ? [startAfter(after)] : []), limit(26),
       ));
       const rows: CompanyLicense[] = [];
-      for (const entry of snapshot.docs) {
+      const page = cursorPage(snapshot.docs, 25, entry => entry, entry => entry.id);
+      for (const entry of page.records) {
         const data = entry.data();
-        let workerCount: number | undefined;
-        try {
-          const members = await getDocsFromServer(query(
-            collection(db, 'companies', entry.id, 'members'), limit(100),
-          ));
-          workerCount = members.docs.filter(
-            (member) => member.data().status === 'active' && member.data().role !== 'owner',
-          ).length;
-        } catch { workerCount = undefined; }
         rows.push({
           id: entry.id,
           name: String(data.name ?? 'بدون اسم'),
@@ -74,10 +67,14 @@ export function superAdminRepository() {
           licenseStatus: String(data.licenseStatus ?? 'trial'),
           licenseEndsAt: dateOf(data.licenseEndsAt),
           workerLimit: typeof data.workerLimit === 'number' ? data.workerLimit : 0,
-          workerCount,
         });
       }
-      return rows;
+      return { records: rows, next: page.next };
+    },
+    async workerCount(companyId: string): Promise<number | undefined> {
+      const snapshot = await getDocsFromServer(query(collection(db, 'companies', companyId, 'members'), limit(101)));
+      if (snapshot.docs.length > 100) return undefined; // refuse partial counts
+      return snapshot.docs.filter(member => member.data().status === 'active' && member.data().role !== 'owner').length;
     },
     async activate(
       companyId: string, adminUid: string, months: number, workerLimit: number,

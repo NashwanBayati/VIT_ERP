@@ -29,6 +29,8 @@ jobs:
         if: ${{ !cancelled() }}
       - run: npm run test:invoice
         if: ${{ !cancelled() }}
+      - run: npm run test:guide
+        if: ${{ !cancelled() }}
       - name: Export web build (no deployment)
         if: ${{ !cancelled() }}
         run: npx expo export --platform web --output-dir dist

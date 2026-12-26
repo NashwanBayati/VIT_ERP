@@ -14,6 +14,7 @@ import { customerDocumentName } from '../sales/invoiceDocument';
 import type { ProductRecord } from '../products/repository';
 import { useCompanySession } from '../session/CompanySession';
 import { ErpMaskHeader } from '../components/ErpMask';
+import { FirstRunOnboarding } from '../onboarding/FirstRunOnboarding';
 import { accountingDate, addBaghdadDays, calculatePeriodProfit, collectPages, debtTiming, isAccountingPeriod } from '../finance/reporting';
 
 const whatsappNumber = process.env.EXPO_PUBLIC_WHATSAPP_NUMBER ?? '96412345678';
@@ -271,6 +272,9 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
             { key: 'print', onPress: () => { if (typeof window !== 'undefined') window.print?.(); } },
           ]}
         />
+
+        <FirstRunOnboarding key={JSON.stringify([session.companyId, session.user.uid, session.role])}
+          session={session} data={data} dataError={error} onRefresh={() => setAttempt(v => v + 1)} />
 
         {!data && !error && (
           <View style={styles.loading}>

@@ -1,248 +1,287 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { router, useFocusEffect, useLocalSearchParams, usePathname } from 'expo-router';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { CompanySessionContext, type CompanySession } from '../session/CompanySession';
+import { companyRepository, CompanyValidationError, type CompanyProfile } from '../company/repository';
+import type { MasterRecord } from '../masterData/repository';
+import type { ProductRecord } from '../products/repository';
+import type { StockBalance } from '../sales/repository';
+import { requestWorkspaceNavigation } from '../components/useWorkspaceDraftGuard';
+import { readSetupProgress, writeSetupProgress } from './progressStorage';
 import {
-  ActivityIndicator, Pressable, SafeAreaView, ScrollView, StyleSheet,
-  Text, TextInput, View,
-} from 'react-native';
-import { masterDataRepository } from '../masterData/repository';
-import {
-  companyRepository, CompanyValidationError, type CompanyProfile,
-} from '../company/repository';
+  deriveGuide, emptyGuidePreferences, guideStorageKey, isResolved,
+  readGuidePreferences, setupDestination, STEP_LABEL, toggleOptionalStep,
+  type GuidePreferences, type GuideStep, type GuideStepId,
+} from './setupModel';
 
-type Status = 'pending' | 'completed' | 'skipped';
+type GuideDashboardData = {
+  companyId: string; customers: MasterRecord[]; warehouses: MasterRecord[];
+  suppliers: MasterRecord[]; suppliersLoaded: boolean; products: ProductRecord[];
+  stock: StockBalance[];
+};
 
-const STEPS = [
-  {
-    icon: '📱', title: 'أضف رقم هاتفك',
-    text: 'هذا الرقم يساعدك لاحقاً في استرجاع الحساب والتواصل. اكتبه كما تستعمله في واتساب.',
-    label: 'رقم الهاتف / واتساب', placeholder: 'مثال: 07701234567',
-  },
-  {
-    icon: '🏪', title: 'تأكد من اسم الشركة',
-    text: 'هذا الاسم سيظهر في التطبيق وعلى فواتيرك. عدّله الآن إذا أردت.',
-    label: 'اسم الشركة / المحل', placeholder: 'مثال: حلاقة النور',
-  },
-  {
-    icon: '📍', title: 'أضف عنوان المحل',
-    text: 'المدينة والحي والشارع. العنوان خاص بك ولا يراه العمال.',
-    label: 'العنوان', placeholder: 'مثال: بغداد، المنصور، شارع الأميرات',
-  },
-  {
-    icon: '📦', title: 'أضف أول مخزون',
-    text: 'عند المتابعة ننشئ المخزن الرئيسي تلقائياً إذا لم يكن لديك أي مخزن. أضف منتجاً وسعره، ثم أدخل الكمية الموجودة فعلاً. الفواتير تخصم الكمية تلقائياً.',
-    label: '', placeholder: '',
-  },
-] as const;
+function allowed(session: CompanySession): boolean {
+  return (session.role === 'owner' || session.role === 'admin')
+    && session.permissions.dashboard && session.permissions.products
+    && session.permissions.inventory && session.permissions.customers && session.permissions.suppliers;
+}
 
-export function FirstRunOnboarding({
-  companyId, companyName, username, initialStep, onDone,
-}: {
-  companyId: string;
-  companyName: string;
-  username?: string;
-  initialStep: number;
-  onDone: (status: Status, href?: string) => void;
+export function FirstRunOnboarding({ session, data, dataError, onRefresh }: {
+  session: CompanySession; data: GuideDashboardData | null; dataError: boolean; onRefresh: () => void;
 }) {
-  const [step, setStep] = useState(Math.min(3, Math.max(0, initialStep)));
+  if (!allowed(session)) return null;
+  return <CompanySetup key={guideStorageKey(session.companyId, session.user.uid)} session={session}
+    data={data?.companyId === session.companyId ? data : null} dataError={dataError} onRefresh={onRefresh} />;
+}
+
+function CompanySetup({ session, data, dataError, onRefresh }: {
+  session: CompanySession; data: GuideDashboardData | null; dataError: boolean; onRefresh: () => void;
+}) {
+  const { setup } = useLocalSearchParams<{ setup?: string }>();
+  const storageKey = guideStorageKey(session.companyId, session.user.uid);
+  const defaultOpen = session.role === 'owner' && session.onboardingStatus === 'pending';
+  const [preferences, setPreferences] = useState<GuidePreferences | null>(null);
+  const [storageError, setStorageError] = useState(false);
   const [profile, setProfile] = useState<CompanyProfile | null>(null);
-  const [busy, setBusy] = useState(false);
-  const saving = useRef(false);
-  const [error, setError] = useState<string | null>(null);
+  const [worker, setWorker] = useState<boolean | null>(null);
+  const [reading, setReading] = useState(false);
+  const [readError, setReadError] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+  const [selected, setSelected] = useState<GuideStepId | null>(null);
+  const [finishing, setFinishing] = useState(false);
+  const [remoteFinished, setRemoteFinished] = useState(false);
+  const [finishError, setFinishError] = useState<string | null>(null);
+  const finishLock = useRef(false);
+  const writeQueue = useRef<Promise<void>>(Promise.resolve());
+  const preferenceRef = useRef<GuidePreferences | null>(null);
+  const returnToGuide = useRef(false);
+  const readKey = useRef<string | null>(null);
+
+  const updatePreference = useCallback((next: GuidePreferences) => {
+    preferenceRef.current = next;
+    setPreferences(next);
+    writeQueue.current = writeQueue.current.catch(() => undefined).then(() => writeSetupProgress(storageKey, JSON.stringify(next)))
+      .catch(() => { setStorageError(true); });
+  }, [storageKey]);
 
   useEffect(() => {
     let active = true;
-    companyRepository().profile(companyId)
-      .then((loaded) => {
-        if (active) setProfile({ ...loaded, name: loaded.name || companyName });
-      })
-      .catch(() => {
-        if (active) {
-          setProfile({ name: companyName, logoUrl: '', phone: '', email: '', address: '', recoveryWhatsApp: '' });
-          setError('تعذر تحميل بيانات الشركة. يمكنك المتابعة وسيحاول الحفظ عند الضغط على التالي.');
-        }
-      });
+    const init = (next: GuidePreferences) => {
+      if (!active) return;
+      const chosen = returnToGuide.current ? { ...next, opened: true } : next;
+      preferenceRef.current = chosen; setPreferences(chosen);
+    };
+    readSetupProgress(storageKey).then(raw => init(readGuidePreferences(raw, defaultOpen)))
+      .catch(() => { if (active) { setStorageError(true); init(emptyGuidePreferences(defaultOpen)); } });
     return () => { active = false; };
-  }, [companyId, companyName]);
+  }, [storageKey, defaultOpen]);
 
-  const save = async (nextStep: number, status: Status, prepare?: () => Promise<void>): Promise<boolean> => {
-    if (!profile || busy || saving.current) return false;
-    if (!profile.name.trim()) {
-      setError('أدخل اسم الشركة أولاً.');
-      setStep(1);
-      return false;
+  // A guided form returns here through its explicit setup button. Existing
+  // completed companies may open the guide deliberately without a forced modal.
+  useFocusEffect(useCallback(() => {
+    setSelected(null);
+    if (setup === '1') {
+      returnToGuide.current = true;
+      if (preferenceRef.current && !preferenceRef.current.opened) {
+        updatePreference({ ...preferenceRef.current, opened: true });
+      }
     }
-    saving.current = true; setBusy(true); setError(null);
-    try {
-      if (prepare) await prepare();
-      await companyRepository().saveOnboarding(
-        companyId, { step: nextStep, status }, profile,
-      );
-      return true;
-    } catch (saveError) {
-      setError(saveError instanceof CompanyValidationError
-        ? saveError.message
-        : 'تعذر حفظ التقدم في Firebase. تأكد من الإنترنت وأن قواعد Firebase الجديدة منشورة، ثم حاول مجدداً.');
-      return false;
-    } finally { saving.current = false; setBusy(false); }
+    return () => { returnToGuide.current = false; };
+  }, [setup, updatePreference]));
+
+  const opened = preferences?.opened === true;
+  useFocusEffect(useCallback(() => {
+    if (!opened) return;
+    const requestKey = JSON.stringify([storageKey, refresh]);
+    readKey.current = requestKey;
+    let active = true;
+    const stillCurrent = () => active && readKey.current === requestKey;
+    setProfile(null); setWorker(null); setReadError(false); setReading(true);
+    const repo = companyRepository();
+    const profilePromise = repo.profile(session.companyId, { requireLive: true })
+      .then(value => { if (stillCurrent()) setProfile(value); })
+      .catch(() => { if (stillCurrent()) setReadError(true); });
+    const workerPromise = Promise.all([repo.listMembers(session.companyId, { requireLive: true }), repo.listInvitations(session.companyId, { requireLive: true })])
+      .then(([members, invites]) => {
+        if (stillCurrent()) setWorker(members.some(m => m.role !== 'owner' && m.status === 'active')
+          || invites.some(i => i.status === 'pending'));
+      })
+      .catch(() => { if (stillCurrent()) setReadError(true); });
+    void Promise.all([profilePromise, workerPromise]).then(() => { if (stillCurrent()) setReading(false); });
+    return () => { active = false; };
+  }, [opened, refresh, session.companyId, storageKey]));
+
+  const closeGuide = (next: GuidePreferences) => {
+    updatePreference({ ...next, opened: false });
+    if (setup === '1') router.setParams({ setup: undefined } as never);
   };
 
-  const next = async () => {
-    if (step === 0 && profile && profile.phone.replace(/\D/g, '').length < 7) {
-      setError('أدخل رقم هاتف صحيحاً، أو اضغط «تخطي هذه الخطوة».');
+  if (!preferences) {
+    return defaultOpen ? <View style={styles.card}>
+      <ActivityIndicator color="#246BFD" /><Text style={styles.caption}>جارٍ تحضير دليل إعداد الشركة...</Text>
+    </View> : null;
+  }
+
+  if (!preferences.opened) return (
+    <Pressable accessibilityRole="button" onPress={() => updatePreference({ ...preferences, opened: true })}
+      style={styles.collapsed}>
+      <Text style={styles.title}>🎯 دليل إعداد الشركة</Text>
+      <Text style={styles.caption}>خطوة بخطوة، أمثلة واضحة ومتابعة بياناتك المحفوظة. اضغط للفتح.</Text>
+      {storageError && <Text style={styles.caption}>تعذر حفظ تفضيلات الدليل على هذا الجهاز.</Text>}
+    </Pressable>
+  );
+
+  const steps = deriveGuide({
+    profile, products: data?.products ?? null, warehouses: data?.warehouses ?? null,
+    stock: data?.stock ?? null, hasCustomer: data ? data.customers.length > 0 : null,
+    hasSupplier: data?.suppliersLoaded ? data.suppliers.length > 0 : null, hasWorker: worker,
+  }, preferences.skipped);
+  const resolved = steps.filter(s => isResolved(s.state)).length;
+  const saved = steps.filter(s => s.state === 'done').length;
+  const skippedCount = steps.filter(s => s.state === 'skipped').length;
+  const recommended = steps.find(s => !isResolved(s.state) && s.state !== 'waiting') ?? steps.find(s => !isResolved(s.state));
+  const current = steps.find(s => s.id === selected) ?? recommended;
+  const completed = resolved === steps.length;
+  const finishGuide = async () => {
+    if (!completed || finishLock.current) return;
+    if (!defaultOpen || remoteFinished) {
+      closeGuide({ ...preferences, finished: true });
       return;
     }
-    const nextStep = Math.min(3, step + 1);
-    if (await save(nextStep, 'pending')) setStep(nextStep);
+    finishLock.current = true; setFinishing(true); setFinishError(null);
+    try {
+      // Existing fields only; no profile, transaction, warehouse or sample
+      // data writes. Explicit owner action after verified resolved steps.
+      await companyRepository().finishOwnerSetup(session.companyId, session.user.uid);
+      setRemoteFinished(true);
+      closeGuide({ ...preferences, finished: true });
+    } catch (error) {
+      setFinishError(error instanceof CompanyValidationError ? error.message
+        : 'لم يُحفظ إنهاء الإعداد على الخادم. أعد المحاولة بعد التحقق من الاتصال أو اختر لاحقاً للإخفاء على هذا الجهاز.');
+    } finally { finishLock.current = false; setFinishing(false); }
   };
-
-  const skipStep = async () => {
-    const nextStep = Math.min(3, step + 1);
-    if (await save(nextStep, 'pending')) setStep(nextStep);
-  };
-
-  const finish = async (status: Status, href?: string) => {
-    let destination = href;
-    const prepare = status === 'completed' && step === 3 ? async () => {
-      try {
-        const warehouseId = await masterDataRepository().ensureDefaultWarehouse(companyId);
-        // Existing inactive warehouses are not modified. Guide the user to
-        // create a warehouse instead of opening a stock form with no choice.
-        if (!warehouseId && href === '/sales?view=stock') {
-          destination = '/master-data/warehouses?action=new';
-        }
-      } catch {
-        throw new CompanyValidationError('تعذر إعداد المخزن. تحقق من الاتصال وحاول مجدداً، أو تخطَّ الإعداد وأضف مخزناً من القائمة لاحقاً.');
-      }
-    } : undefined;
-    if (await save(3, status, prepare)) {
-      // App will navigate after its authenticated navigator has mounted.
-      onDone(status, destination ?? (status === 'completed' ? '/' : undefined));
-    }
-  };
-
-  const current = STEPS[step];
-  const value = !profile ? ''
-    : step === 0 ? profile.phone : step === 1 ? profile.name : profile.address;
-  const setValue = (nextValue: string) => {
-    setProfile((loaded) => loaded && ({
-      ...loaded,
-      ...(step === 0 ? { phone: nextValue }
-        : step === 1 ? { name: nextValue } : { address: nextValue }),
-    }));
+  const openStep = (step: GuideStep) => {
+    if (step.state === 'waiting' || step.state === 'not-needed') return;
+    requestWorkspaceNavigation(() => router.push(setupDestination(step.href, Date.now()) as never));
   };
 
   return (
-    <SafeAreaView style={styles.safe}>
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <View style={styles.card}>
-          <Text style={styles.logo}>VIT</Text>
-          <Text style={styles.welcome}>أهلاً بك في شركتك الجديدة 🎉</Text>
-          {username ? (
-            <View style={styles.idBox}>
-              <Text style={styles.idLabel}>ID الدخول الخاص بك — احفظه</Text>
-              <Text style={styles.idValue}>{username}</Text>
-              <Text style={styles.idHint}>تدخل به مع كلمة مرورك في كل مرة.</Text>
-            </View>
-          ) : null}
-
-          <View style={styles.progressTrack}>
-            <View style={[styles.progressFill, { width: `${((step + 1) / STEPS.length) * 100}%` }]} />
-          </View>
-          <Text style={styles.stepCount}>الخطوة {step + 1} من {STEPS.length}</Text>
-
-          <Text style={styles.icon}>{current.icon}</Text>
-          <Text style={styles.title}>{current.title}</Text>
-          <Text style={styles.text}>{current.text}</Text>
-
-          {!profile ? <ActivityIndicator color="#246BFD" style={styles.loading} /> : (
-            <>
-              {step < 3 && (
-                <View style={styles.field}>
-                  <Text style={styles.label}>{current.label}</Text>
-                  <TextInput
-                    accessibilityLabel={current.label}
-                    value={value}
-                    onChangeText={setValue}
-                    placeholder={current.placeholder}
-                    placeholderTextColor="#8A94A6"
-                    keyboardType={step === 0 ? 'phone-pad' : 'default'}
-                    style={styles.input}
-                    textAlign="right"
-                  />
-                </View>
-              )}
-              {error && <Text style={styles.error}>{error}</Text>}
-
-              {step < 3 ? (
-                <>
-                  <Pressable accessibilityRole="button" disabled={busy} onPress={() => void next()}
-                    style={[styles.primary, busy && styles.disabled]}>
-                    <Text style={styles.primaryText}>{busy ? 'جارٍ الحفظ...' : 'حفظ والتالي ›'}</Text>
-                  </Pressable>
-                  <Pressable accessibilityRole="button" disabled={busy} onPress={() => void skipStep()}
-                    style={styles.secondary}>
-                    <Text style={styles.secondaryText}>تخطي هذه الخطوة</Text>
-                  </Pressable>
-                </>
-              ) : (
-                <>
-                  <Pressable accessibilityRole="button" disabled={busy}
-                    onPress={() => void finish('completed', '/master-data/products?action=new')}
-                    style={[styles.primary, busy && styles.disabled]}>
-                    <Text style={styles.primaryText}>{busy ? 'جارٍ إعداد المخزن...' : 'إضافة أول منتج'}</Text>
-                  </Pressable>
-                  <Pressable accessibilityRole="button" disabled={busy}
-                    onPress={() => void finish('completed', '/sales?view=stock')}
-                    style={styles.secondary}>
-                    <Text style={styles.secondaryText}>إدخال كمية مخزون (بعد إضافة المنتج)</Text>
-                  </Pressable>
-                  <Pressable accessibilityRole="button" disabled={busy}
-                    onPress={() => void finish('completed')}
-                    style={styles.secondary}>
-                    <Text style={styles.secondaryText}>إنهاء والذهاب للرئيسية</Text>
-                  </Pressable>
-                </>
-              )}
-
-              <Pressable accessibilityRole="button" disabled={busy}
-                onPress={() => void finish('skipped')} style={styles.skipAll}>
-                <Text style={styles.skipAllText}>تخطي الإعداد كله الآن</Text>
-              </Pressable>
-              <Text style={styles.savedHint}>تقدمك ينحفظ في Firebase، وإذا سكرت التطبيق تكمل من نفس الخطوة.</Text>
-            </>
-          )}
+    <View style={styles.card}>
+      <View style={styles.header}>
+        <Pressable accessibilityRole="button" accessibilityLabel="إخفاء دليل الإعداد"
+          onPress={() => closeGuide(preferences)} disabled={finishing} style={styles.secondary}>
+          <Text style={styles.secondaryText}>لاحقاً</Text>
+        </Pressable>
+        <Text style={styles.title}>🎯 تحدي تجهيز شركتك</Text>
+      </View>
+      <Text style={styles.caption}>نفّذ الخطوات من الشاشات الحقيقية؛ لن نسجل أي مثال أو فاتورة نيابة عنك.</Text>
+      {defaultOpen && session.ownerUsername && <Text style={styles.hint}>ID الدخول الخاص بك: {session.ownerUsername} — احفظه.</Text>}
+      <View style={styles.progressTrack}>
+        <View style={[styles.progressFill, { width: `${resolved / steps.length * 100}%` }]} />
+      </View>
+      <Text accessibilityLiveRegion="polite" style={styles.progressText}>أنجزت {resolved} من {steps.length} خطوات · محفوظ فعلاً: {saved} · تخطي: {skippedCount}</Text>
+      {(reading || !data && !dataError) && <Text style={styles.caption}>جارٍ التحقق من البيانات المحفوظة...</Text>}
+      {(readError || dataError) && <View style={styles.warning}>
+        <Text style={styles.caption}>بعض البيانات غير متحققة الآن. لا نعدّها محفوظة؛ تحقق من الاتصال وأعد قراءة الدليل من الرئيسية.</Text>
+        <Pressable accessibilityRole="button" onPress={() => { setRefresh(n => n + 1); onRefresh(); }} style={styles.secondary}>
+          <Text style={styles.secondaryText}>إعادة التحقق من البيانات</Text>
+        </Pressable>
+      </View>}
+      {storageError && <Text style={styles.caption}>تعذر حفظ تفضيلات التخطي محلياً؛ قد تحتاج إلى إعادة اختيارها عند فتح التطبيق.</Text>}
+      {completed && <View style={styles.challenge}>
+        <Text style={styles.title}>✨ كل الخطوات جاهزة!</Text>
+        <Text style={styles.caption}>تقدر ترجع للدليل أو تضيف المزيد من البيانات لاحقاً في القوائم.</Text>
+        {finishError && <Text accessibilityLiveRegion="polite" style={styles.error}>{finishError}</Text>}
+        <Pressable accessibilityRole="button" disabled={finishing}
+          style={[styles.primary, finishing && { opacity: 0.6 }]} onPress={() => void finishGuide()}>
+          <Text style={styles.primaryText}>{finishing ? 'جارٍ حفظ إنهاء الإعداد...' : 'إنهاء الإعداد والعودة للرئيسية'}</Text>
+        </Pressable>
+      </View>}
+      {current && <View style={styles.challenge}>
+        <Text style={styles.eyebrow}>الخطوة {steps.indexOf(current) + 1} · {current.optional ? 'اختيارية' : 'أساسية'} · {STEP_LABEL[current.state]}</Text>
+        <Text style={styles.stepTitle}>{current.title}</Text>
+        <Text style={styles.body}>{current.text}</Text>
+        <View style={styles.example}>
+          <Text style={styles.exampleText}>مثال توضيحي (لا يُحفظ): {current.example}</Text>
         </View>
-      </ScrollView>
-    </SafeAreaView>
+        {current.state !== 'waiting' && current.state !== 'not-needed' && <>
+          <Pressable accessibilityRole="button" onPress={() => openStep(current)} style={styles.primary}>
+            <Text style={styles.primaryText}>{current.action} ‹</Text>
+          </Pressable>
+          <Text style={styles.caption}>بعد إكمال البيانات وحفظها، ارجع إلى الرئيسية أو اضغط «متابعة الإعداد».</Text>
+          {current.optional && current.state !== 'done' && <Pressable accessibilityRole="button" style={styles.secondary}
+            onPress={() => {
+              updatePreference(toggleOptionalStep(preferences, current));
+              setSelected(null);
+            }}>
+            <Text style={styles.secondaryText}>{current.state === 'skipped' ? 'إلغاء التخطي'
+              : current.id === 'stock' ? 'ما عندي بضاعة حالياً / تخطي' : 'تخطي هذه الخطوة'}</Text>
+          </Pressable>}
+        </>}
+        {current.state === 'waiting' && <Text style={styles.caption}>أكمل إعداد المنتج أو المخزن أولاً.</Text>}
+      </View>}
+      <Text style={styles.listTitle}>جميع خطوات الدليل</Text>
+      {steps.map((step, index) => (
+        <Pressable key={step.id} accessibilityRole="button"
+          accessibilityLabel={`${step.title}، ${STEP_LABEL[step.state]}`}
+          onPress={() => setSelected(step.id)}
+          style={[styles.row, current?.id === step.id && styles.selectedRow]}>
+          <Text style={[styles.badge, step.state === 'done' && styles.greenBadge]}>{step.state === 'done' ? '✓' : index + 1}</Text>
+          <View style={styles.rowBody}>
+            <Text style={styles.rowTitle}>{step.title}</Text>
+            <Text style={styles.caption}>{step.optional ? 'اختيارية · ' : ''}{STEP_LABEL[step.state]}</Text>
+          </View>
+          <Text style={styles.chevron}>‹</Text>
+        </Pressable>
+      ))}
+      <Text style={styles.caption}>بياناتك الحقيقية تُراجع عند العودة، والتخطي محفوظ على هذا الجهاز فقط. يمكنك إخفاء الدليل في أي وقت.</Text>
+    </View>
   );
 }
 
+/** Add to existing route headers; parameter is set only when opening a
+ * step. Existing draft guard asks before leaving an unsaved form. */
+export function SetupResumeLink() {
+  const session = useContext(CompanySessionContext);
+  const pathname = usePathname();
+  const { setup } = useLocalSearchParams<{ setup?: string }>();
+  if (pathname === '/' || setup !== '1' || !session || !allowed(session)) return null;
+  return <Pressable accessibilityRole="button" onPress={() => requestWorkspaceNavigation(() => router.navigate('/?setup=1' as never))}
+    style={styles.resume}>
+    <Text style={styles.secondaryText}>↩ متابعة الإعداد</Text>
+  </Pressable>;
+}
+
+const rtl = { textAlign: 'right' as const, writingDirection: 'rtl' as const };
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: '#F6F8FC' },
-  content: { width: '100%', maxWidth: 560, alignSelf: 'center', padding: 20, paddingBottom: 40 },
-  card: { backgroundColor: '#FFFFFF', borderRadius: 24, borderColor: '#E8ECF3', borderWidth: 1, padding: 24 },
-  logo: { color: '#246BFD', fontSize: 29, fontWeight: '900', textAlign: 'center' },
-  welcome: { color: '#14213D', fontSize: 19, fontWeight: '900', textAlign: 'center', marginTop: 10, writingDirection: 'rtl' },
-  idBox: { backgroundColor: '#E8F0FF', borderRadius: 16, padding: 14, marginTop: 16, alignItems: 'center' },
-  idLabel: { color: '#43516A', fontSize: 12, fontWeight: '700', writingDirection: 'rtl' },
-  idValue: { color: '#14213D', fontSize: 21, fontWeight: '900', marginTop: 4 },
-  idHint: { color: '#718096', fontSize: 11, marginTop: 3, writingDirection: 'rtl' },
-  progressTrack: { height: 8, backgroundColor: '#E8ECF3', borderRadius: 8, marginTop: 20, overflow: 'hidden', flexDirection: 'row-reverse' },
-  progressFill: { height: 8, backgroundColor: '#16A878', borderRadius: 8 },
-  stepCount: { color: '#718096', fontSize: 12, textAlign: 'center', marginTop: 7, writingDirection: 'rtl' },
-  icon: { fontSize: 42, textAlign: 'center', marginTop: 18 },
-  title: { color: '#14213D', fontSize: 21, fontWeight: '900', textAlign: 'center', marginTop: 8, writingDirection: 'rtl' },
-  text: { color: '#43516A', fontSize: 14, lineHeight: 25, textAlign: 'center', marginTop: 9, writingDirection: 'rtl' },
-  loading: { marginTop: 28 },
-  field: { marginTop: 20 },
-  label: { color: '#14213D', fontWeight: '800', textAlign: 'right', writingDirection: 'rtl', marginBottom: 7 },
-  input: { borderWidth: 1, borderColor: '#DDE4EF', borderRadius: 13, paddingHorizontal: 14, paddingVertical: 13, color: '#14213D', fontSize: 15, minHeight: 52, backgroundColor: '#F6F8FC' },
-  error: { color: '#B3261E', textAlign: 'right', writingDirection: 'rtl', lineHeight: 21, marginTop: 13 },
-  primary: { backgroundColor: '#246BFD', borderRadius: 13, padding: 15, alignItems: 'center', marginTop: 18 },
-  primaryText: { color: '#FFFFFF', fontWeight: '900', fontSize: 14 },
-  secondary: { backgroundColor: '#EEF4FF', borderRadius: 13, padding: 14, alignItems: 'center', marginTop: 10 },
-  secondaryText: { color: '#246BFD', fontWeight: '800', fontSize: 13 },
-  skipAll: { alignItems: 'center', padding: 13, marginTop: 6 },
-  skipAllText: { color: '#718096', fontWeight: '700' },
-  savedHint: { color: '#8A94A6', fontSize: 11, textAlign: 'center', writingDirection: 'rtl', lineHeight: 18 },
-  disabled: { opacity: 0.55 },
+  card: { backgroundColor: '#FFF', borderWidth: 1, borderColor: '#DDE4EF', borderRadius: 16, padding: 14, gap: 10 },
+  collapsed: { backgroundColor: '#EEF4FF', borderWidth: 1, borderColor: '#DDE4EF', borderRadius: 14, padding: 14, gap: 5 },
+  header: { flexDirection: 'row', flexWrap: 'wrap-reverse', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  title: { ...rtl, color: '#14213D', fontWeight: '900', fontSize: 17 },
+  caption: { ...rtl, color: '#52617A', fontSize: 12, lineHeight: 20 },
+  hint: { ...rtl, color: '#14213D', fontSize: 13, backgroundColor: '#E8F0FF', padding: 10, borderRadius: 9 },
+  progressTrack: { backgroundColor: '#E8ECF3', height: 8, borderRadius: 8, flexDirection: 'row-reverse', overflow: 'hidden' },
+  progressFill: { backgroundColor: '#16A878', height: 8, borderRadius: 8 },
+  progressText: { ...rtl, color: '#356C61', fontSize: 12, fontWeight: '800' },
+  challenge: { backgroundColor: '#F6F8FC', borderRadius: 12, padding: 13, gap: 9, borderWidth: 1, borderColor: '#E8ECF3' },
+  eyebrow: { ...rtl, color: '#246BFD', fontWeight: '800', fontSize: 12 },
+  stepTitle: { ...rtl, fontWeight: '900', fontSize: 19, color: '#14213D' },
+  body: { ...rtl, color: '#43516A', fontSize: 14, lineHeight: 23 },
+  example: { borderRadius: 10, padding: 10, backgroundColor: '#E4F8F1' },
+  exampleText: { ...rtl, color: '#215D4B', fontWeight: '700', fontSize: 13, lineHeight: 21 },
+  primary: { backgroundColor: '#246BFD', minHeight: 46, justifyContent: 'center', alignItems: 'center', borderRadius: 10, padding: 12 },
+  primaryText: { color: '#FFF', fontWeight: '900', fontSize: 14, textAlign: 'center' },
+  secondary: { backgroundColor: '#EEF4FF', minHeight: 44, justifyContent: 'center', alignItems: 'center', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8 },
+  secondaryText: { color: '#246BFD', fontWeight: '800', fontSize: 12, textAlign: 'center' },
+  resume: { backgroundColor: '#E8F0FF', alignSelf: 'flex-start', borderRadius: 10, padding: 10, minHeight: 42, justifyContent: 'center' },
+  error: { ...rtl, color: '#B3261E', fontSize: 13, lineHeight: 21 },
+  warning: { backgroundColor: '#FFF1E3', borderRadius: 10, padding: 10, gap: 7 },
+  listTitle: { ...rtl, fontWeight: '900', color: '#14213D', fontSize: 14 },
+  row: { flexDirection: 'row-reverse', alignItems: 'center', gap: 10, borderRadius: 10, borderWidth: 1, borderColor: '#E8ECF3', padding: 9, minHeight: 51 },
+  selectedRow: { borderColor: '#246BFD', backgroundColor: '#F4F7FF' },
+  badge: { backgroundColor: '#EEF4FF', color: '#246BFD', minWidth: 30, textAlign: 'center', fontWeight: '900', borderRadius: 9, paddingVertical: 6 },
+  greenBadge: { backgroundColor: '#E4F8F1', color: '#168461' },
+  rowBody: { flex: 1 },
+  rowTitle: { ...rtl, color: '#14213D', fontWeight: '800', fontSize: 14 },
+  chevron: { color: '#246BFD', fontWeight: '900', fontSize: 18 },
 });

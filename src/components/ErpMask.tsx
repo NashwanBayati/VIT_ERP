@@ -3,6 +3,8 @@ import { router } from 'expo-router';
 import { ErpIcon, type ErpIconName } from './ErpIcon';
 import { recordLayout } from './recordWorkspaceModel';
 import { requestWorkspaceNavigation } from './useWorkspaceDraftGuard';
+import { RouteHelp } from './RouteHelp';
+import { SetupResumeLink } from '../onboarding/FirstRunOnboarding';
 
 // APplus-style unified data mask: every section shares the same clean
 // structure and a compact labeled toolbar (جديد، حفظ، تعديل، حذف، بحث، طباعة),
@@ -146,6 +148,8 @@ export function ErpMaskHeader({
       </View>
       {!!selectedLabel && <Text accessibilityLiveRegion="polite" numberOfLines={1} style={styles.selectedLabel}>السجل المحدد: {selectedLabel}</Text>}
       {commands.length > 0 && <ErpToolbar actions={commands} />}
+      <RouteHelp />
+      <SetupResumeLink />
     </View>
   );
 }

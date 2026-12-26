@@ -9,6 +9,8 @@ export type CompanySession = {
   role: MemberRole;
   permissions: Permissions;
   displayName?: string;
+  onboardingStatus?: 'pending' | 'completed' | 'skipped';
+  ownerUsername?: string;
 };
 
 export const CompanySessionContext = createContext<CompanySession | null>(null);

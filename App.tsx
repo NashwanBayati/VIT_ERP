@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { router, useRootNavigationState } from 'expo-router';
 import {
   ActivityIndicator,
   Linking,
@@ -21,7 +20,6 @@ import {
 } from './src/auth';
 import { hasDemoCompanyAccess } from './src/data/companyAccess';
 import { getTrialCompany, type OwnerSetup } from './src/data/trialCompany';
-import { FirstRunOnboarding } from './src/onboarding/FirstRunOnboarding';
 import { getFirebaseApp } from './src/firebase';
 import { CompanySessionContext } from './src/session/CompanySession';
 import { companyRepository, normalizeWhatsApp, parseInvite, workerLoginEmail, type InviteRef } from './src/company/repository';
@@ -64,21 +62,6 @@ export default function App({ children }: { children: ReactNode }) {
   const pendingInvite = useRef<InviteRef | null>(null);
   const pendingOwnerSetup = useRef<OwnerSetup | null>(null);
   const [inviteFromLink, setInviteFromLink] = useState<InviteRef | null>(null);
-  const postOnboardingRoute = useRef<{ uid: string; href: string } | null>(null);
-  const rootNavigation = useRootNavigationState();
-  useEffect(() => {
-    const pending = postOnboardingRoute.current;
-    if (!pending || !rootNavigation?.key || companyState?.status !== 'ready'
-      || companyState.onboardingStatus === 'pending') return;
-    postOnboardingRoute.current = null;
-    if (companyState.uid === pending.uid) {
-      // The setup screen is outside the authenticated Stack. Wait for the
-      // Stack to mount before opening a form selected in first-run setup.
-      router.navigate(pending.href as never);
-    }
-  }, [rootNavigation?.key, companyState?.status, companyState?.uid, companyState?.onboardingStatus]);
-
-
   useEffect(() => {
     const capture = (url: string | null | undefined) => {
       if (!url) return;
@@ -229,23 +212,6 @@ export default function App({ children }: { children: ReactNode }) {
     );
   }
 
-  if (companyState.role === 'owner' && companyState.onboardingStatus === 'pending') {
-    return (
-      <FirstRunOnboarding
-        companyId={companyState.companyId}
-        companyName={companyState.companyName ?? 'شركتي'}
-        username={companyState.ownerUsername}
-        initialStep={companyState.onboardingStep ?? 0}
-        onDone={(status, href) => {
-          if (href) postOnboardingRoute.current = { uid: authUser.uid, href };
-          setCompanyState((current) => current && ({
-            ...current, onboardingStatus: status, onboardingStep: 3,
-          }));
-        }}
-      />
-    );
-  }
-
   return (
     <CompanySessionContext.Provider value={{
       user: authUser,
@@ -254,6 +220,8 @@ export default function App({ children }: { children: ReactNode }) {
       role: companyState.role ?? 'owner',
       permissions: companyState.permissions ?? ALL_PERMISSIONS,
       displayName: companyState.displayName,
+      onboardingStatus: companyState.onboardingStatus,
+      ownerUsername: companyState.role === 'owner' ? companyState.ownerUsername : undefined,
     }}>
       {children}
     </CompanySessionContext.Provider>

@@ -1,0 +1,8 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {canReadSalesWorkspace, sectionForPath, activeMenuChild, firstPermittedRoute, connectionPresentation} from '../src/components/navigationModel.ts';
+const none={dashboard:false,sales:false,inventory:false,products:false,customers:false,suppliers:false,expenses:false};
+test('debt access matches Firestore read permission, not customer permission',()=>{assert.equal(canReadSalesWorkspace({...none,customers:true}),false);assert.equal(canReadSalesWorkspace({...none,dashboard:true}),true);assert.equal(canReadSalesWorkspace({...none,sales:true}),true)});
+test('inventory-only worker enters stock, and route highlights inventory',()=>{assert.equal(firstPermittedRoute({...none,inventory:true}),'/sales?view=stock');assert.equal(sectionForPath('/sales','stock'),'inventory');assert.equal(sectionForPath('/sales','new'),'sales');assert.equal(sectionForPath('/unknown'),'')});
+test('menu child selection distinguishes record list and new action',()=>{assert.equal(activeMenuChild('/master-data/customers',true,'/master-data/customers',undefined,'new'),true);assert.equal(activeMenuChild('/master-data/customers',false,'/master-data/customers',undefined,'new'),false);assert.equal(activeMenuChild('/sales?view=stock',false,'/sales','invoices'),false)});
+test('offline and unknown connection never promise a saved operation',()=>{for(const state of [false,null]){assert.equal(connectionPresentation(state,true,null).warning,true); assert.doesNotMatch(connectionPresentation(state,true,null).text,/تنحفظ|تم الحفظ/)}assert.equal(connectionPresentation(true,true,1).warning,true)});

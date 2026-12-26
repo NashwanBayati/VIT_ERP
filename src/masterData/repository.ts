@@ -1,8 +1,9 @@
 import type { Firestore } from 'firebase/firestore';
+import { boundedDirectSearch, exact, prefix, prefixUpperBound, searchableText, phoneSearchTerms } from '../components/directSearchModel';
 import { getFirebaseDb } from '../firebase';
 import type { FormValues, MasterKind, MasterValues } from './definitions';
 import { definitions, validateMasterForm } from './definitions';
-import { contactRecordMatches, type ContactQuery } from '../contacts/contactModel';
+import { contactRecordMatches, cleanPhone, isPhoneOnlyName, phoneComparisonKey, normalizeDigits, type ContactQuery } from '../contacts/contactModel';
 import { normalizePermissions, type PermissionKey } from '../company/permissions';
 import {
   collection, deleteField, doc, documentId, getDocFromServer, getDocsFromServer, limit,
@@ -49,13 +50,13 @@ export function createMasterDataRepository(db: Firestore, writeEnabled: boolean)
     async list(companyId: string, kind: MasterKind, afterId?: string, options?: { requireLive?: boolean; includeEditorNames?: boolean }): Promise<MasterPage> {
       const base = collection(db, 'companies', companyId, kind);
       const constraints = afterId
-        ? [orderBy(documentId()), startAfter(afterId), limit(pageSize)]
-        : [orderBy(documentId()), limit(pageSize)];
+        ? [orderBy(documentId()), startAfter(afterId), limit(pageSize + 1)]
+        : [orderBy(documentId()), limit(pageSize + 1)];
       const snapshot = await getDocsFromServer(query(base, ...constraints));
       if (options?.requireLive && (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites)) {
         throw new Error('Complete report requires an up-to-date connection');
       }
-      const records = snapshot.docs.map((item) => decode(kind, item.id, item.data()));
+      const records = snapshot.docs.slice(0, pageSize).map((item) => decode(kind, item.id, item.data()));
       if (kind === 'customers' && options?.includeEditorNames !== false) {
         const editorIds = [...new Set(records.map((record) => record.updatedBy).filter((id): id is string => !!id))];
         const editors = await Promise.all(editorIds.map(async (id) => {
@@ -72,7 +73,25 @@ export function createMasterDataRepository(db: Firestore, writeEnabled: boolean)
           if (record.updatedBy) record.editorName = names.get(record.updatedBy) ?? 'غير متاح';
         }
       }
-      return { records, nextId: records.length === pageSize ? records[records.length - 1].id : null };
+      return { records, nextId: snapshot.docs.length > pageSize ? records[records.length - 1].id : null };
+    },
+    async searchDirect(companyId: string, kind: MasterKind, input: string) {
+      const term = searchableText(input);
+      const base = collection(db, 'companies', companyId, kind);
+      const filters = kind === 'warehouses' ? [exact('code', [term, normalizeDigits(term)]), prefix('name', term)]
+        : kind === 'customers' || kind === 'suppliers'
+          ? [...(isPhoneOnlyName(term) ? [exact('phoneNumber', phoneSearchTerms(term, cleanPhone(term), phoneComparisonKey(term)))] : []), prefix('name', term)]
+          : [exact('sku', [term, normalizeDigits(term)]), exact('barcode', [term, normalizeDigits(term)]), prefix('name', term)];
+      return boundedDirectSearch(filters, async (filter, max) => {
+        const upper = prefixUpperBound(filter.values[0]);
+        const constraints = filter.match === 'prefix'
+          ? [where(filter.field, '>=', filter.values[0]), ...(upper ? [where(filter.field, '<', upper)] : []), orderBy(filter.field)]
+          : [where(filter.field, 'in', filter.values)];
+        const snapshot = await getDocsFromServer(query(base, ...constraints, limit(max)));
+          if (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites) throw new Error('Direct search requires a current connection');
+        return snapshot.docs.map(item => { const record = decode(kind, item.id, item.data());
+          return { ...record, editorName: record.updatedBy ? 'غير متاح' : undefined }; });
+      }, row => row.id);
     },
     async findContactRecords(companyId: string, kind: 'customers' | 'suppliers', query: ContactQuery): Promise<MasterRecord[]> {
       if (!query.name?.trim() && !query.phone?.trim()) return [];

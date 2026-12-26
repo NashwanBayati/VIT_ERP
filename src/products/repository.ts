@@ -1,4 +1,6 @@
 import type { Firestore } from 'firebase/firestore';
+import { boundedDirectSearch, exact, prefix, prefixUpperBound, searchableText } from '../components/directSearchModel';
+import { normalizeDigits } from '../contacts/contactModel';
 import { getFirebaseDb } from '../firebase';
 import { barcodeKey, BarcodeConflictError, BarcodeMigrationError } from '../barcode/barcodeModel';
 import { resolveItemType, type ProductInput, validateProduct } from './productModel';
@@ -104,10 +106,10 @@ export function createProductRepository(db: Firestore) {
     async stockAndWarehouses(companyId: string) {
       const [stockSnapshot, warehouseSnapshot] = await Promise.all([
         getDocsFromServer(query(
-          collection(db, 'companies', companyId, 'warehouseStock'), limit(500),
+          collection(db, 'companies', companyId, 'warehouseStock'), limit(501),
         )),
         getDocsFromServer(query(
-          collection(db, 'companies', companyId, 'warehouses'), limit(50),
+          collection(db, 'companies', companyId, 'warehouses'), limit(51),
         )),
       ]);
       const warehouses = warehouseSnapshot.docs
@@ -123,7 +125,8 @@ export function createProductRepository(db: Firestore) {
           ? [{ warehouseId: data.warehouseId, productId: data.productId, quantity: data.quantity }]
           : [];
       });
-      return { warehouses, stock };
+      return { warehouses, stock, complete: stockSnapshot.docs.length <= 500 && warehouseSnapshot.docs.length <= 50
+        && stock.length === stockSnapshot.docs.length };
     },
     async categories(companyId: string): Promise<CategoryRecord[]> {
       const result = await getDocsFromServer(query(
@@ -146,14 +149,14 @@ export function createProductRepository(db: Firestore) {
     async list(companyId: string, afterId?: string, options?: { requireLive?: boolean; includeEditorNames?: boolean }): Promise<{ records: ProductRecord[]; nextId: string | null }> {
       const base = collection(db, 'companies', companyId, 'products');
       const constraints = afterId
-        ? [orderBy(documentId()), startAfter(afterId), limit(50)]
-        : [orderBy(documentId()), limit(50)];
+        ? [orderBy(documentId()), startAfter(afterId), limit(51)]
+        : [orderBy(documentId()), limit(51)];
       const snapshot = await getDocsFromServer(query(base, ...constraints));
       if (options?.requireLive && (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites)) {
         throw new Error('Complete report requires an up-to-date connection');
       }
       const editorIds = new Set<string>();
-      const records = snapshot.docs.map(item => {
+      const records = snapshot.docs.slice(0, 50).map(item => {
         const record = decodeProduct(item.id, item.data());
         if (options?.includeEditorNames !== false && record.updatedBy && !record.updatedBy.includes('/')) editorIds.add(record.updatedBy);
         return record;
@@ -168,7 +171,24 @@ export function createProductRepository(db: Firestore) {
       const result: ProductRecord[] = records.map(({ updatedBy, ...record }) => ({
         ...record, editorName: updatedBy ? names.get(updatedBy) ?? 'غير متاح' : undefined,
       }));
-      return { records: result, nextId: result.length === 50 ? result[result.length - 1].id : null };
+      return { records: result, nextId: snapshot.docs.length > 50 ? result[result.length - 1].id : null };
+    },
+    async searchDirect(companyId: string, input: string) {
+      const term = searchableText(input);
+      const base = collection(db, 'companies', companyId, 'products');
+      return boundedDirectSearch([exact('sku', [term, normalizeDigits(term)]), exact('barcode', [term, normalizeDigits(term)]), prefix('name', term)],
+        async (filter, max) => {
+          const upper = prefixUpperBound(filter.values[0]);
+          const constraints = filter.match === 'prefix'
+            ? [where(filter.field, '>=', filter.values[0]), ...(upper ? [where(filter.field, '<', upper)] : []), orderBy(filter.field)]
+            : [where(filter.field, 'in', filter.values)];
+          const snapshot = await getDocsFromServer(query(base, ...constraints, limit(max)));
+          if (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites) throw new Error('Direct search requires a current connection');
+          return snapshot.docs.map(item => {
+            const { updatedBy, ...record } = decodeProduct(item.id, item.data());
+            return { ...record, editorName: updatedBy ? 'غير متاح' : undefined };
+          });
+        }, row => row.id);
     },
     // The newly saved product may not be in the first document-ID page.
     async getById(companyId: string, id: string): Promise<ProductRecord> {

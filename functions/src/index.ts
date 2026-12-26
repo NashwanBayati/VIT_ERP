@@ -500,3 +500,7 @@ export const verifyWhatsAppPasswordRecovery = onCall(async (request) => {
     return invalid;
   }
 });
+
+// Finance v2 is opt-in per company and fails closed before cutover.
+import { makeFinanceCallable } from './financeCommands';
+export const financialCommand = makeFinanceCallable(db);

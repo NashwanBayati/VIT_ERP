@@ -4,7 +4,10 @@ import { masterDataRepository } from '../masterData/repository';
 import { productRepository } from '../products/repository';
 import { resolveItemType } from '../products/productModel';
 import { baghdadDateKey, parseBaghdadDate, collectPages, snapshotUnitCost } from '../finance/reporting';
+import { boundedDirectSearch, exact, searchableText } from '../components/directSearchModel';
 import { normalizePermissions, type Permissions } from '../company/permissions';
+import { planRecurringExpense, recurrenceFingerprint, type RecurrencePlan, type RecurrenceTemplate } from '../expenses/recurrencePlan';
+import { executeFinanceCommand, acknowledgeFinanceRequest, FinanceCommandError, type FinanceMode, type Tender, type CreditNoteSummary, type FinanceEvent, type FinanceEvents } from '../finance/commandClient';
 import {
   nextExpenseDue, type ExpenseRecurrence,
 } from '../expenses/expensePeriod';
@@ -17,6 +20,11 @@ import {
 export { expensePeriodShare } from '../expenses/expensePeriod';
 export { nextExpenseDue };
 export type { ExpenseRecurrence };
+
+export type SalesBrowseResource = 'customers' | 'warehouses' | 'products' | 'stock' | 'sales';
+export type SalesBrowseCursor = string | { seconds: number; nanoseconds: number; id: string };
+export type SalesBrowseCursors = Partial<Record<SalesBrowseResource, SalesBrowseCursor | null>>;
+export type SalesBrowseOptions = { view?: 'new' | 'invoices' | 'stock' | 'hub'; only?: SalesBrowseResource; after?: SalesBrowseCursor; exact?: string };
 
 export type SalesRole = 'owner' | 'admin' | 'sales' | 'warehouse' | 'accounting' | null;
 
@@ -63,6 +71,9 @@ export type RecentSale = {
   note?: string;
   itemCount: number;
   costComplete?: boolean;
+  financeVersion?: 2; initialPaidAmount?: number; initialRemainingAmount?: number;
+  tenderCashAmount?: number; tenderTransferAmount?: number; creditNote?: CreditNoteSummary;
+  sellerIdentity?: {name:string;logoUrl?:string;publicAddress?:string;publicPhone?:string};
   status: 'posted' | 'returned' | 'cancelled' | 'draft';
   createdAt?: Date;
 };
@@ -118,6 +129,7 @@ export type CreateSaleInput = {
   note?: string;
   // Owner/admin approved selling beyond available stock (negative stock).
   allowStockOverride?: boolean;
+  stockOverrideReason?: string;
 };
 
 export class SalesValidationError extends Error {}
@@ -168,6 +180,42 @@ function memberAccess(data: Record<string, unknown> | undefined) {
   return { role, permissions: normalizePermissions(role ?? undefined, data?.permissions) };
 }
 
+function observedDate(value: unknown): Date | undefined {
+  const date = (value as {toDate?: () => Date} | undefined)?.toDate?.();
+  return date instanceof Date && Number.isFinite(date.getTime()) ? date : undefined;
+}
+
+function financeMetadata(data: Record<string, unknown>): Pick<RecentSale, 'financeVersion'|'initialPaidAmount'|'initialRemainingAmount'|'tenderCashAmount'|'tenderTransferAmount'|'creditNote'|'sellerIdentity'> {
+  const note = typeof data.creditNote === 'object' && data.creditNote !== null ? data.creditNote as Record<string, unknown> : null;
+  const creditNote = note && typeof note.id==='string' && typeof note.saleId==='string' && typeof note.invoiceNumber==='string' && typeof note.creditNumber==='string'
+    && isNonNegativeInteger(note.total) && isNonNegativeInteger(note.receivableCancelled) && isNonNegativeInteger(note.refundDue)
+    && isNonNegativeInteger(note.refundedAmount) && note.refundedAmount <= note.refundDue
+    && note.receivableCancelled + note.refundDue === note.total
+    && ['not_required','pending','partial','completed'].includes(String(note.refundStatus))
+    ? { id:note.id,saleId:note.saleId,invoiceNumber:note.invoiceNumber,creditNumber:note.creditNumber,total:note.total,
+      receivableCancelled:note.receivableCancelled,refundDue:note.refundDue,refundedAmount:note.refundedAmount,
+      refundStatus:note.refundStatus as CreditNoteSummary['refundStatus'],createdAt:observedDate(note.createdAt) } : undefined;
+  const seller = typeof data.sellerIdentity==='object' && data.sellerIdentity!==null ? data.sellerIdentity as Record<string,unknown> : null;
+  return {
+    financeVersion:data.financeVersion===2?2:undefined,
+    initialPaidAmount:isNonNegativeInteger(data.initialPaidAmount)?data.initialPaidAmount:undefined,
+    initialRemainingAmount:isNonNegativeInteger(data.initialRemainingAmount)?data.initialRemainingAmount:undefined,
+    tenderCashAmount:isNonNegativeInteger(data.tenderCashAmount)?data.tenderCashAmount:undefined,
+    tenderTransferAmount:isNonNegativeInteger(data.tenderTransferAmount)?data.tenderTransferAmount:undefined,
+    creditNote,
+    sellerIdentity:seller&&typeof seller.name==='string'?{name:seller.name,...(typeof seller.logoUrl==='string'?{logoUrl:seller.logoUrl}:{}),...(typeof seller.publicAddress==='string'?{publicAddress:seller.publicAddress}:{}),...(typeof seller.publicPhone==='string'?{publicPhone:seller.publicPhone}:{})}:undefined,
+  };
+}
+
+function decodeRecurrence(id:string,data:Record<string,unknown>|undefined):RecurrenceTemplate {
+  const start=observedDate(data?.startDate);
+  if(!data||typeof data.title!=='string'||!isNonNegativeInteger(data.amount)||data.amount<=0||!start||data.recurringFrom||
+    !['daily','weekly','monthly','yearly','custom'].includes(String(data.recurrence)))throw new SalesValidationError('المصروف المتكرر غير متاح.');
+  return {id,title:data.title,amount:data.amount,category:typeof data.category==='string'?data.category:'عام',
+    note:typeof data.note==='string'?data.note:'',recurrence:data.recurrence as ExpenseRecurrence,
+    intervalDays:typeof data.intervalDays==='number'?data.intervalDays:undefined,startDate:start};
+}
+
 export function createSalesRepository(db: Firestore) {
   const company = (companyId: string) => ['companies', companyId] as const;
   const completeDocs = (base: CollectionReference<DocumentData>) => collectPages(async (after) => {
@@ -180,6 +228,51 @@ export function createSalesRepository(db: Firestore) {
   });
 
   return {
+    newFinanceRequestId(companyId: string): string {
+      return doc(collection(db, ...company(companyId), 'financeCommands')).id;
+    },
+    async financeMode(companyId: string): Promise<FinanceMode> {
+      // Read from the server before writes; neither a stale local cache nor
+      // unknown configuration should permit fallback to client mutations.
+      const snapshot = await getDocFromServer(doc(db, ...company(companyId), 'financeControl', 'config'));
+      if (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites) {
+        throw new SalesValidationError('تحقق من الاتصال قبل تنفيذ المعاملات المالية.');
+      }
+      if (!snapshot.exists() || snapshot.data().mode === 'legacy') return 'legacy';
+      if (snapshot.data().mode === 'server-v2') return 'server-v2';
+      throw new SalesValidationError('إعداد المعاملات المالية غير معروف؛ تواصل مع الإدارة.');
+    },
+    async confirmedFinanceSale(companyId:string,saleId:string):Promise<SavedInvoice>{
+      const snapshot=await getDocFromServer(doc(db,...company(companyId),'sales',saleId));
+      if(!snapshot.exists()||snapshot.metadata.fromCache||snapshot.metadata.hasPendingWrites) {
+        throw new FinanceCommandError('تم إرسال الطلب لكن لم يتم تأكيد قراءة الفاتورة. أعد المحاولة بنفس رقم الطلب.', true);
+      }
+      const d=snapshot.data();
+      if(typeof d.invoiceNumber!=='string'||!isNonNegativeInteger(d.subtotal)||!isNonNegativeInteger(d.discount)||!isNonNegativeInteger(d.total)||!isNonNegativeInteger(d.paidAmount)||!isNonNegativeInteger(d.remainingAmount)||!Array.isArray(d.items)) {
+        throw new FinanceCommandError('الفاتورة المسجلة تحتاج مراجعة.',true);
+      }
+      return {id:snapshot.id,invoiceNumber:d.invoiceNumber,customerId:typeof d.customerId==='string'?d.customerId:undefined,
+        customerName:typeof d.customerName==='string'?d.customerName:'بدون عميل مسجل',customerPhone:typeof d.customerPhone==='string'?d.customerPhone:undefined,
+        dueDate:observedDate(d.dueDate),invoiceDate:observedDate(d.invoiceDate),warehouseName:typeof d.warehouseName==='string'?d.warehouseName:'',
+        items:d.items as InvoiceItem[],subtotal:d.subtotal,discount:d.discount,total:d.total,paidAmount:d.paidAmount,remainingAmount:d.remainingAmount,
+        paymentMethod:d.paymentMethod==='transfer'||d.paymentMethod==='debt'?d.paymentMethod:'cash',note:typeof d.note==='string'?d.note:undefined,
+        itemCount:d.items.length,status:d.status==='returned'?'returned':'posted',createdAt:observedDate(d.createdAt),...financeMetadata(d)};
+    },
+    async loadFinanceEvents(companyId:string):Promise<FinanceEvents>{
+      const [payments,refunds,config]=await Promise.all([
+        completeDocs(collection(db,...company(companyId),'payments')),
+        completeDocs(collection(db,...company(companyId),'refunds')),
+        getDocFromServer(doc(db,...company(companyId),'financeControl','config')),
+      ]);
+      if(config.metadata.fromCache||config.metadata.hasPendingWrites)throw new Error('Finance events require an up-to-date connection');
+      const decode = (data:Record<string,unknown>):FinanceEvent=>{
+        const createdAt=observedDate(data.createdAt);
+        if(!createdAt||!isNonNegativeInteger(data.amount)||data.amount<=0)throw new Error('Incomplete payment history');
+        return {amount:data.amount,method:data.financeVersion===2&&(data.method==='cash'||data.method==='transfer')?data.method:'unknown',createdAt};
+      };
+      return {payments:payments.map(x=>decode(x.data())),refunds:refunds.map(x=>decode(x.data())),
+        activatedAt:config.exists()&&config.data().mode==='server-v2'?observedDate(config.data().activatedAt):undefined};
+    },
     async role(companyId: string, userId: string): Promise<SalesRole> {
       const member = await getDocFromServer(doc(db, ...company(companyId), 'members', userId));
       return roleOf(member.data());
@@ -190,26 +283,72 @@ export function createSalesRepository(db: Firestore) {
       return memberAccess(member.data());
     },
 
-    async load(companyId: string, userId?: string, complete = false) {
+    async load(companyId: string, userId?: string, complete = false, browse?: SalesBrowseOptions) {
       const live = { requireLive: true, includeEditorNames: false };
-      const [access, customersPage, warehousesPage, productsPage, stockDocs, saleDocs, sequence] =
-        await Promise.all([
-          userId ? this.access(companyId, userId) : Promise.resolve(null),
-          complete ? collectPages((after) => masterDataRepository().list(companyId, 'customers', after, live)).then((records) => ({ records }))
-            : masterDataRepository().list(companyId, 'customers'),
-          complete ? collectPages((after) => masterDataRepository().list(companyId, 'warehouses', after, live)).then((records) => ({ records }))
-            : masterDataRepository().list(companyId, 'warehouses'),
-          complete ? collectPages((after) => productRepository().list(companyId, after, live)).then((records) => ({ records }))
-            : productRepository().list(companyId),
-          complete ? completeDocs(collection(db, ...company(companyId), 'warehouseStock'))
-            : getDocsFromServer(query(collection(db, ...company(companyId), 'warehouseStock'), limit(500))).then((page) => page.docs),
-          complete ? completeDocs(collection(db, ...company(companyId), 'sales'))
-            : getDocsFromServer(query(collection(db, ...company(companyId), 'sales'),
-                orderBy('createdAt', 'desc'), limit(50))).then((page) => page.docs),
-          // Expected next invoice number for display only; not reserved.
-          getDocFromServer(doc(db, ...company(companyId), 'sequences', 'sales'))
-            .catch(() => null),
-        ]);
+      const access = userId ? await this.access(companyId, userId) : null;
+      const canReadSales = !access || !!(access.permissions.sales || access.permissions.dashboard);
+      const canReadInventory = !access || !!(access.permissions.inventory || access.permissions.sales || access.permissions.dashboard);
+      if (complete && access && !canReadSales) throw new SalesValidationError('صلاحية التقارير غير متاحة.');
+      const includes = (resource: SalesBrowseResource) => {
+        if (complete) return true;
+        if (browse?.only) return browse.only === resource;
+        if (browse?.view === 'stock') return resource === 'stock' || resource === 'warehouses' || resource === 'products';
+        if (browse?.view === 'new') return resource !== 'sales' && resource !== 'stock';
+        if (browse?.view === 'invoices') return resource === 'sales';
+        return true;
+      };
+      const afterId = typeof browse?.after === 'string' ? browse.after : undefined;
+      const empty = { records: [], nextId: null };
+      const salePage = async () => {
+        const base = collection(db, ...company(companyId), 'sales');
+        if (complete) return { docs: await completeDocs(base), next: null };
+        if (browse?.exact) {
+          const term = searchableText(browse.exact);
+          const number = /^\d+$/.test(term) ? `INV-${term}` : term.toUpperCase();
+          const matched = await boundedDirectSearch([
+            exact('invoiceNumber', [number]),
+            exact('customerName', term === 'بدون عميل مسجل' ? ['بدون عميل مسجل', 'زبون نقدي', 'بدون عميل'] : [term]),
+          ], async (filter, max) => {
+            const page = await getDocsFromServer(query(base, where(filter.field, 'in', filter.values), limit(max)));
+            if (page.metadata.fromCache || page.metadata.hasPendingWrites) throw new Error('Direct search requires a current connection');
+            return page.docs;
+          }, row => row.id);
+          return { docs: matched.records, next: null };
+        }
+        const cursor = typeof browse?.after === 'object' ? browse.after : undefined;
+        const page = await getDocsFromServer(query(base, orderBy('createdAt', 'desc'), orderBy(documentId(), 'desc'),
+          ...(cursor ? [startAfter(new Timestamp(cursor.seconds, cursor.nanoseconds), cursor.id)] : []), limit(50)));
+        if (page.metadata.fromCache || page.metadata.hasPendingWrites) throw new SalesValidationError('لا يمكن تأكيد قائمة الفواتير دون اتصال حديث.');
+        const last = page.docs[page.size - 1];
+        const stamp = last?.data().createdAt;
+        const next = page.size === 50 && Number.isInteger(stamp?.seconds) && Number.isInteger(stamp?.nanoseconds)
+          ? { seconds: stamp.seconds as number, nanoseconds: stamp.nanoseconds as number, id: last.id } : null;
+        return { docs: page.docs, next };
+      };
+      const stockPage = async () => {
+        const base = collection(db, ...company(companyId), 'warehouseStock');
+        if (complete) return { docs: await completeDocs(base), next: null };
+        const page = await getDocsFromServer(query(base, orderBy(documentId()), ...(afterId ? [startAfter(afterId)] : []), limit(100)));
+        if (page.metadata.fromCache || page.metadata.hasPendingWrites) throw new SalesValidationError('لا يمكن تأكيد قائمة المخزون دون اتصال حديث.');
+        return { docs: page.docs, next: page.size === 100 ? page.docs[page.size - 1].id : null };
+      };
+      const [customersPage, warehousesPage, productsPage, stockResult, salesResult, sequence] = await Promise.all([
+        includes('customers') && canReadSales ? (complete
+          ? collectPages((after) => masterDataRepository().list(companyId, 'customers', after, live)).then((records) => ({ records, nextId: null }))
+          : masterDataRepository().list(companyId, 'customers', afterId, live)) : Promise.resolve(empty),
+        includes('warehouses') && canReadInventory ? (complete
+          ? collectPages((after) => masterDataRepository().list(companyId, 'warehouses', after, live)).then((records) => ({ records, nextId: null }))
+          : masterDataRepository().list(companyId, 'warehouses', afterId, live)) : Promise.resolve(empty),
+        includes('products') && canReadInventory ? (complete
+          ? collectPages((after) => productRepository().list(companyId, after, live)).then((records) => ({ records, nextId: null }))
+          : productRepository().list(companyId, afterId, live)) : Promise.resolve(empty),
+        includes('stock') && canReadInventory ? stockPage() : Promise.resolve({ docs: [], next: null }),
+        includes('sales') && canReadSales ? salePage() : Promise.resolve({ docs: [], next: null }),
+        (!browse || browse.view === 'new') && !browse?.only && canReadSales
+          ? getDocFromServer(doc(db, ...company(companyId), 'sequences', 'sales')).catch(() => null) : Promise.resolve(null),
+      ]);
+      const stockDocs = stockResult.docs;
+      const saleDocs = salesResult.docs;
 
       const stock: StockBalance[] = [];
       for (const item of stockDocs) {
@@ -279,7 +418,8 @@ export function createSalesRepository(db: Firestore) {
           id: item.id,
           invoiceNumber: data.invoiceNumber,
           customerId: typeof data.customerId === 'string' ? data.customerId : undefined,
-          customerName: typeof data.customerName === 'string' ? data.customerName : 'بدون عميل',
+          customerName: typeof data.customerId === 'string' && typeof data.customerName === 'string' ? data.customerName
+            : 'بدون عميل مسجل',
           dueDate: typeof dueDate?.toDate === 'function' ? dueDate.toDate() : undefined,
           invoiceDate: typeof invoiceDate?.toDate === 'function' ? invoiceDate.toDate() : undefined,
           customerPhone: typeof data.customerPhone === 'string' ? data.customerPhone : undefined,
@@ -297,6 +437,7 @@ export function createSalesRepository(db: Firestore) {
           costComplete: Array.isArray(data.items) && data.items.length === items.length,
           status: data.status === 'returned' || data.status === 'cancelled' || data.status === 'draft' ? data.status : 'posted',
           createdAt: typeof createdAt?.toDate === 'function' ? createdAt.toDate() : undefined,
+          ...financeMetadata(data),
         });
       }
 
@@ -309,6 +450,8 @@ export function createSalesRepository(db: Firestore) {
         products: complete ? productsPage.records : productsPage.records.filter((record) => record.input.status === 'active'),
         stock,
         sales,
+        cursors: { customers: customersPage.nextId, warehouses: warehousesPage.nextId, products: productsPage.nextId,
+          stock: stockResult.next, sales: salesResult.next } as SalesBrowseCursors,
         nextInvoiceNumber: (() => {
           const last = sequence?.exists() ? sequence.data().lastNumber : 999;
           return Number.isSafeInteger(last) && last >= 999 ? `INV-${last + 1}` : null;
@@ -316,11 +459,30 @@ export function createSalesRepository(db: Firestore) {
       };
     },
 
+    // Read a selected product's complete stock separately. Browsing a limited
+    // inventory page must never imply an absent balance is actually zero.
+    async stockForProduct(companyId: string, productId: string): Promise<StockBalance[]> {
+      const base = collection(db, ...company(companyId), 'warehouseStock');
+      const page = await getDocsFromServer(query(base, where('productId', '==', productId), limit(501)));
+      if (page.metadata.fromCache || page.metadata.hasPendingWrites) throw new SalesValidationError('لا يمكن تأكيد رصيد الصنف دون اتصال حديث.');
+      if (page.size > 500) throw new SalesValidationError('أرصدة هذا الصنف كثيرة جداً. اختر المخزن وتحقق من الرصيد.');
+      return page.docs.map(item => {
+        const data = item.data();
+        if (typeof data.warehouseId !== 'string' || typeof data.quantity !== 'number' || !Number.isSafeInteger(data.quantity)) {
+          throw new SalesValidationError('رصيد الصنف غير مكتمل. حدّث البيانات قبل البيع.');
+        }
+        return { id: item.id, productId, warehouseId: data.warehouseId, quantity: data.quantity };
+      });
+    },
     async addStock(
       companyId: string,
       userId: string,
-      input: { warehouseId: string; productId: string; quantity: number },
+      input: { warehouseId: string; productId: string; quantity: number; requestId?:string },
     ): Promise<number> {
+      if(await this.financeMode(companyId)==='server-v2') {
+        const result=await executeFinanceCommand<{quantity:number}>({companyId,requestId:input.requestId??this.newFinanceRequestId(companyId),kind:'stock',warehouseId:input.warehouseId,productId:input.productId,quantity:input.quantity});
+        return result.quantity;
+      }
       if (!input.warehouseId || !input.productId) {
         throw new SalesValidationError('اختر المخزن والمنتج أولاً.');
       }
@@ -355,7 +517,7 @@ export function createSalesRepository(db: Firestore) {
           throw new SalesValidationError('الخدمات بدون مخزون ولا يمكن إدخال كمية لها.');
         }
         const current = stock.exists() ? stock.data().quantity : 0;
-        if (!isNonNegativeInteger(current)) throw new Error('Invalid stock balance');
+        if (typeof current !== 'number' || !Number.isSafeInteger(current)) throw new Error('Invalid stock balance');
         const next = current + input.quantity;
         if (!Number.isSafeInteger(next)) throw new SalesValidationError('الكمية كبيرة جداً.');
         transaction.set(stockRef, {
@@ -382,20 +544,25 @@ export function createSalesRepository(db: Firestore) {
       companyId: string,
       userId: string,
       input: CreateSaleInput,
-      options?: { fixedSaleId?: string; createdByName?: string; customerName?: string;
+      options?: { fixedSaleId?: string; requestId?:string; createdByName?: string; customerName?: string;
         warehouseName?: string; itemsSnapshot?: InvoiceItem[]; total?: number },
     ): Promise<SavedInvoice> {
-      if (!options?.fixedSaleId && browserOffline()) {
-        return this.queueSale(companyId, userId, input, options);
+      if (browserOffline()) throw new SalesValidationError('الاتصال غير متاح. لم يتم ترحيل الفاتورة. احتفظ بالمسودة وأعد المحاولة عند الاتصال.');
+      const mode=await this.financeMode(companyId);
+      if(mode==='server-v2') {
+        const requestId=options?.requestId??options?.fixedSaleId??this.newFinanceRequestId(companyId);
+        if(input.allowStockOverride&&!input.stockOverrideReason?.trim())throw new SalesValidationError('اكتب سبب تجاوز المخزون بعد موافقة المدير.');
+        const result=await executeFinanceCommand<{saleId:string}>({companyId,requestId,kind:'sale',warehouseId:input.warehouseId,
+          customerId:input.customerId,items:input.items.filter(i=>i.quantity>0),discount:input.discount,paidAmount:input.paidAmount,
+          invoiceDate:baghdadDateKey(input.invoiceDate??new Date()),dueDate:input.dueDate?baghdadDateKey(input.dueDate):undefined,
+          paymentMethod:input.paymentMethod??'cash',note:input.note,stockOverrideReason:input.allowStockOverride?input.stockOverrideReason:undefined});
+        const invoice=await this.confirmedFinanceSale(companyId,result.saleId);
+        await acknowledgeFinanceRequest(companyId,result.saleId);
+        return invoice;
       }
-      try {
-        return await this.postSale(companyId, userId, input, options?.fixedSaleId);
-      } catch (error) {
-        if (!options?.fixedSaleId && isOfflineError(error)) {
-          return this.queueSale(companyId, userId, input, options);
-        }
-        throw error;
-      }
+      // A transport failure may happen after a commit. Never invent a second
+      // queue entry; callers should reuse the same request ID and reconcile.
+      return this.postSale(companyId,userId,input,options?.fixedSaleId??options?.requestId);
     },
 
     async queueSale(
@@ -407,15 +574,16 @@ export function createSalesRepository(db: Firestore) {
       const tempNumber = `TMP-${ref.id.slice(0, 6).toUpperCase()}`;
       const invoiceDate = parseBaghdadDate(baghdadDateKey(input.invoiceDate ?? new Date()))!;
       const items = input.items.filter((item) => item.quantity > 0);
-      // Fire-and-forget: with offline persistence the write is stored on the
-      // device immediately and syncs to Firebase when the network returns.
-      void setDoc(ref, {
+      if (browserOffline()) throw new SalesValidationError('الاتصال غير متاح. لم يتم حفظ المسودة بالخادم.');
+      if (await this.financeMode(companyId)!=='legacy') throw new SalesValidationError('الترحيل الآمن يحتاج اتصالاً بالخادم.');
+      // A queue document is not a posted invoice. Only report an acknowledged draft.
+      await setDoc(ref, {
         status: 'pending',
         tempNumber,
         warehouseId: input.warehouseId,
         warehouseName: options?.warehouseName ?? '',
         ...(input.customerId ? { customerId: input.customerId } : {}),
-        customerName: options?.customerName ?? 'زبون نقدي',
+        customerName: options?.customerName ?? 'بدون عميل مسجل',
         items,
         itemsSnapshot: options?.itemsSnapshot ?? [],
         discount: input.discount,
@@ -431,13 +599,13 @@ export function createSalesRepository(db: Firestore) {
         clientCreatedAt: Date.now(),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      }).catch(() => undefined);
+      });
       const snapshot = options?.itemsSnapshot ?? [];
       const subtotal = snapshot.reduce((sum, item) => sum + item.total, 0);
       const total = options?.total ?? Math.max(0, subtotal - input.discount);
       return {
         id: ref.id, invoiceNumber: tempNumber, customerId: input.customerId,
-        customerName: options?.customerName ?? 'زبون نقدي',
+        customerName: options?.customerName ?? 'بدون عميل مسجل',
         dueDate: input.dueDate, invoiceDate, warehouseName: options?.warehouseName ?? '',
         items: snapshot, subtotal, discount: input.discount, total,
         paidAmount: Math.min(input.paidAmount, total), remainingAmount: Math.max(0, total - input.paidAmount),
@@ -452,6 +620,7 @@ export function createSalesRepository(db: Firestore) {
       input: CreateSaleInput,
       fixedSaleId?: string,
     ): Promise<SavedInvoice> {
+      if(await this.financeMode(companyId)!=='legacy')throw new SalesValidationError('استخدم أمر الترحيل الآمن.');
       if (!input.warehouseId) throw new SalesValidationError('اختر المخزن أولاً.');
       const items = input.items.filter((item) => item.quantity > 0);
       if (items.length === 0) throw new SalesValidationError('أضف منتجاً واحداً على الأقل إلى الفاتورة.');
@@ -493,11 +662,12 @@ export function createSalesRepository(db: Firestore) {
       const movementRefs = items.map(() => doc(collection(db, ...company(companyId), 'inventoryMovements')));
 
       return runTransaction(db, async (transaction) => {
-        const [member, warehouse, customer, sequence, ...rest] = await Promise.all([
+        const [member, warehouse, customer, sequence, existing, ...rest] = await Promise.all([
           transaction.get(memberRef),
           transaction.get(warehouseRef),
           customerRef ? transaction.get(customerRef) : Promise.resolve(null),
           transaction.get(sequenceRef),
+          transaction.get(saleRef),
           ...productRefs.map((ref) => transaction.get(ref)),
           ...stockRefs.map((ref) => transaction.get(ref)),
         ]);
@@ -507,6 +677,7 @@ export function createSalesRepository(db: Firestore) {
         if (!canSell(...Object.values(memberAccess(member.data())) as [SalesRole, Permissions])) {
           throw new SalesValidationError('صلاحيتك لا تتيح إنشاء فواتير البيع.');
         }
+        if (existing.exists()) throw new FinanceCommandError('رقم الفاتورة موجود بالفعل. لا تنشئ نسخة جديدة؛ تحقق من الفواتير المسجلة.',true);
         if (!warehouse.exists() || warehouse.data().status !== 'active') {
           throw new SalesValidationError('المخزن المختار غير متاح.');
         }
@@ -573,8 +744,8 @@ export function createSalesRepository(db: Firestore) {
         }
         if (discount > subtotal) throw new SalesValidationError('الخصم أكبر من إجمالي الفاتورة.');
         const total = subtotal - discount;
-        // Any amount above the total is not recorded; paid is capped.
-        const paidPortion = Math.min(paidAmount, total);
+        if(paidAmount>total)throw new SalesValidationError('المبلغ المدفوع أكبر من إجمالي الفاتورة.');
+        const paidPortion = paidAmount;
         const remainingAmount = total - paidPortion;
         if (remainingAmount > 0 && !input.customerId) {
           throw new SalesValidationError('البيع الآجل يحتاج اختيار عميل.');
@@ -591,7 +762,7 @@ export function createSalesRepository(db: Firestore) {
         const invoiceNumber = `INV-${next}`;
         const customerName = customer?.exists() && typeof customer.data().name === 'string'
           ? customer.data().name
-          : 'زبون نقدي';
+          : 'بدون عميل مسجل';
         const customerPhone = customer?.exists() && typeof customer.data().phoneNumber === 'string'
           ? customer.data().phoneNumber
           : undefined;
@@ -622,6 +793,7 @@ export function createSalesRepository(db: Firestore) {
             ? {
               stockOverrideApproved: true,
               stockOverrideBy: String(member.data()?.displayName ?? userId),
+              ...(input.stockOverrideReason?.trim()?{stockOverrideReason:input.stockOverrideReason.trim().slice(0,300)}:{}),
             }
             : {}),
           cashAmount: paidPortion,
@@ -705,13 +877,18 @@ export function createSalesRepository(db: Firestore) {
     // server stock; a later one that no longer fits becomes a visible
     // conflict for the manager instead of negative stock or silent loss.
     // Sale document id equals the pending id, so retries never duplicate.
-    async processPending(companyId: string, userId: string): Promise<void> {
-      if (browserOffline()) return;
-      const snapshot = await getDocsFromServer(query(
-        collection(db, ...company(companyId), 'pendingSales'),
-        where('status', '==', 'pending'), orderBy('clientCreatedAt', 'asc'), limit(20),
-      ));
-      for (const entry of snapshot.docs) {
+    async processPending(companyId: string, userId: string, options?: { saleId?: string; includePayments?: boolean }): Promise<void> {
+      // No automatic startup mutations. Explicit review is required, and
+      // reconciling one invoice never writes any other invoices/payments.
+      if (!options?.saleId && !options?.includePayments) throw new SalesValidationError('اختر معاملة قديمة محددة للمراجعة.');
+      if (browserOffline() || await this.financeMode(companyId)!=='legacy') throw new SalesValidationError('المعاملات القديمة تتطلب اتصالاً ونظاماً مالياً قديماً؛ راجع الإدارة.');
+      const access = await this.access(companyId, userId);
+      if (access.role !== 'owner' && access.role !== 'admin') throw new SalesValidationError('مراجعة المعاملات القديمة تحتاج صلاحية المدير.');
+      const entries = options.saleId
+        ? [await getDocFromServer(doc(db, ...company(companyId), 'pendingSales', options.saleId))]
+        : [];
+      for (const entry of entries) {
+        if (!entry.exists() || !['pending','conflict'].includes(entry.data()?.status)) throw new SalesValidationError('الفاتورة المعلقة غير متاحة.');
         const data = entry.data();
         const pendingRef = doc(db, ...company(companyId), 'pendingSales', entry.id);
         const existing = await getDocFromServer(
@@ -746,6 +923,8 @@ export function createSalesRepository(db: Firestore) {
           });
         } catch (error) {
           if (isOfflineError(error)) return; // still offline: keep queue order
+          const raced=await getDocFromServer(doc(db,...company(companyId),'sales',entry.id));
+          if(raced.exists()){await updateDoc(pendingRef,{status:'posted',invoiceNumber:String(raced.data().invoiceNumber??''),updatedAt:serverTimestamp()});continue;}
           const conflict = error instanceof StockConflictError ? error : null;
           await updateDoc(pendingRef, {
             status: 'conflict',
@@ -759,7 +938,8 @@ export function createSalesRepository(db: Firestore) {
           });
         }
       }
-      // Queued offline payments, oldest first.
+      // Payments are a separate reviewed reconciliation, never part of a sale retry.
+      if (!options.includePayments || options.saleId) return;
       const payments = await getDocsFromServer(query(
         collection(db, ...company(companyId), 'pendingPayments'),
         where('status', '==', 'pending'), orderBy('clientCreatedAt', 'asc'), limit(20),
@@ -785,20 +965,23 @@ export function createSalesRepository(db: Firestore) {
     },
 
     async cancelPending(companyId: string, pendingId: string): Promise<void> {
+      if (await this.financeMode(companyId)!=='legacy') throw new SalesValidationError('المعاملات القديمة مقفلة بعد التفعيل؛ راجع الإدارة.');
       await updateDoc(doc(db, ...company(companyId), 'pendingSales', pendingId), {
         status: 'cancelled', updatedAt: serverTimestamp(),
       });
     },
 
     async retryPending(companyId: string, pendingId: string): Promise<void> {
+      if (await this.financeMode(companyId)!=='legacy') throw new SalesValidationError('المعاملات القديمة مقفلة بعد التفعيل؛ راجع الإدارة.');
       await updateDoc(doc(db, ...company(companyId), 'pendingSales', pendingId), {
         status: 'pending', updatedAt: serverTimestamp(),
       });
     },
 
     async setDueDate(
-      companyId: string, userId: string, saleId: string, dueDate: Date | null,
+      companyId: string, userId: string, saleId: string, dueDate: Date | null, requestId?:string,
     ): Promise<void> {
+      if(await this.financeMode(companyId)==='server-v2'){await executeFinanceCommand({companyId,requestId:requestId??this.newFinanceRequestId(companyId),kind:'dueDate',saleId,dueDate:dueDate?baghdadDateKey(dueDate):null});return;}
       void userId; // permission enforced by Firestore rules (canSell)
       await updateDoc(doc(db, ...company(companyId), 'sales', saleId), {
         dueDate: dueDate ? Timestamp.fromDate(dueDate) : deleteField(),
@@ -858,7 +1041,7 @@ export function createSalesRepository(db: Firestore) {
       if (role !== 'owner' && role !== 'admin' && !permissions.expenses) {
         throw new SalesValidationError('صلاحيتك لا تتيح تسجيل المصروفات.');
       }
-      // Plain setDoc queues in the offline cache and syncs on reconnect.
+      if(browserOffline())throw new SalesValidationError('الاتصال غير متاح ولم يتم تسجيل المصروف.');
       const recurrence = input.recurrence ?? 'once';
       const intervalDays = recurrence === 'custom' ? input.intervalDays : undefined;
       if (recurrence === 'custom' && (!intervalDays || !Number.isSafeInteger(intervalDays) || intervalDays < 1)) {
@@ -878,7 +1061,7 @@ export function createSalesRepository(db: Firestore) {
         startDate: recurrence === 'once' ? undefined : startDate,
         occurrenceDate: startDate,
       };
-      void setDoc(expenseRef, {
+      await setDoc(expenseRef, {
         title: record.title,
         amount: record.amount,
         category: record.category,
@@ -890,7 +1073,7 @@ export function createSalesRepository(db: Firestore) {
         createdBy: userId,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      }).catch(() => undefined);
+      });
       // Return the saved record so the screen updates totals immediately,
       // instead of lagging one reload behind the server query.
       return record;
@@ -946,68 +1129,64 @@ export function createSalesRepository(db: Firestore) {
       return record;
     },
 
-    // Generate due occurrences of recurring expenses (rent, AI subscription,
-    // owner-defined interval). Occurrence ids are deterministic, so opening
-    // the screen twice never duplicates an occurrence.
-    async processRecurringExpenses(companyId: string, userId: string, expenses: ExpenseRecord[]): Promise<number> {
-      const today = baghdadDateKey(new Date());
-      const known = new Set(expenses.map((expense) => expense.id));
-      let created = 0;
-      for (const template of expenses) {
-        if (template.recurrence === 'once' || template.recurringFrom || !template.startDate) continue;
-        for (let step = 1; step <= 60; step += 1) {
-          const due = nextExpenseDue(template.startDate, template.recurrence, template.intervalDays ?? 0, step);
-          if (baghdadDateKey(due) > today) break;
-          const occurrenceId = `${template.id}_${baghdadDateKey(due).replace(/-/g, '')}`;
-          if (known.has(occurrenceId)) continue;
-          try {
-            await setDoc(doc(db, ...company(companyId), 'expenses', occurrenceId), {
-              title: template.title, amount: template.amount, category: template.category,
-              note: template.note, recurrence: 'once', recurringFrom: template.id,
-              occurrenceDate: Timestamp.fromDate(due),
-              createdBy: userId, createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
-            });
-            created += 1;
-          } catch { /* no expenses permission or already exists: skip */ }
+    /** Review one recurring expense template and only then confirm a bounded
+      * set of due, deterministic occurrence IDs. No writes on navigation. */
+    async previewRecurringExpense(companyId: string, templateId: string): Promise<RecurrencePlan> {
+      const base = collection(db, ...company(companyId), 'expenses');
+      const [template, known] = await Promise.all([
+        getDocFromServer(doc(base, templateId)),
+        getDocsFromServer(query(base, where('recurringFrom','==',templateId))),
+      ]);
+      if (template.metadata.fromCache || template.metadata.hasPendingWrites || known.metadata.fromCache || known.metadata.hasPendingWrites)
+        throw new SalesValidationError('يلزم اتصال مباشر لمراجعة المصروف المتكرر.');
+      return planRecurringExpense(decodeRecurrence(templateId,template.data()), new Set(known.docs.map(row=>row.id)));
+    },
+    async confirmRecurringExpense(companyId:string,userId:string,plan:RecurrencePlan):Promise<number>{
+      if(!plan.pending.length||plan.pending.length>60)throw new SalesValidationError('لا توجد دفعة مستحقة مؤكدة.');
+      const base=collection(db,...company(companyId),'expenses');
+      return runTransaction(db,async tx=>{
+        const template=decodeRecurrence(plan.template.id,(await tx.get(doc(base,plan.template.id))).data());
+        if(recurrenceFingerprint(template)!==recurrenceFingerprint(plan.template))throw new SalesValidationError('تغيّر المصروف؛ راجعه من جديد.');
+        const steps=new Set<number>(),today=baghdadDateKey(new Date());
+        for(const row of plan.pending){
+          if(!Number.isSafeInteger(row.step)||row.step<1||row.step>10000||steps.has(row.step))throw new SalesValidationError('خطة التكرار غير صالحة.');
+          steps.add(row.step);
+          const date=baghdadDateKey(nextExpenseDue(template.startDate,template.recurrence,template.intervalDays??0,row.step));
+          if(date!==row.date||date>today||row.id!==template.id+'_'+date.replace(/-/g,''))throw new SalesValidationError('تاريخ التكرار أو معرّفه غير صالح.');
         }
-      }
-      return created;
+        const refs=plan.pending.map(row=>doc(base,row.id));
+        const old=await Promise.all(refs.map(ref=>tx.get(ref)));
+        let count=0;
+        plan.pending.forEach((row,index)=>{
+          if(old[index].exists())return;
+          tx.set(refs[index],{title:template.title,amount:template.amount,category:template.category,note:template.note,recurrence:'once',
+            recurringFrom:template.id,occurrenceDate:Timestamp.fromDate(parseBaghdadDate(row.date)!),createdBy:userId,
+            createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
+          count++;
+        });
+        return count;
+      });
     },
 
     async receivePayment(
       companyId: string, userId: string, saleId: string, amount: number,
+      method:Tender='cash', requestId?:string,
     ): Promise<'posted' | 'queued'> {
-      if (!isNonNegativeInteger(amount) || amount <= 0) {
-        throw new SalesValidationError('أدخل مبلغ دفعة صحيحاً أكبر من صفر.');
+      if (!isNonNegativeInteger(amount) || amount <= 0) throw new SalesValidationError('أدخل مبلغ دفعة صحيحاً أكبر من صفر.');
+      if (browserOffline()) throw new SalesValidationError('الاتصال غير متاح. لم يتم ترحيل الدفعة.');
+      if(await this.financeMode(companyId)==='server-v2'){
+        await executeFinanceCommand({companyId,requestId:requestId??this.newFinanceRequestId(companyId),kind:'collect',saleId,amount,method});return 'posted';
       }
-      if (browserOffline()) {
-        void setDoc(doc(collection(db, ...company(companyId), 'pendingPayments')), {
-          status: 'pending', saleId, amount, createdBy: userId,
-          clientCreatedAt: Date.now(),
-          createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
-        }).catch(() => undefined);
-        return 'queued';
-      }
-      try {
-        await this.postPayment(companyId, userId, saleId, amount);
-        return 'posted';
-      } catch (error) {
-        if (isOfflineError(error)) {
-          void setDoc(doc(collection(db, ...company(companyId), 'pendingPayments')), {
-            status: 'pending', saleId, amount, createdBy: userId,
-            clientCreatedAt: Date.now(),
-            createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
-          }).catch(() => undefined);
-          return 'queued';
-        }
-        throw error;
-      }
+      await this.postPayment(companyId,userId,saleId,amount,requestId,method);
+      return 'posted';
     },
 
     async postPayment(
       companyId: string, userId: string, saleId: string, amount: number,
-      fixedPaymentId?: string,
+      fixedPaymentId?: string, method:Tender='cash',
     ): Promise<void> {
+      if(await this.financeMode(companyId)!=='legacy')throw new SalesValidationError('استخدم أمر تسجيل الدفعة الآمن.');
+      if(method!=='cash'&&method!=='transfer')throw new SalesValidationError('طريقة الدفعة غير صالحة.');
       if (!isNonNegativeInteger(amount) || amount <= 0) {
         throw new SalesValidationError('أدخل مبلغ دفعة صحيحاً أكبر من صفر.');
       }
@@ -1021,10 +1200,10 @@ export function createSalesRepository(db: Firestore) {
           transaction.get(memberRef), transaction.get(saleRef),
           fixedPaymentId ? transaction.get(paymentRef) : Promise.resolve(null),
         ]);
-        if (existingPayment?.exists()) return; // already applied: no duplicate
         if (!canSell(...Object.values(memberAccess(member.data())) as [SalesRole, Permissions])) {
           throw new SalesValidationError('صلاحيتك لا تتيح تسجيل الدفعات.');
         }
+        if(existingPayment?.exists()){const p=existingPayment.data();if(p.saleId===saleId&&p.amount===amount&&p.method===method)return;throw new SalesValidationError('رقم الدفعة مستخدم لعملية مختلفة.');}
         if (!sale.exists() || sale.data().status !== 'posted') {
           throw new SalesValidationError('الفاتورة غير متاحة لتسجيل دفعة.');
         }
@@ -1038,7 +1217,7 @@ export function createSalesRepository(db: Firestore) {
           ...(typeof data.customerId === 'string' ? { customerId: data.customerId } : {}),
           customerName: typeof data.customerName === 'string' ? data.customerName : '',
           amount,
-          method: 'cash',
+          method,
           direction: 'customer',
           createdBy: userId,
           createdAt: serverTimestamp(),
@@ -1053,57 +1232,18 @@ export function createSalesRepository(db: Firestore) {
       });
     },
 
-    async returnSale(companyId: string, userId: string, saleId: string): Promise<void> {
-      const memberRef = doc(db, ...company(companyId), 'members', userId);
-      const saleRef = doc(db, ...company(companyId), 'sales', saleId);
-      await runTransaction(db, async (transaction) => {
-        const [member, sale] = await Promise.all([
-          transaction.get(memberRef), transaction.get(saleRef),
-        ]);
-        if (!canSell(...Object.values(memberAccess(member.data())) as [SalesRole, Permissions])) {
-          throw new SalesValidationError('صلاحيتك لا تتيح إرجاع الفواتير.');
-        }
-        if (!sale.exists() || sale.data().status !== 'posted') {
-          throw new SalesValidationError('هذه الفاتورة لا يمكن إرجاعها.');
-        }
-        const data = sale.data();
-        const items = Array.isArray(data.items) ? data.items : [];
-        const warehouseId = typeof data.warehouseId === 'string' ? data.warehouseId : '';
-        if (!warehouseId || items.length === 0) {
-          throw new SalesValidationError('بيانات الفاتورة غير مكتملة للإرجاع.');
-        }
-        const itemWarehouse = (item: unknown) => {
-          const w = (item as Record<string, unknown>).warehouseId;
-          return typeof w === 'string' && w ? w : warehouseId;
-        };
-        const stockRefs = items.map((item) => doc(
-          db, ...company(companyId), 'warehouseStock',
-          stockId(itemWarehouse(item), String((item as Record<string, unknown>).productId ?? '')),
-        ));
-        const stocks = await Promise.all(stockRefs.map((ref) => transaction.get(ref)));
-        items.forEach((entry, index) => {
-          const item = entry as Record<string, unknown>;
-          const productId = String(item.productId ?? '');
-          const quantity = item.quantity;
-          if (!productId || !isNonNegativeInteger(quantity)) {
-            throw new SalesValidationError('بيانات أصناف الفاتورة غير صحيحة.');
-          }
-          if (resolveItemType(item) === 'service') return; // services had no stock deduction
-          const current = stocks[index].exists() ? stocks[index].data().quantity : 0;
-          if (typeof current !== 'number' || !Number.isSafeInteger(current) || !Number.isSafeInteger(current + quantity)) throw new Error('Invalid stock balance');
-          transaction.set(stockRefs[index], {
-            warehouseId: itemWarehouse(entry), productId, quantity: current + quantity,
-            updatedAt: serverTimestamp(),
-          });
-          transaction.set(doc(collection(db, ...company(companyId), 'inventoryMovements')), {
-            productId, warehouseId: itemWarehouse(entry), type: 'return', quantity,
-            referenceId: saleId, referenceType: 'sale',
-            note: `إرجاع فاتورة ${String(data.invoiceNumber ?? '')}`,
-            createdBy: userId, createdAt: serverTimestamp(),
-          });
-        });
-        transaction.update(saleRef, { status: 'returned', updatedAt: serverTimestamp() });
-      });
+    async returnSale(companyId: string, userId: string, saleId: string, reason?:string, requestId?:string): Promise<void> {
+      void userId;
+      if(await this.financeMode(companyId)!=='server-v2') {
+        throw new SalesValidationError('إرجاع الفاتورة يحتاج تفعيل نظام الإرجاع والتسوية المالية الآمن للشركة.');
+      }
+      await executeFinanceCommand({companyId,requestId:requestId??this.newFinanceRequestId(companyId),kind:'return',saleId,reason});
+    },
+
+    async recordRefund(companyId:string,userId:string,saleId:string,amount:number,method:Tender,requestId?:string,reason?:string):Promise<void>{
+      void userId;
+      if(await this.financeMode(companyId)!=='server-v2')throw new SalesValidationError('نظام رد المبالغ الآمن غير مفعّل لهذه الشركة.');
+      await executeFinanceCommand({companyId,requestId:requestId??this.newFinanceRequestId(companyId),kind:'refund',saleId,amount,method,reason:reason?.trim()||'تسجيل رد مبلغ تم فعلياً'});
     },
 
   };
@@ -1112,3 +1252,5 @@ export function createSalesRepository(db: Firestore) {
 export function salesRepository() {
   return createSalesRepository(getFirebaseDb());
 }
+
+export function newFinanceRequestId(companyId:string):string { return salesRepository().newFinanceRequestId(companyId); }

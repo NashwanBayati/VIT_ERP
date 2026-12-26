@@ -1,7 +1,7 @@
 import { StatusBar } from 'expo-status-bar';
 import { router, useFocusEffect } from 'expo-router';
 import {
-  ActivityIndicator, Alert, Linking, Pressable, SafeAreaView, ScrollView,
+  ActivityIndicator, Pressable, SafeAreaView, ScrollView,
   StyleSheet, Text, View,
 } from 'react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -10,15 +10,13 @@ import {
   expensePeriodShare, salesRepository,
   type ExpenseRecord, type RecentSale, type StockBalance,
 } from '../sales/repository';
+import type { FinanceEvents } from '../finance/commandClient';
 import type { ProductRecord } from '../products/repository';
 import { useCompanySession } from '../session/CompanySession';
+import { firstPermittedRoute } from '../components/navigationModel';
 import { ErpMaskHeader } from '../components/ErpMask';
-import { accountingDate, addBaghdadDays, calculatePeriodProfit, collectPages, debtTiming, isAccountingPeriod } from '../finance/reporting';
+import { accountingDate, addBaghdadDays, calculatePeriodProfit, calculatePeriodRevenue, calculatePeriodReceipts, collectPages, debtTiming, isAccountingPeriod } from '../finance/reporting';
 
-const whatsappNumber = process.env.EXPO_PUBLIC_WHATSAPP_NUMBER ?? '96412345678';
-const whatsappMessage =
-  process.env.EXPO_PUBLIC_WHATSAPP_MESSAGE ??
-  'Hallo, ich möchte eine zusätzliche VIT-Lizenz für meine Firma kaufen.';
 const nf = new Intl.NumberFormat('en-US');
 
 type ExpenseRow = ExpenseRecord;
@@ -26,7 +24,7 @@ type ExpenseRow = ExpenseRecord;
 type Data = { companyId: string; requestKey: string;
   customers: MasterRecord[]; warehouses: MasterRecord[]; suppliers: MasterRecord[];
   products: ProductRecord[]; stock: StockBalance[]; sales: RecentSale[];
-  expenses: ExpenseRow[]; expensesLoaded: boolean; suppliersLoaded: boolean;
+  expenses: ExpenseRow[]; expensesLoaded: boolean; suppliersLoaded: boolean; financeEvents?:FinanceEvents;
 };
 
 function amount(text: string): number {
@@ -78,7 +76,8 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
   email: string | null; companyId: string; trialEndsAt?: Date;
 }) {
   const session = useCompanySession();
-  const canDashboard = session.permissions.dashboard;
+  const permissions = session.permissions;
+  const canDashboard = permissions.dashboard;
   const [loadedData, setData] = useState<Data | null>(null);
   const [errorKey, setErrorKey] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -107,6 +106,9 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
         expensesLoaded: false,
         suppliersLoaded: false,
       });
+      salesRepository().loadFinanceEvents(companyId).then((financeEvents)=>{
+        if(active)setData(previous=>previous?.requestKey===requestKey?{...previous,financeEvents}:previous);
+      }).catch(()=>undefined);
       salesRepository().loadExpenses(companyId, true)
         .then((expenses) => {
           if (!active) return;
@@ -163,14 +165,13 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
       const day = addBaghdadDays(now, i - 6);
       return {
         label: i === 6 ? 'اليوم' : day.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', weekday: 'short', day: 'numeric' }),
-        total: sales.filter((sale) => isAccountingPeriod(accountingDate(sale), day, 'day'))
-          .reduce((sum, s) => sum + s.total, 0),
+        total: calculatePeriodRevenue(data?.sales??[],day,'day').total,
       };
     });
     const periodSummary = (period: 'month' | 'year') => {
       const expenses = data?.expensesLoaded ? data.expenses
         .reduce((sum, expense) => sum + expensePeriodShare(expense, period, now), 0) : null;
-      return calculatePeriodProfit(sales, expenses, now, period);
+      return calculatePeriodProfit(data?.sales??[], expenses, now, period);
     };
     const openDebts = sales.filter((sale) => sale.remainingAmount > 0);
     const overdue = openDebts.filter((sale) => debtTiming(sale.dueDate, now) === 'overdue');
@@ -184,51 +185,41 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
       },
       month: periodSummary('month'),
       year: periodSummary('year'),
-      todayTotal: today.reduce((sum, s) => sum + s.total, 0),
-      todayCash: today.reduce((sum, s) => sum + s.paidAmount, 0),
+      todayTotal: calculatePeriodRevenue(data?.sales??[],now,'day').total,
+      todayReceipts: data?.financeEvents?calculatePeriodReceipts(data.financeEvents,now,'day'):null,
       todayCredit: today.reduce((sum, s) => sum + s.remainingAmount, 0),
-      todayCount: today.length,
+      todayCount: calculatePeriodRevenue(data?.sales??[],now,'day').issued,
       receivables: sales.reduce((sum, s) => sum + s.remainingAmount, 0),
       inventoryValue: inventoryCostComplete ? inventoryValue : null, lowStock, days,
       topProducts: (() => {
-        const totals = new Map<string, number>();
+        const totals = new Map<string, { name: string; total: number }>();
         for (const sale of sales) {
           const subtotal = sale.items.reduce((sum, item) => sum + item.total, 0);
           const factor = subtotal > 0 ? sale.total / subtotal : 1;
           for (const item of sale.items) {
-            totals.set(item.productName,
-              (totals.get(item.productName) ?? 0) + Math.round(item.total * factor));
+            const key = item.productId || `${sale.id}:${sale.items.indexOf(item)}`;
+            totals.set(key, { name: item.productName, total: (totals.get(key)?.total ?? 0) + Math.round(item.total * factor) });
           }
         }
-        return [...totals.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3);
+        return [...totals.entries()].sort((a, b) => b[1].total - a[1].total).slice(0, 3);
       })(),
       topDebtors: (() => {
-        const totals = new Map<string, number>();
+        const totals = new Map<string, { name: string; total: number }>();
         for (const sale of sales) if (sale.remainingAmount > 0) {
-          totals.set(sale.customerName, (totals.get(sale.customerName) ?? 0) + sale.remainingAmount);
+          const key = sale.customerId ? `customer:${sale.customerId}` : `invoice:${sale.id}`;
+          totals.set(key, { name: sale.customerId ? sale.customerName : `بدون عميل مسجل (${sale.invoiceNumber})`, total: (totals.get(key)?.total ?? 0) + sale.remainingAmount });
         }
-        return [...totals.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3);
+        return [...totals.entries()].sort((a, b) => b[1].total - a[1].total).slice(0, 3);
       })(),
-      maxDay: Math.max(1, ...days.map((d) => d.total)),
+      maxDay: Math.max(1, ...days.map((d) => Math.abs(d.total))),
     };
   }, [data, now]);
 
-  const openWhatsApp = async () => {
-    try {
-      await Linking.openURL(`https://wa.me/${whatsappNumber}?text=${encodeURIComponent(whatsappMessage)}`);
-    } catch {
-      Alert.alert('WhatsApp', 'تعذر فتح واتساب. حاول مرة أخرى.');
-    }
-  };
-
   useEffect(() => {
     if (canDashboard) return;
-    const p = session.permissions;
-    const target = p.sales ? '/sales' : p.products ? '/master-data/products'
-      : p.customers ? '/master-data/customers' : p.inventory ? '/master-data/warehouses'
-      : p.suppliers ? '/master-data/suppliers' : p.expenses ? '/expenses' : '/support';
+    const target = firstPermittedRoute(permissions);
     router.replace(target as never);
-  }, [canDashboard, session.permissions]);
+  }, [canDashboard, permissions]);
   if (!canDashboard) {
     return (
       <SafeAreaView style={styles.safe}>
@@ -263,8 +254,8 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
         <ErpMaskHeader
           title="🏠 الصفحة الرئيسية"
           actions={[
-            { key: 'new', label: 'جديد (فاتورة)', onPress: () => router.push('/sales?view=new') },
-            { key: 'search', label: 'بحث (تحديث)', onPress: () => setAttempt((v) => v + 1) },
+            { key: 'new', label: 'فاتورة جديدة', disabled: !permissions.sales, onPress: () => router.push('/sales?view=new') },
+            { key: 'refresh', label: 'تحديث', onPress: () => setAttempt((v) => v + 1) },
             { key: 'print', onPress: () => { if (typeof window !== 'undefined') window.print?.(); } },
           ]}
         />
@@ -289,7 +280,7 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
           <View style={styles.heroTop}>
             <Text style={styles.heroIcon}>💸</Text>
             <View style={styles.heroText}>
-              <Text style={styles.heroLabel}>مبيعات اليوم</Text>
+              <Text style={styles.heroLabel}>صافي مبيعات اليوم</Text>
               <Text style={styles.heroValue}>{data ? `${nf.format(stats.todayTotal)} د.ع` : '—'}</Text>
             </View>
           </View>
@@ -299,20 +290,25 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
               <Text style={styles.heroStatLabel}>فاتورة اليوم</Text>
             </View>
             <View style={styles.heroStat}>
-              <Text style={styles.heroStatValue}>{data ? `${nf.format(stats.todayCash)} د.ع` : '—'}</Text>
-              <Text style={styles.heroStatLabel}>واصل الفواتير</Text>
+              <Text style={styles.heroStatValue}>{stats.todayReceipts ? `${nf.format(stats.todayReceipts.received)} د.ع` : '—'}</Text>
+              <Text style={styles.heroStatLabel}>{stats.todayReceipts?.complete ? 'المقبوض اليوم' : 'المقبوض الموثق'}</Text>
             </View>
             <View style={styles.heroStat}>
               <Text style={styles.heroStatValue}>{data ? `${nf.format(stats.todayCredit)} د.ع` : '—'}</Text>
-              <Text style={styles.heroStatLabel}>المتبقي</Text>
+              <Text style={styles.heroStatLabel}>متبقي فواتير اليوم</Text>
             </View>
           </View>
         </View>
+        {stats.todayReceipts && <Text style={styles.periodNote}>
+          رد المبالغ الموثق اليوم: {nf.format(stats.todayReceipts.refunded)} د.ع، صافي المقبوض: {nf.format(stats.todayReceipts.net)} د.ع.
+          {!stats.todayReceipts.complete ? ' قد لا تتضمن السجلات السابقة كل الدفعات؛ المبلغ الموثق ليس إجمالي الصندوق.' : ''}
+        </Text>}
+        {data && !stats.todayReceipts && <Text style={styles.periodNote}>سجل المقبوضات غير متاح؛ لا يعرض مجموع الدفعات المتراكمة على أنه دخل اليوم.</Text>}
 
         {data && (stats.debtAlert.overdueCount > 0 || stats.debtAlert.dueSoonCount > 0) && (
           <Pressable accessibilityRole="button" style={styles.debtAlert}
             onPress={() => router.push('/debts' as never)}>
-            <Text style={styles.debtAlertTitle}>تنبيه ديون الزبائن</Text>
+            <Text style={styles.debtAlertTitle}>تنبيه ديون العملاء</Text>
             {stats.debtAlert.overdueCount > 0 && (
               <Text style={styles.debtAlertOverdue}>
                 متأخر: {nf.format(stats.debtAlert.overdueTotal)} د.ع
@@ -338,7 +334,7 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
             <View key={title} style={styles.periodCard}>
               <Text style={styles.periodTitle}>{title}</Text>
               <View style={styles.periodRow}>
-                <Text style={styles.periodLabel}>الواردات (المبيعات)</Text>
+                <Text style={styles.periodLabel}>إجمالي المبيعات</Text>
                 <Text style={styles.periodIncome}>{data ? `${nf.format(summary.income)} د.ع` : '—'}</Text>
               </View>
               <View style={styles.periodRow}>
@@ -361,6 +357,7 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
                   {data && summary.net !== null ? `${nf.format(summary.net)} د.ع` : '—'}
                 </Text>
               </View>
+              {data && summary.unverifiedReturns > 0 && <Text style={styles.periodNote}>الربح غير متاح: مرتجعات قديمة بلا مستند تسوية موثوق في هذه الفترة.</Text>}
               {data && summary.missingCostInvoices > 0 && <Text style={styles.periodNote}>
                 الربح غير متاح: {nf.format(summary.missingCostInvoices)} فاتورة دون تكلفة تاريخية كاملة.
               </Text>}
@@ -373,27 +370,27 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
 
         <Text style={styles.section}>إجراءات سريعة</Text>
         <View style={styles.grid}>
-          <Quick icon="▤" label="فاتورة بيع" caption="بيع وخصم مخزون" href="/sales?view=new" color="#246BFD" />
-          <Quick icon="▦" label="إضافة منتج" caption="منتج وسعر وباركود" href="/master-data/products" color="#16A878" />
-          <Quick icon="◎" label="إضافة عميل" caption="عميل ورقم هاتف" href="/master-data/customers" color="#7C5CFC" />
-          <Quick icon="▥" label="إدخال مخزون" caption="كمية جديدة للمخزن" href="/sales?view=stock" color="#EF9847" />
+          {permissions.sales && <Quick icon="▤" label="فاتورة بيع" caption="بيع وخصم مخزون" href="/sales?view=new" color="#246BFD" />}
+          {permissions.products && <Quick icon="▦" label="إضافة منتج" caption="منتج وسعر وباركود" href="/master-data/products?action=new" color="#16A878" />}
+          {permissions.customers && <Quick icon="◎" label="إضافة عميل" caption="عميل ورقم هاتف" href="/master-data/customers?action=new" color="#7C5CFC" />}
+          {permissions.inventory && <Quick icon="▥" label="إدخال مخزون" caption="كمية جديدة للمخزن" href="/sales?view=stock" color="#EF9847" />}
         </View>
 
         <Text style={styles.section}>مؤشرات العمل</Text>
         <View style={styles.grid}>
-          <Kpi href="/master-data/products" icon="▦" label="قيمة المخزون" color="#246BFD" soft="#E8F0FF"
+          <Kpi href={permissions.products ? '/master-data/products' : undefined} icon="▦" label="قيمة المخزون" color="#246BFD" soft="#E8F0FF"
             value={data && stats.inventoryValue !== null ? `${nf.format(stats.inventoryValue)} د.ع` : '—'} caption={data && stats.inventoryValue === null ? 'أسعار شراء غير مكتملة' : 'حسب سعر الشراء الحالي'} />
-          <Kpi href="/master-data/customers" icon="◉" label="ديون العملاء" color="#C0394B" soft="#FDECEA"
+          <Kpi href="/debts" icon="◉" label="ديون العملاء" color="#C0394B" soft="#FDECEA"
             value={data ? `${nf.format(stats.receivables)} د.ع` : '—'} caption="متبقي من الفواتير" />
-          <Kpi href="/master-data/products" icon="!" label="تنبيه مخزون" color="#A85B16" soft="#FFF1E3"
+          <Kpi href={permissions.products ? '/master-data/products' : undefined} icon="!" label="تنبيه مخزون" color="#A85B16" soft="#FFF1E3"
             value={data ? nf.format(stats.lowStock.length) : '—'}
             caption={!data ? 'جارٍ التحميل…'
               : stats.lowStock.length
                 ? stats.lowStock.slice(0, 2).map((p) => p.input.name).join('، ')
                 : 'لا توجد منتجات منخفضة'} />
-          <Kpi href="/master-data/customers" icon="◎" label="العملاء" color="#16A878" soft="#E4F8F1"
+          <Kpi href={permissions.customers ? '/master-data/customers' : undefined} icon="◎" label="العملاء" color="#16A878" soft="#E4F8F1"
             value={data ? nf.format(data.customers.length) : '—'}
-            caption={data ? 'عميل مسجل — اضغط للعرض' : 'جارٍ التحميل…'} />
+            caption={data ? 'عميل مسجل' : 'جارٍ التحميل…'} />
         </View>
 
         <View style={styles.card}>
@@ -404,7 +401,8 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
                 <Text style={styles.chartValue}>{day.total ? nf.format(day.total) : ''}</Text>
                 <View style={styles.chartTrack}>
                   <View style={[styles.chartBar, {
-                    height: `${data && day.total ? Math.max(4, (day.total / stats.maxDay) * 100) : 0}%`,
+                    height: `${data && day.total ? Math.max(4, (Math.abs(day.total) / stats.maxDay) * 100) : 0}%`,
+                    ...(day.total<0?{backgroundColor:'#C0394B'}:{}),
                   }]} />
                 </View>
                 <Text style={styles.chartLabel}>{day.label}</Text>
@@ -422,16 +420,16 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
 
         <Text style={styles.section}>أقسام النظام</Text>
         <View style={styles.grid}>
-          <Module icon="▤" label="المبيعات والمخزون" count={data ? data.sales.length : null} href="/sales" />
-          <Module icon="▦" label="المنتجات" count={data ? data.products.length : null} href="/master-data/products" />
-          <Module icon="◎" label="العملاء" count={data ? data.customers.length : null} href="/master-data/customers" />
-          <Module icon="⇄" label="الموردون" count={data?.suppliersLoaded ? data.suppliers.length : null} href="/master-data/suppliers" />
-          <Module icon="▥" label="المخازن" count={data ? data.warehouses.length : null} href="/master-data/warehouses" />
-          <Module icon="◈" label="المصروفات" count={data?.expensesLoaded ? data.expenses.length : null} href="/expenses" />
-          <Pressable accessibilityRole="button" onPress={() => void openWhatsApp()} style={styles.module}>
+          <Module icon="▤" label="فواتير البيع" count={data ? data.sales.length : null} href="/sales?view=invoices" />
+          {permissions.products && <Module icon="▦" label="المنتجات" count={data ? data.products.length : null} href="/master-data/products" />}
+          {permissions.customers && <Module icon="◎" label="العملاء" count={data ? data.customers.length : null} href="/master-data/customers" />}
+          {permissions.suppliers && <Module icon="⇄" label="الموردون" count={data?.suppliersLoaded ? data.suppliers.length : null} href="/master-data/suppliers" />}
+          {permissions.inventory && <Module icon="▥" label="المخازن" count={data ? data.warehouses.length : null} href="/master-data/warehouses" />}
+          {permissions.expenses && <Module icon="◈" label="المصروفات" count={data?.expensesLoaded ? data.expenses.length : null} href="/expenses" />}
+          <Pressable accessibilityRole="button" onPress={() => router.push('/support')} style={styles.module}>
             <Text style={styles.moduleIcon}>💬</Text>
-            <Text style={styles.moduleLabel}>شراء ترخيص</Text>
-            <Text style={styles.moduleCount}>تواصل واتساب</Text>
+            <Text style={styles.moduleLabel}>دعم التراخيص</Text>
+            <Text style={styles.moduleCount}>تواصل مع الدعم</Text>
           </Pressable>
         </View>
 
@@ -443,14 +441,14 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
             ? <Text style={styles.empty}>ستظهر هنا بعد أول فواتير وديون.</Text>
             : (
               <>
-                {stats.topProducts.map(([name, total]) => (
-                  <View key={name} style={styles.invoiceRow}>
+                {stats.topProducts.map(([id, { name, total }]) => (
+                  <View key={id} style={styles.invoiceRow}>
                     <Text style={styles.invoiceTitle}>▦ {name}</Text>
                     <Text style={styles.invoiceTotal}>{nf.format(total)} د.ع</Text>
                   </View>
                 ))}
-                {stats.topDebtors.map(([name, total]) => (
-                  <View key={name} style={styles.invoiceRow}>
+                {stats.topDebtors.map(([id, { name, total }]) => (
+                  <View key={id} style={styles.invoiceRow}>
                     <Text style={styles.invoiceTitle}>◉ {name}</Text>
                     <Text style={styles.debt}>دين {nf.format(total)} د.ع</Text>
                   </View>
@@ -468,7 +466,7 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
             : data.sales.slice(0, 5).map((sale) => (
               <View key={sale.id} style={styles.invoiceRow}>
                 <View style={styles.invoiceInfo}>
-                  <Text style={styles.invoiceTitle}>{sale.invoiceNumber} — {sale.customerName}</Text>
+                  <Text style={styles.invoiceTitle}>{sale.invoiceNumber} — {sale.customerId ? sale.customerName : 'بدون عميل مسجل'}</Text>
                   <Text style={styles.invoiceMeta}>
                     {sale.warehouseName}
                     {accountingDate(sale)
@@ -479,7 +477,7 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
                 <View>
                   <Text style={styles.invoiceTotal}>{nf.format(sale.total)} د.ع</Text>
                   <Text style={sale.remainingAmount > 0 ? styles.debt : styles.paid}>
-                    {sale.remainingAmount > 0 ? `متبقي ${nf.format(sale.remainingAmount)}` : 'مدفوعة ✓'}
+                    {sale.status === 'returned' ? 'مرتجعة' : sale.status === 'cancelled' ? 'ملغاة' : sale.status === 'draft' ? 'مسودة' : sale.remainingAmount > 0 ? `متبقي ${nf.format(sale.remainingAmount)}` : 'مدفوعة ✓'}
                   </Text>
                 </View>
               </View>
@@ -497,7 +495,7 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
                 const days = Math.ceil((effective.getTime() - now.getTime()) / 86400000);
                 return days > 0
                   ? `مجاني حتى نهاية 2027 (${effective.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad' })}) — متبقي ${nf.format(days)} يوم`
-                  : 'انتهت الفترة المجانية. بياناتك محفوظة ولا تُحذف؛ تواصل لشراء ترخيص للاستمرار.';
+                  : 'انتهت الفترة المجانية. بياناتك محفوظة ولا تُحذف؛ تواصل لدعم التراخيص للاستمرار.';
               })()}
             </Text>
           </View>

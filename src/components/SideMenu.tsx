@@ -21,8 +21,10 @@ import { signOut } from '../auth';
 import { matchesSearch } from '../searchText';
 import { ErpIcon, type ErpIconName } from './ErpIcon';
 import { requestWorkspaceNavigation } from './useWorkspaceDraftGuard';
+import { FinancePendingRecovery } from './FinancePendingRecovery';
+import { activeMenuChild, connectionPresentation, sectionForPath } from './navigationModel';
 
-type MenuChild = { label: string; href: string; actionNew?: boolean };
+type MenuChild = { label: string; href: string; actionNew?: boolean; permission?: PermissionKey };
 type MenuSection = {
   id: string;
   label: string;
@@ -38,42 +40,42 @@ type MenuSection = {
 const SECTIONS: MenuSection[] = [
   { id: 'home', permission: 'dashboard', label: 'الصفحة الرئيسية', icon: 'home', href: '/' },
   {
-    id: 'sales', permission: 'sales', label: 'المبيعات', icon: 'invoice',
+    id: 'sales', permission: ['sales', 'dashboard'], label: 'المبيعات', icon: 'invoice',
     children: [
-      { label: 'فاتورة بيع جديدة', href: '/sales?view=new' },
-      { label: 'الفواتير الأخيرة والدفعات', href: '/sales?view=invoices' },
+      { label: 'فاتورة بيع جديدة', href: '/sales?view=new', permission: 'sales' },
+      { label: 'فواتير البيع والدفعات', href: '/sales?view=invoices' },
     ],
   },
   {
     id: 'products', permission: 'products', label: 'المنتجات', icon: 'box',
     children: [
-      { label: 'كل المنتجات / البحث', href: '/master-data/products' },
+      { label: 'قائمة المنتجات', href: '/master-data/products' },
       { label: 'إضافة منتج', href: '/master-data/products', actionNew: true },
     ],
   },
   {
     id: 'inventory', permission: 'inventory', label: 'المخزون والمستودعات', icon: 'warehouse',
     children: [
-      { label: 'كل المخازن', href: '/master-data/warehouses' },
+      { label: 'تعريفات المخازن', href: '/master-data/warehouses' },
       { label: 'إنشاء مخزن جديد', href: '/master-data/warehouses', actionNew: true },
-      { label: 'إدخال كمية مخزون', href: '/sales?view=stock' },
+      { label: 'أرصدة المخزون وإدخال كمية', href: '/sales?view=stock' },
     ],
   },
   {
     id: 'customers', permission: 'customers', label: 'العملاء', icon: 'users',
     children: [
-      { label: 'كل العملاء / البحث', href: '/master-data/customers' },
+      { label: 'قائمة العملاء', href: '/master-data/customers' },
       { label: 'إنشاء عميل جديد', href: '/master-data/customers', actionNew: true },
     ],
   },
   {
-    id: 'debts', permission: ['sales', 'customers'], label: 'ديون الزبائن', icon: 'wallet',
+    id: 'debts', permission: ['sales', 'dashboard'], label: 'ديون العملاء', icon: 'wallet',
     children: [{ label: 'الديون والتنبيهات', href: '/debts' }],
   },
   {
     id: 'suppliers', permission: 'suppliers', label: 'الموردون', icon: 'truck',
     children: [
-      { label: 'كل الموردين / البحث', href: '/master-data/suppliers' },
+      { label: 'قائمة الموردين', href: '/master-data/suppliers' },
       { label: 'إنشاء مورد جديد', href: '/master-data/suppliers', actionNew: true },
     ],
   },
@@ -103,73 +105,42 @@ const SECTIONS: MenuSection[] = [
   },
 ];
 
-function sectionForPath(pathname: string, view?: string): string {
-  if (pathname === '/' || pathname === '') return 'home';
-  if (pathname.startsWith('/sales')) return view === 'stock' ? 'inventory' : 'sales';
-  if (pathname.startsWith('/expenses')) return 'expenses';
-  if (pathname.includes('/products')) return 'products';
-  if (pathname.includes('/warehouses')) return 'inventory';
-  if (pathname.includes('/customers')) return 'customers';
-  if (pathname.includes('/suppliers')) return 'suppliers';
-  if (pathname.startsWith('/debts')) return 'debts';
-  if (pathname.startsWith('/workers')) return 'workers';
-  if (pathname.startsWith('/super-admin')) return 'superAdmin';
-  if (pathname.startsWith('/profile')) return 'profile';
-  if (pathname.startsWith('/support')) return 'support';
-  return 'home';
-}
-
-function ConnectionBanner() {
+function ConnectionBanner({ routeKey }: { routeKey: string }) {
   const session = useCompanySession();
-  const [online, setOnline] = useState(true);
-  const [pendingCount, setPendingCount] = useState(0);
+  const canCheckQueue = session.permissions.sales || isCompanyAdmin(session);
+  const [online, setOnline] = useState<boolean | null>(null);
+  const [pendingSample, setPendingSample] = useState<number | null>(null);
   useEffect(() => {
-    // Web only: on Android/iPhone `window` exists as the global object but
-    // has no addEventListener, so calling it crashes the shell after login
-    // ("undefined is not a function"). Native relies on pending-sync count.
     if (Platform.OS === 'web' && typeof window !== 'undefined'
-      && typeof window.addEventListener === 'function'
-      && typeof navigator !== 'undefined') {
+      && typeof window.addEventListener === 'function' && typeof navigator !== 'undefined') {
       const update = () => setOnline(navigator.onLine);
       update();
       window.addEventListener('online', update);
       window.addEventListener('offline', update);
-      return () => {
-        window.removeEventListener('online', update);
-        window.removeEventListener('offline', update);
-      };
+      return () => { window.removeEventListener('online', update); window.removeEventListener('offline', update); };
     }
-    return undefined;
   }, []);
   useEffect(() => {
+    if (!canCheckQueue || online === false) return;
     let active = true;
-    const load = () => salesRepository().loadPending(session.companyId)
-      .then((rows) => { if (active) setPendingCount(rows.length); })
-      .catch(() => undefined);
-    load();
-    const timer = setInterval(load, 30000);
-    return () => { active = false; clearInterval(timer); };
-  }, [session.companyId, online]);
-  if (online && pendingCount === 0) {
-    return (
-      <View style={styles.bannerOnline}>
-        <Text style={styles.bannerOnlineText}>متصل ✓</Text>
-      </View>
-    );
-  }
-  return (
-    <View style={styles.bannerOffline}>
-      <Text style={styles.bannerOfflineText}>
-        {online
-          ? `متصل — ${pendingCount} فاتورة معلقة/تعارض بانتظار المعالجة`
-          : 'بدون إنترنت — البيانات تنحفظ بالجهاز وتتزامن من يرجع النت'}
-        {!online && pendingCount > 0 ? ` (${pendingCount} معلقة)` : ''}
-      </Text>
-    </View>
-  );
+    // Existing bounded read; a sample is not a full queue count.
+    salesRepository().loadPending(session.companyId)
+      .then(rows => { if (active) setPendingSample(rows.length); })
+      .catch(() => { if (active) setPendingSample(null); });
+    return () => { active = false; };
+  }, [session.companyId, online, canCheckQueue, routeKey]);
+  const presentation = connectionPresentation(online, canCheckQueue, pendingSample);
+  return <View style={presentation.warning ? styles.bannerOffline : styles.bannerOnline}>
+    <Text style={presentation.warning ? styles.bannerOfflineText : styles.bannerOnlineText}>{presentation.text}</Text>
+  </View>;
 }
 
 export function AppShell({ children }: { children: ReactNode }) {
+  const session = useCompanySession();
+  return <ScopedAppShell key={`${session.companyId}:${session.user.uid}`}>{children}</ScopedAppShell>;
+}
+
+function ScopedAppShell({ children }: { children: ReactNode }) {
   const session = useCompanySession();
   const admin = isCompanyAdmin(session);
   const [superAdmin, setSuperAdmin] = useState(false);
@@ -193,13 +164,14 @@ export function AppShell({ children }: { children: ReactNode }) {
     && (!section.permission
       || (Array.isArray(section.permission)
         ? section.permission.some((key) => session.permissions[key])
-        : session.permissions[section.permission])));
+        : session.permissions[section.permission])))
+    .map(section => ({ ...section, children: section.children?.filter(child => !child.permission || session.permissions[child.permission]) }));
   const { width } = useWindowDimensions();
   const wide = width >= 900;
   const pathname = usePathname() ?? '/';
-  const { view } = useGlobalSearchParams<{ view?: string }>();
+  const { view, action } = useGlobalSearchParams<{ view?: string; action?: string }>();
   const activeSection = sectionForPath(pathname, view);
-  const routeKey = pathname + '?' + (view ?? '');
+  const routeKey = `${pathname}?${view ?? ''}:${action ?? ''}`;
   const [drawerRoute, setDrawerRoute] = useState<string | null>(null);
   const drawerOpen = drawerRoute === routeKey;
   const [signingOut, setSigningOut] = useState(false);
@@ -240,7 +212,8 @@ export function AppShell({ children }: { children: ReactNode }) {
     requestWorkspaceNavigation(() => {
       setDrawerRoute(null);
       const href = child.actionNew ? `${child.href}?action=new&t=${++newActionCounter.current}` : child.href;
-      router.push(href as never);
+      if (child.actionNew) router.push(href as never);
+      else router.navigate(href as never);
     });
   };
 
@@ -248,7 +221,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     const q = query.trim();
     if (!q) return allowedSections;
     return allowedSections
-      .map((section) => {
+      .map((section): MenuSection | null => {
         if (matchesSearch(section.label, q)) return section;
         const kids = (section.children ?? []).filter((c) => matchesSearch(c.label, q));
         return kids.length ? { ...section, children: kids } : null;
@@ -288,7 +261,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 accessibilityState={{ selected: active, expanded: section.children ? open : undefined }}
                 onPress={() => {
                   if (section.href) {
-                    requestWorkspaceNavigation(() => { setDrawerRoute(null); router.push(section.href as never); });
+                    requestWorkspaceNavigation(() => { setDrawerRoute(null); router.navigate(section.href as never); });
                   } else {
                     setExpansion({ route: routeKey, id: open && query.trim() === '' ? '' : section.id });
                   }
@@ -308,8 +281,9 @@ export function AppShell({ children }: { children: ReactNode }) {
                   key={child.label}
                   accessibilityRole="button"
                   accessibilityLabel={child.label}
+                  accessibilityState={{ selected: activeMenuChild(child.href, child.actionNew, pathname, view, action) }}
                   onPress={() => go(child)}
-                  style={[styles.child, wide && styles.childWide]}
+                  style={[styles.child, wide && styles.childWide, activeMenuChild(child.href, child.actionNew, pathname, view, action) && styles.childActive]}
                 >
                   <Text style={styles.childLabel}>{child.label}</Text>
                   <Text style={styles.childDot}>•</Text>
@@ -348,14 +322,14 @@ export function AppShell({ children }: { children: ReactNode }) {
   const shortcuts: { id: string; label: string; icon: ErpIconName; href: string }[] = [
     { id: 'home', label: 'الرئيسية', icon: 'home', href: '/' },
     { id: 'sales', label: 'المبيعات', icon: 'invoice', href: '/sales?view=invoices' },
-    { id: 'inventory', label: 'المخزون', icon: 'warehouse', href: '/master-data/warehouses' },
+    { id: 'inventory', label: 'المخزون', icon: 'warehouse', href: '/sales?view=stock' },
   ];
   const visibleShortcuts = shortcuts.filter(shortcut => allowedSections.some(section => section.id === shortcut.id));
 
   if (wide) {
     return (
       <View style={styles.rootRow}>
-        <View style={styles.content}><ConnectionBanner />{children}</View>
+        <View style={styles.content}><ConnectionBanner routeKey={routeKey} /><FinancePendingRecovery key={session.companyId+':'+session.user.uid} companyId={session.companyId} userId={session.user.uid} />{children}</View>
         <View style={styles.sidebar}>{menu}</View>
       </View>
     );
@@ -364,7 +338,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   return (
     <View style={styles.rootCol}>
       <View style={styles.topBar}>
-        <Text style={styles.topTitle}>VIT ERP</Text>
+        <Text style={styles.topTitle} numberOfLines={1}>{branding?.name?.trim() || 'VIT ERP'} · {allowedSections.find(section => section.id === activeSection)?.label || 'القائمة'}</Text>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="فتح القائمة"
@@ -374,7 +348,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <ErpIcon name="menu" size={23} color="#FFFFFF" />
         </Pressable>
       </View>
-      <View style={styles.content}><ConnectionBanner />{children}</View>
+      <View style={styles.content}><ConnectionBanner routeKey={routeKey} /><FinancePendingRecovery key={session.companyId+':'+session.user.uid} companyId={session.companyId} userId={session.user.uid} />{children}</View>
       <View style={styles.quickNav} accessibilityLabel="التنقل السريع">
         {visibleShortcuts.map(shortcut => {
           const active = activeSection === shortcut.id;
@@ -518,6 +492,7 @@ const styles = StyleSheet.create({
     borderRadius: 8, paddingHorizontal: 12, paddingVertical: 9,
     marginRight: 26, marginTop: 1, minHeight: 44,
   },
+  childActive: { backgroundColor: '#E8F0FF', borderRightWidth: 3, borderRightColor: '#246BFD' },
   childWide: { minHeight: 34, paddingVertical: 6 },
   childLabel: {
     flex: 1, minWidth: 0, color: '#4A5568', fontSize: 12,

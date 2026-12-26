@@ -114,3 +114,26 @@ test('new trial onboarding can initialize ready marker atomically and old client
   assert.equal((await getDoc(doc(db, 'companies', company.companyId, 'barcodeSettings', 'indexV1'))).data().ready, true);
   await assert.rejects(updateDoc(doc(db, 'companies', company.companyId, 'barcodeSettings', 'indexV1'), { ready: false }));
 });
+
+test('legacy barcode writes remain compatible until explicit migration freeze, then claims are mandatory', async t => {
+  const shop = 'barcode-staged-legacy';
+  const uid = 'barcode-legacy-owner';
+  await seed('companies/' + shop, { status: str('active') });
+  await seed('companies/' + shop + '/members/' + uid, { status: str('active'), role: str('admin') });
+  const app = initializeApp({ projectId, apiKey: 'emulator-only' }, uid);
+  const db = getFirestore(app); const [hostname, port] = host.split(':');
+  connectFirestoreEmulator(db, hostname, +port, { mockUserToken: { sub: uid } });
+  t.after(async () => { await terminate(db); await deleteApp(app); });
+  const item = doc(db, 'companies', shop, 'products', 'legacy');
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'companies', shop, 'sequences', 'products'), { productId: 'legacy', lastNumber: 100 });
+  batch.set(item, { name: 'Old client', unit: 'piece', status: 'active', barcode: 'legacy-first', sku: '100',
+    createdBy: uid, updatedBy: uid, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+  await batch.commit();
+  await updateDoc(item, { barcode: 'legacy-next', updatedBy: uid, updatedAt: serverTimestamp() });
+  await seed('companies/' + shop + '/barcodeSettings/indexV1', { ready: { booleanValue: false }, migrating: { booleanValue: true } });
+  await assert.rejects(updateDoc(item, { barcode: 'blocked', updatedBy: uid, updatedAt: serverTimestamp() }));
+  await updateDoc(item, { name: 'Renamed', updatedBy: uid, updatedAt: serverTimestamp() });
+  await seed('companies/' + shop + '/barcodeSettings/indexV1', { ready: { booleanValue: true }, migrating: { booleanValue: false } });
+  await assert.rejects(updateDoc(item, { barcode: 'blocked-ready', updatedBy: uid, updatedAt: serverTimestamp() }));
+});

@@ -22,6 +22,7 @@ import { DetailFields, RecordTabs, RecordTable, SelectedRecord, useRecordWorkspa
 import { invoiceCommands } from '../components/recordWorkspaceModel';
 import { printRecord } from '../components/recordPrint';
 import { InvoiceActions } from './InvoiceActions';
+import { customerDocumentName } from './invoiceDocument';
 import { InvoiceCsvExport } from './InvoiceCsvExport';
 import { printInvoice } from './invoicePrint';
 import { confirmRecordAction } from '../components/confirmRecordAction';
@@ -31,7 +32,7 @@ import { addBaghdadDays, baghdadDateKey, debtTiming, parseBaghdadDate } from '..
 const numberFormat = new Intl.NumberFormat('en-US');
 
 export function paymentMethodLabel(method?: PaymentMethod): string {
-  return method === 'transfer' ? 'تحويل' : method === 'debt' ? 'دين' : 'نقدي';
+  return method === 'transfer' ? 'تحويل' : method === 'debt' ? 'لم تُستلم دفعة' : method === 'cash' ? 'نقدي' : 'غير محددة';
 }
 
 function parseAmount(text: string): number {
@@ -285,7 +286,7 @@ function CompanySalesScreen() {
     return sales.filter((sale) => {
       if (invoiceFilter !== 'all' && saleStatus(sale).key !== invoiceFilter) return false;
       if (!q) return true;
-      return matchesSearch(`${sale.invoiceNumber} ${sale.customerName}`, q);
+      return matchesSearch(`${sale.invoiceNumber} ${sale.customerName} ${customerDocumentName(sale)}`, q);
     });
   }, [sales, invoiceSearch, invoiceFilter]);
   const scopedSales = state === 'ready' ? visibleSales : [];
@@ -313,7 +314,7 @@ function CompanySalesScreen() {
   const dateText = (date?: Date) => date ? date.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', day: '2-digit', month: '2-digit', year: 'numeric' }) : '—';
   const invoiceFields = (sale: RecentSale) => [
     { label: 'رقم الفاتورة', value: sale.invoiceNumber },
-    { label: 'العميل', value: sale.customerName },
+    { label: 'العميل', value: customerDocumentName(sale) },
     { label: 'التاريخ', value: dateText(sale.invoiceDate ?? sale.createdAt) },
     { label: 'المخزن', value: sale.warehouseName },
     { label: 'طريقة الدفع', value: paymentMethodLabel(sale.paymentMethod) },
@@ -481,7 +482,7 @@ function CompanySalesScreen() {
   const selectCashCustomer = () => {
     const change = () => { clearCustomerForCash(); setQuickCash(false); };
     if (customerId || customerSearch.trim() || customerPhone.trim()) {
-      confirmRecordAction('زبون نقدي', 'سيتم إلغاء بيانات العميل المختار للفاتورة.', change);
+      confirmRecordAction('بدون عميل مسجل', 'سيتم إلغاء بيانات العميل المختار للفاتورة.', change);
     } else change();
   };
 
@@ -694,7 +695,7 @@ function CompanySalesScreen() {
           'وستُرحَّل إلى Firebase برقم نهائي وخصم مخزون عند عودة النت.'
         : `تم حفظ الفاتورة ${result.invoiceNumber} في قاعدة البيانات بمبلغ ${numberFormat.format(result.total)} د.ع` +
         (result.remainingAmount > 0
-          ? `، والباقي ${numberFormat.format(result.remainingAmount)} د.ع أُضيف ديناً على ${result.customerName} تلقائياً.`
+          ? `، والباقي ${numberFormat.format(result.remainingAmount)} د.ع أُضيف ديناً على ${customerDocumentName(result)} تلقائياً.`
             + (result.dueDate
               ? ` تنبيه الاستحقاق ${result.dueDate.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad' })} يظهر بخانة الديون قبل الموعد وعند التأخير.`
               : '')
@@ -953,9 +954,9 @@ function CompanySalesScreen() {
                   </>}
                   <View style={styles.scanRow}>
                     <ActionButton label="👥 كل العملاء" secondary onPress={() => { setPickerSearch(''); setPicker('customers'); }} />
-                    <Chip label="زبون نقدي" active={!customerId && !quickCash && !customerSearch.trim() && !customerPhone.trim()}
+                    <Chip label="بدون عميل مسجل" active={!customerId && !quickCash && !customerSearch.trim() && !customerPhone.trim()}
                       onPress={selectCashCustomer} />
-                    <Chip label="⚡ بيع سريع نقدي بدون عميل" active={quickCash} onPress={toggleQuickCash} />
+                    <Chip label="دفع نقدي كامل بدون عميل" active={quickCash} onPress={toggleQuickCash} />
                   </View>
                 </>
               )}
@@ -1188,7 +1189,7 @@ function CompanySalesScreen() {
                 {([
                   { key: 'cash', label: '💵 نقدي' },
                   { key: 'transfer', label: '🏦 تحويل' },
-                  { key: 'debt', label: '📒 دين' },
+                  { key: 'debt', label: 'لم تُستلم دفعة' },
                 ] as { key: PaymentMethod; label: string }[]).map((option) => (
                   <Chip key={option.key} label={option.label}
                     active={(quickCash ? 'cash' : paymentMethod) === option.key}
@@ -1460,20 +1461,20 @@ function CompanySalesScreen() {
                 columns={[{ label: 'الفاتورة', flex: 1.35 }, { label: 'العميل', flex: 1.2 }, { label: 'المبلغ' }, { label: 'الحالة', flex: 0.9 }]}
                 rows={scopedSales.map(sale => {
                   const status = saleStatus(sale);
-                  return { id: sale.id, label: `فاتورة ${sale.invoiceNumber} — ${sale.customerName}`,
+                  return { id: sale.id, label: `فاتورة ${sale.invoiceNumber} — ${customerDocumentName(sale)}`,
                     cells: [
                       { value: sale.invoiceNumber, secondary: dateText(sale.invoiceDate ?? sale.createdAt) },
-                      { value: sale.customerName },
+                      { value: customerDocumentName(sale) },
                       { value: numberFormat.format(sale.total), secondary: 'د.ع' },
                       { value: status.label.replace(/^[^\p{L}]+/u, ''), tone: status.key === 'paid' ? 'good'
                         : (status.key === 'returned' || status.key === 'cancelled' || status.key === 'draft') ? 'neutral' : 'warning' },
                     ] };
                 })} />
-              {selectedSale && <SelectedRecord title={selectedSale.invoiceNumber} subtitle={selectedSale.customerName}
+              {selectedSale && <SelectedRecord title={selectedSale.invoiceNumber} subtitle={customerDocumentName(selectedSale)}
                 index={invoiceWorkspace.index} total={scopedSales.length} onMove={invoiceWorkspace.move} busy={busy !== null} />}
               </>}
               {invoiceTab === 'details' && selectedSale && <>
-                <SelectedRecord title={selectedSale.invoiceNumber} subtitle={selectedSale.customerName}
+                <SelectedRecord title={selectedSale.invoiceNumber} subtitle={customerDocumentName(selectedSale)}
                   index={invoiceWorkspace.index} total={scopedSales.length} onMove={invoiceWorkspace.move} busy={busy !== null} />
                 <DetailFields fields={invoiceFields(selectedSale)} />
                 <DetailFields title="الأصناف" fields={selectedSale.items.map(item => ({
@@ -1550,7 +1551,7 @@ function CompanySalesScreen() {
                 <Pressable accessibilityRole="button"
                   onPress={() => { selectCashCustomer(); setPicker(null); }}
                   style={styles.matchRow}>
-                  <Text style={styles.productName}>💵 زبون نقدي</Text>
+                  <Text style={styles.productName}>بدون عميل مسجل</Text>
                   <Text style={styles.detail}>بدون عميل مسجل</Text>
                 </Pressable>
               )}

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  accountingDate, addBaghdadDays, baghdadDateKey, calculatePeriodProfit,
+  accountingDate, addBaghdadDays, baghdadDateKey, calculatePeriodProfit, calculatePeriodReceipts, calculatePeriodRevenue,
   collectPages, debtTiming, isAccountingPeriod, parseBaghdadDate, snapshotUnitCost,
 } from '../src/finance/reporting.ts';
 
@@ -37,14 +37,14 @@ test('backdated invoices use the selected accounting date; legacy uses creation 
   assert.equal(isAccountingPeriod(parseBaghdadDate('2026-12-27'), now, 'month'), false);
 });
 
-test('gross and net profit use historical cost and exclude returned or future invoices', () => {
+test('gross and net profit use historical cost; legacy returns without reversal date are flagged', () => {
   const result = calculatePeriodProfit([
     posted(), posted({ status: 'returned' }),
     posted({ invoiceDate: parseBaghdadDate('2026-12-27') }),
   ], 1_000, now, 'month');
   assert.deepEqual(result, {
-    income: 10_000, costs: 6_000, missingCostInvoices: 0,
-    gross: 4_000, expenses: 1_000, net: 3_000,
+    income: 10_000, costs: null, missingCostInvoices: 0, unverifiedReturns:1,
+    gross: null, expenses: 1_000, net: null,
   });
   assert.equal(calculatePeriodProfit([], 2_000, now, 'month').net, -2_000);
   assert.equal(calculatePeriodProfit([posted()], null, now, 'month').net, null);
@@ -76,4 +76,21 @@ test('cursor pagination returns records beyond old limits and refuses a repeatin
   assert.equal(all.length, 205);
   assert.equal(calculatePeriodProfit(all, 1000, now, 'month').income, 2_050_000);
   await assert.rejects(collectPages(async () => ({ records: [1], nextId: 'stuck' })), /pagination/);
+});
+
+test('a later credit note reverses revenue and stored unit cost on the reversal date, not the original period',()=>{
+  const sale=posted({status:'returned',invoiceDate:parseBaghdadDate('2026-11-30'),creditNote:{total:10000,createdAt:parseBaghdadDate('2026-12-10')}});
+  assert.equal(calculatePeriodProfit([sale],0,now,'month').income,-10000);
+  assert.equal(calculatePeriodProfit([sale],0,now,'month').costs,-6000);
+  assert.equal(calculatePeriodProfit([sale],0,now,'month').gross,-4000);
+  assert.equal(calculatePeriodRevenue([sale],parseBaghdadDate('2026-11-30'),'month').total,10000);
+  assert.equal(calculatePeriodProfit([sale],0,now,'year').net,0);
+});
+test('cash report counts immutable payment/refund dates and flags partial legacy history',()=>{
+  const day= parseBaghdadDate('2026-12-26');
+  const input={payments:[{amount:50,method:'cash',createdAt:day},{amount:75,method:'transfer',createdAt:day},{amount:999,method:'cash',createdAt:parseBaghdadDate('2026-12-25')}],refunds:[{amount:25,method:'cash',createdAt:day}],activatedAt:parseBaghdadDate('2026-12-20')};
+  assert.deepEqual(calculatePeriodReceipts(input,now,'day'),{received:125,refunded:25,net:100,cash:50,transfer:75,unknown:0,complete:true});
+  assert.equal(calculatePeriodReceipts({...input,activatedAt:day},now,'day').complete,false);
+  assert.equal(calculatePeriodReceipts(input,now,'month').complete,false);
+  assert.equal(calculatePeriodReceipts({...input,payments:[{amount:30,method:'unknown',createdAt:day}]},now,'day').complete,false);
 });

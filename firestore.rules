@@ -769,6 +769,17 @@ service cloud.firestore {
         allow get: if isMember(companyId) && resource.data.uid == request.auth.uid;
         allow list, create, update, delete: if false;
       }
+      // Procurement MVP is separately gated in financeControl/config by the
+      // trusted command server; every posted document is client read-only.
+      match /purchaseOrders/{orderId} { allow read: if isCompanyAdmin(companyId); allow write: if false; }
+      match /goodsReceipts/{receiptId} { allow read: if isCompanyAdmin(companyId); allow write: if false; }
+      match /goodsReceiptStates/{receiptId} { allow read: if isCompanyAdmin(companyId); allow write: if false; }
+      match /goodsReceiptReversals/{reversalId} { allow read: if isCompanyAdmin(companyId); allow write: if false; }
+      match /supplierInvoices/{invoiceId} { allow read: if isCompanyAdmin(companyId); allow write: if false; }
+      match /supplierInvoiceStates/{invoiceId} { allow read: if isCompanyAdmin(companyId); allow write: if false; }
+      match /supplierPayments/{paymentId} { allow read: if isCompanyAdmin(companyId); allow write: if false; }
+      match /supplierInvoiceKeys/{keyId} { allow read, write: if false; }
+
       match /financeCustomerLocks/{customerId} {
         allow read, write: if false;
       }
@@ -856,6 +867,11 @@ service cloud.firestore {
         allow create, update: if legacyFinance(companyId) && (canManageStock(companyId) || canSell(companyId))
           && validStock(companyId, stockId, request.resource.data);
         allow delete: if false;
+      }
+
+      match /stockOperations/{operationId} {
+        allow read: if isCompanyAdmin(companyId);
+        allow write: if false;
       }
 
       match /inventoryMovements/{movementId} {

@@ -2,7 +2,7 @@ name: Validate changes
 
 on:
   pull_request:
-    branches: [master]
+    branches: [master, nono/vit-release-candidate-20261226]
   workflow_dispatch:
 
 permissions:
@@ -27,9 +27,15 @@ jobs:
         if: ${{ !cancelled() }}
       - run: npm run test:contacts
         if: ${{ !cancelled() }}
+      - run: npm run test:procurement
+        if: ${{ !cancelled() }}
+      - run: npm run test:ledgers
+        if: ${{ !cancelled() }}
       - run: npm run test:invoice
         if: ${{ !cancelled() }}
       - run: node --experimental-strip-types --test tests/sales-ux.test.mjs tests/list-pagination.test.mjs tests/navigation-model.test.mjs tests/direct-search.test.mjs tests/recurrence-plan.test.mjs
+        if: ${{ !cancelled() }}
+      - run: node --test tests/stock-request-recovery.test.cjs
         if: ${{ !cancelled() }}
       - name: Export web build (no deployment)
         if: ${{ !cancelled() }}
@@ -64,4 +70,4 @@ jobs:
       - run: npm ci
       - run: npm ci --prefix functions
       - run: npm run build --prefix functions
-      - run: npx --yes firebase-tools@14.19.1 emulators:exec --config firebase.finance.emulator.json --only firestore,auth --project demo-vit-finance "VIT_REQUIRE_FINANCE_EMULATOR=1 node --test functions/tests/finance-emulator.test.cjs"
+      - run: npx --yes firebase-tools@14.19.1 emulators:exec --config firebase.finance.emulator.json --only firestore,auth --project demo-vit-finance "VIT_REQUIRE_FINANCE_EMULATOR=1 VIT_REQUIRE_LEDGER_EMULATOR=1 VIT_REQUIRE_PROCUREMENT_EMULATOR=1 VIT_REQUIRE_NEXT_PHASE_EMULATOR=1 node --test --test-concurrency=1 functions/tests/finance-emulator.test.cjs functions/tests/stock-operations-emulator.test.cjs functions/tests/ledger-emulator.test.cjs functions/tests/procurement-emulator.test.cjs functions/tests/next-phase-emulator.test.cjs"

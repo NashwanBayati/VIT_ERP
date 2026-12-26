@@ -24,7 +24,7 @@ import { requestWorkspaceNavigation } from './useWorkspaceDraftGuard';
 import { FinancePendingRecovery } from './FinancePendingRecovery';
 import { activeMenuChild, connectionPresentation, sectionForPath } from './navigationModel';
 
-type MenuChild = { label: string; href: string; actionNew?: boolean; permission?: PermissionKey };
+type MenuChild = { label: string; href: string; actionNew?: boolean; permission?: PermissionKey; adminOnly?: boolean };
 type MenuSection = {
   id: string;
   label: string;
@@ -59,6 +59,8 @@ const SECTIONS: MenuSection[] = [
       { label: 'تعريفات المخازن', href: '/master-data/warehouses' },
       { label: 'إنشاء مخزن جديد', href: '/master-data/warehouses', actionNew: true },
       { label: 'أرصدة المخزون وإدخال كمية', href: '/sales?view=stock' },
+      { label: 'تحويل وجرد المخزون', href: '/stock-operations', adminOnly: true },
+      { label: 'سجل حركات المخزون', href: '/inventory-movements' },
     ],
   },
   {
@@ -78,6 +80,11 @@ const SECTIONS: MenuSection[] = [
       { label: 'قائمة الموردين', href: '/master-data/suppliers' },
       { label: 'إنشاء مورد جديد', href: '/master-data/suppliers', actionNew: true },
     ],
+  },
+  { id: 'procurement', label: 'المشتريات وذمم الموردين', icon: 'truck', href: '/procurement', adminOnly: true },
+  {
+    id: 'tender-report', permission: 'dashboard', label: 'النقد والتحويل الموثق', icon: 'wallet',
+    children: [{ label: 'سجل النقد والتحويل الموثق', href: '/tender-report' }],
   },
   {
     id: 'expenses', permission: 'expenses', label: 'المصروفات', icon: 'expenses',
@@ -165,7 +172,7 @@ function ScopedAppShell({ children }: { children: ReactNode }) {
       || (Array.isArray(section.permission)
         ? section.permission.some((key) => session.permissions[key])
         : session.permissions[section.permission])))
-    .map(section => ({ ...section, children: section.children?.filter(child => !child.permission || session.permissions[child.permission]) }));
+    .map(section => ({ ...section, children: section.children?.filter(child => (!child.adminOnly || admin) && (!child.permission || session.permissions[child.permission])) }));
   const { width } = useWindowDimensions();
   const wide = width >= 900;
   const pathname = usePathname() ?? '/';

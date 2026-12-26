@@ -1362,6 +1362,7 @@ function CompanySalesScreen() {
 
             {view === 'stock' && (
             <>
+            {isOwnerOrAdmin && !stockFormVisible && <ActionButton secondary label="تحويل وجرد المخزون — السجلات" disabled={busy !== null} onPress={() => requestWorkspaceNavigation(() => router.push('/stock-operations'))} />}
             {!stockFormVisible && <RecordTabs busy={busy !== null} tab={stockTab} count={stockRows.length}
               detailsEnabled={stockFormVisible || !!selectedBalance} listEnabled={!stockFormVisible} detailsLabel={stockFormVisible ? 'إدخال كمية' : 'تفاصيل الرصيد'}
               onList={() => { const showList = () => { setStockQuantity(''); setStockFormVisible(false); stockWorkspace.list(); };

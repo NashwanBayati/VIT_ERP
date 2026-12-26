@@ -22,3 +22,5 @@ Read-only movement register classifies purchase receipts and explicit reversals 
 ## Validation
 
 Combined mandatory Firebase Auth+Firestore emulators and per-phase jobs exercise tenant/role, legacy/new gates, immutable records, stock contention/ABA and receipt path, no silent writes, independent customer/supplier tenders, linked records, exact current stock projection and shared idempotent request IDs. Synthetic data only. Physical iPhone/Android camera/HID/printer, actual tenant migration, and real-device end-to-end testing are still outstanding.
+
+The later stacked correction integration is documented in `docs/CORRECTIONS_INTEGRATED_CANDIDATE.md`; this does not change the original #16 rollout or authorize any activation.

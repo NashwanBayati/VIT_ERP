@@ -4,7 +4,7 @@ import {inspectPendingFinanceRequest,resumePendingFinanceRequest} from '../finan
 import type {PendingFinanceRequest} from '../finance/requestJournalModel';
 import {confirmRecordAction} from './confirmRecordAction';
 
-const titles:Record<string,string>={sale:'فاتورة بيع',collect:'دفعة عميل',return:'إرجاع فاتورة',refund:'رد مبلغ',stock:'إدخال مخزون',transferStock:'تحويل مخزون',countStock:'جرد مخزون',dueDate:'تاريخ استحقاق',purchaseOrderCreate:'أمر شراء جديد',purchaseOrderUpdate:'تعديل أمر شراء',purchaseOrderApprove:'اعتماد أمر شراء',purchaseOrderCancel:'إلغاء أمر شراء',purchaseOrderClose:'إغلاق أمر شراء',purchaseReceipt:'استلام بضاعة',purchaseReceiptReverse:'عكس استلام',supplierInvoice:'فاتورة مورد',supplierPayment:'دفعة مورد'};
+const titles:Record<string,string>={sale:'فاتورة بيع',collect:'دفعة عميل',return:'إرجاع فاتورة',refund:'رد مبلغ',stock:'إدخال مخزون',transferStock:'تحويل مخزون',countStock:'جرد مخزون',dueDate:'تاريخ استحقاق',purchaseOrderCreate:'أمر شراء جديد',purchaseOrderUpdate:'تعديل أمر شراء',purchaseOrderApprove:'اعتماد أمر شراء',purchaseOrderCancel:'إلغاء أمر شراء',purchaseOrderClose:'إغلاق أمر شراء',purchaseReceipt:'استلام بضاعة',purchaseReceiptReverse:'عكس استلام',supplierInvoice:'فاتورة مورد',supplierPayment:'دفعة مورد',supplierCredit:'إشعار مورد دائن',supplierRefund:'استرداد من مورد',supplierPaymentCorrection:'تصحيح قيد دفعة مورد'};
 
 export function FinancePendingRecovery({companyId,userId}:{companyId:string;userId:string}){
   const [pending,setPending]=useState<PendingFinanceRequest|null>(null);
@@ -24,7 +24,7 @@ export function FinancePendingRecovery({companyId,userId}:{companyId:string;user
     try{
       const result=await resumePendingFinanceRequest(companyId);
       setPending(null);
-      setMessage(`تم تأكيد الطلب السابق${typeof result.invoiceNumber==='string'?' — '+result.invoiceNumber:typeof result.operationId==='string'?' — '+result.operationId:typeof result.receiptNumber==='string'?' — '+result.receiptNumber:typeof result.orderNumber==='string'?' — '+result.orderNumber:''}. حدّث السجلات ولا تعِد إدخال المعاملة أو المسودة السابقة.`);
+      setMessage(`تم تأكيد الطلب السابق${typeof (result.creditNumber??result.reversalNumber??result.receiptNumber??result.orderNumber??result.invoiceNumber??result.operationId)==='string'?' — '+String(result.creditNumber??result.reversalNumber??result.receiptNumber??result.orderNumber??result.invoiceNumber??result.operationId):''}. حدّث السجلات ولا تعِد إدخال المعاملة أو المسودة السابقة.`);
     }catch(error){setMessage(error instanceof Error?error.message:'تعذر التأكد من الطلب السابق. لا تنشئ طلباً جديداً.');}
     finally{setBusy(false);}
   };

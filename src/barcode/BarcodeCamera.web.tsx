@@ -5,7 +5,7 @@ import type { IScannerControls } from '@zxing/browser';
 export function BarcodeCamera({ onCode, onClose }: CameraProps) {
   const video = useRef<HTMLVideoElement>(null);
   const callback = useRef(onCode);
-  callback.current = onCode;
+  useEffect(() => { callback.current = onCode; }, [onCode]);
   const [message, setMessage] = useState('وجّه الكاميرا الخلفية نحو الباركود.');
   useEffect(() => {
     let active = true;

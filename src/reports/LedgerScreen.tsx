@@ -7,14 +7,14 @@ import { useCompanySession } from '../session/CompanySession';
 import { isLedgerAccessError, readOnlyLedgerRepository, type CurrentStock, type LedgerReadApi } from './ledgerRepository';
 import {
   appendLedgerPage, filterMovements, filterTenders, ledgerCoverage, ledgerDateLabel, ledgerDefaultRange, ledgerNumber,
-  ledgerPermission, linkedStockOperationId, linkedProcurementDocument, linkedSupplierPaymentId, ledgerScope, ledgerSignedQuantity, MOVEMENT_TYPES, movementTypeLabel, sortLoadedLedger,
+  ledgerPermission, linkedStockOperationId, linkedProcurementDocument, linkedSupplierPaymentId, linkedSupplierCorrection, ledgerScope, ledgerSignedQuantity, MOVEMENT_TYPES, movementTypeLabel, sortLoadedLedger,
   sourcesFor, summarizeTender, tenderMethodLabel, tenderVerificationLabel, validateLedgerRange,
   type LedgerContext, type LedgerCursor, type LedgerIdentity, type LedgerKind, type LedgerRange,
   type LedgerRecord, type LedgerSource, type MovementRecord, type MovementType, type TenderMethod, type TenderRecord,
 } from './ledgerModel';
 
 const titleFor = (kind: LedgerKind) => kind === 'movement' ? 'سجل حركات المخزون' : 'سجل النقد والتحويل الموثق';
-const tenderDirection=(row:TenderRecord)=>row.direction==='supplierPayment'?'دفعة مورد':row.direction==='receipt'?'قبض':'ردّ مبلغ';
+const tenderDirection=(row:TenderRecord)=>row.direction==='supplierPayment'?(row.verification==='corrected'?'دفعة مورد مصححة':'دفعة مورد'):row.direction==='supplierRefund'?'استرداد فعلي من مورد':row.direction==='paymentCorrection'?'تصحيح قيد فقط':row.direction==='receipt'?'قبض':'ردّ مبلغ';
 const label = (value: string) => value || 'غير موثق';
 function errorMessage(error: unknown) {
   return isLedgerAccessError(error) ? 'ليس لديك صلاحية عرض هذا التقرير.' : error instanceof Error && /[\u0600-\u06ff]/u.test(error.message) ? error.message : 'تعذر تأكيد قراءة السجل من الخادم. تحقق من الاتصال وتفعيل القواعد المتوافقة.';
@@ -106,7 +106,7 @@ function LedgerResults({identity,createApi,onRefresh,rangeControl,canOpenStockDo
     }}).finally(()=>{busyGuard.current=false;if(live.current)setBusy(false);});
   };
   const movements=useMemo(()=>filterMovements(loaded.records.filter((row):row is MovementRecord=>row.source==='inventoryMovements'),{query:queryText,warehouse,type:movementType}),[loaded.records,queryText,warehouse,movementType]);
-  const tenders=useMemo(()=>filterTenders(loaded.records.filter((row):row is TenderRecord=>row.source==='payments'||row.source==='refunds'||row.source==='supplierPayments'),{query:queryText,method,direction}),[loaded.records,queryText,method,direction]);
+  const tenders=useMemo(()=>filterTenders(loaded.records.filter((row):row is TenderRecord=>row.source!=='inventoryMovements'),{query:queryText,method,direction}),[loaded.records,queryText,method,direction]);
   const rows=useMemo(()=>sortLoadedLedger<LedgerRecord>(identity.kind==='movement'?movements:tenders),[identity.kind,movements,tenders]);
   const workspace=useRecordWorkspace(rows,JSON.stringify([ledgerScope(identity),queryText,warehouse,movementType,method,direction]));
   const selected=workspace.selected;
@@ -133,7 +133,7 @@ function LedgerResults({identity,createApi,onRefresh,rangeControl,canOpenStockDo
             <TextInput accessibilityLabel="تصفية المخزن المحمل" value={warehouse} onChangeText={setWarehouse} placeholder="اسم المخزن الحالي أو معرّفه" style={styles.input}/>
             <View style={styles.chips}><Chip value="all" selected={movementType} title="كل الأنواع" onSelect={setMovementType}/>{Object.entries(MOVEMENT_TYPES).map(([key,title])=><Chip key={key} value={key as MovementType} selected={movementType} title={title} onSelect={setMovementType}/>)}<Chip value="unknown" selected={movementType} title="نوع غير موثق" onSelect={setMovementType}/></View>
           </>:<>
-            <View style={styles.chips}><Chip value="all" selected={direction} title="كل السجلات" onSelect={setDirection}/><Chip value="receipt" selected={direction} title="قبض" onSelect={setDirection}/><Chip value="refund" selected={direction} title="ردّ مبلغ" onSelect={setDirection}/>{identity.includeSupplierPayments&&<Chip value="supplierPayment" selected={direction} title="دفعة مورد" onSelect={setDirection}/>}</View>
+            <View style={styles.chips}><Chip value="all" selected={direction} title="كل السجلات" onSelect={setDirection}/><Chip value="receipt" selected={direction} title="قبض" onSelect={setDirection}/><Chip value="refund" selected={direction} title="ردّ مبلغ" onSelect={setDirection}/>{identity.includeSupplierPayments&&<><Chip value="supplierPayment" selected={direction} title="دفعة مورد" onSelect={setDirection}/><Chip value="supplierRefund" selected={direction} title="استرداد من مورد" onSelect={setDirection}/><Chip value="paymentCorrection" selected={direction} title="تصحيح قيد (غير نقدي)" onSelect={setDirection}/></>}</View>
             <View style={styles.chips}><Chip value="all" selected={method} title="كل طرق الدفع" onSelect={setMethod}/><Chip value="cash" selected={method} title="نقدي" onSelect={setMethod}/><Chip value="transfer" selected={method} title="تحويل" onSelect={setMethod}/><Chip value="unknown" selected={method} title="طريقة غير موثقة" onSelect={setMethod}/></View>
           </>)}
           <Text style={styles.hint}>{more?'توجد صفحات إضافية في نطاق الخادم. الأعداد والإجماليات ليست كل نتائج الفترة.':'انتهت الصفحات المتاحة في نطاق القراءة؛ لا يعني اكتمال التاريخ المحاسبي.'} القراءة المتتابعة ليست لقطة واحدة، حدّث لآخر البيانات.</Text>
@@ -142,13 +142,14 @@ function LedgerResults({identity,createApi,onRefresh,rangeControl,canOpenStockDo
         </View>
         {identity.kind==='tender'&&<View style={styles.card}>
           <Text style={styles.heading}>المبالغ الموثقة في الصفحات المعروضة المطابقة فقط (د.ع)</Text>
-          <Text style={styles.warning}>{ledgerCoverage(identity.range,loaded.context)} لا يحسب التقرير رصيد البنك أو الصندوق ولا يشمل المصروفات. {identity.includeSupplierPayments?'دفعات الموردين الموثقة تعرض مستقلة عن رد العملاء ولا تعني اكتمال ذمم الموردين.':'عرض دفعات الموردين للمالك والمدير فقط.'}</Text>
+          <Text style={styles.warning}>{ledgerCoverage(identity.range,loaded.context)} لا يحسب التقرير رصيد البنك أو الصندوق ولا يشمل المصروفات. {identity.includeSupplierPayments?'دفعات الموردين واسترداد المال منهم تعرض مستقلة عن رد العملاء. القيد الخاطئ المصحح مستبعد حتى لو وقع التصحيح خارج الفترة المختارة؛ التصحيح نفسه لا يمثل مالاً مستلماً. القراءة ليست لقطة محاسبية مغلقة.':'عرض دفعات الموردين للمالك والمدير فقط.'}</Text>
           {!tenderSummary.overflow?<View style={styles.summary}>
             <Summary label="قبض نقدي موثق" value={tenderSummary.cashReceived}/><Summary label="ردّ نقدي موثق" value={tenderSummary.cashRefunded}/>
             <Summary label="قبض بتحويل موثق" value={tenderSummary.transferReceived}/><Summary label="ردّ بتحويل موثق" value={tenderSummary.transferRefunded}/>
-            <Summary label="قبض قديم — طريقة غير موثقة" value={tenderSummary.legacyReceived}/>{identity.includeSupplierPayments&&<><Summary label="دفعات موردين نقدية موثقة" value={tenderSummary.supplierCashPaid}/><Summary label="دفعات موردين بتحويل موثقة" value={tenderSummary.supplierTransferPaid}/></>}
+            <Summary label="قبض قديم — طريقة غير موثقة" value={tenderSummary.legacyReceived}/>{identity.includeSupplierPayments&&<><Summary label="دفعات موردين نقدية موثقة" value={tenderSummary.supplierCashPaid}/><Summary label="دفعات موردين بتحويل موثقة" value={tenderSummary.supplierTransferPaid}/><Summary label="استرداد نقد فعلي من موردين" value={tenderSummary.supplierCashRefunded}/><Summary label="استرداد تحويل فعلي من موردين" value={tenderSummary.supplierTransferRefunded}/></>}
           </View>:<Text style={styles.error}>تعذر جمع المبالغ بأمان؛ راجع السجلات المعروضة دون إجمالي.</Text>}
           <Text style={styles.hint}>{ledgerNumber(tenderSummary.documentedCount)} حدث موثق، {ledgerNumber(tenderSummary.legacyCount)} قبض قديم، {ledgerNumber(tenderSummary.unverifiedCount)} سجل غير مكتمل مستبعد من المبالغ الموثقة. لا يُعدّ إرجاع فاتورة أو إشعار دائن إثباتاً لردّ المال.</Text>
+          {identity.includeSupplierPayments&&<Text style={styles.hint}>{ledgerNumber(tenderSummary.correctedPaymentCount)} قيد دفعة مورد مصحح مستبعد من المدفوع الفعلي، {ledgerNumber(tenderSummary.noncashCorrectionCount)} مستند تصحيح قيد (لا حركة نقدية) ضمن السجلات المعروضة.</Text>}
         </View>}
         {identity.kind==='movement'&&<Text style={styles.hint}>حركات المخزون تسجل تغير الكمية فقط. لا تُجمع كميات أصناف مختلفة، ولا يُستنتج منها رصيد تاريخي أو قيمة مخزون. الحركات غير المكتملة ضمن النتائج: {ledgerNumber(movements.filter(row=>row.incomplete).length)}.</Text>}
         </>}
@@ -187,7 +188,7 @@ function MovementDetails({row,identity,api,onDenied,canOpenStockDocuments}:{row:
       {label:'معرّف المنشئ',value:label(row.createdBy)},{label:'معرّف الحركة',value:row.documentId},
     ]}/>
     {!!operationId&&<Button text="فتح مستند التحويل / الجرد المرتبط" onPress={()=>router.push({pathname:'/stock-operations',params:{operationId}})} secondary/>}
-    {!!purchase&&<Button text={purchase.kind==='receipt'?'فتح مستند استلام المشتريات المرتبط':'فتح مستند عكس الاستلام المرتبط'} onPress={()=>router.push({pathname:'/procurement',params:purchase.kind==='receipt'?{receiptId:purchase.id}:{reversalId:purchase.id}})} secondary/>}
+    {!!purchase&&<Button text={purchase.kind==='receipt'?'فتح مستند استلام المشتريات المرتبط':purchase.kind==='reversal'?'فتح مستند عكس الاستلام المرتبط':'فتح إشعار المورد الدائن / المرتجع المرتبط'} onPress={()=>router.push({pathname:'/procurement',params:purchase.kind==='receipt'?{receiptId:purchase.id}:purchase.kind==='reversal'?{reversalId:purchase.id}:{creditId:purchase.id}})} secondary/>}
     <View style={styles.card}><Text style={styles.heading}>كمية المخزون الحالية في المخزن</Text><Text style={styles.hint}>قراءة مستقلة من سجل المخزون الآن، وليست كمية الحركة السابقة أو قيمة محاسبية.</Text>
       <Button text={busy?'جارٍ التأكد…':'قراءة الكمية الحالية من المصدر'} onPress={fetchBalance} disabled={busy||!row.productId||!row.warehouseId} secondary/>
       {!!stock&&<Text accessibilityLiveRegion="polite" style={styles.count}>{stock.kind==='found'?`الكمية المسجلة حالياً: ${ledgerNumber(stock.quantity)} | آخر تحديث محفوظ: ${ledgerDateLabel(stock.observedAt)}`:'لا يوجد سجل كمية للمخزن والصنف؛ لا نستنتج أن الرصيد صفر.'}</Text>}
@@ -196,19 +197,21 @@ function MovementDetails({row,identity,api,onDenied,canOpenStockDocuments}:{row:
   </>;
 }
 function TenderDetails({row,canOpenDocuments}:{row:TenderRecord;canOpenDocuments:boolean}) {
-  const paymentId=linkedSupplierPaymentId(row,canOpenDocuments);
+  const paymentId=linkedSupplierPaymentId(row,canOpenDocuments),correction=linkedSupplierCorrection(row,canOpenDocuments);
   return <>
-    <Text style={row.verification==='documented'?styles.hint:styles.warning}>{tenderVerificationLabel(row)}. {row.direction==='supplierPayment'?'عرض دفعة مورد مسجلة فعلياً خارج النظام، لا ينفذ تحويلاً ولا يستنتج رصيداً.':row.direction==='refund'?'عرض حدث ردّ مبلغ محفوظ، لا استنتاج من المرتجع.':'عرض قبض مرتبط بالسجل، لا يعني رصيد الصندوق أو البنك.'}</Text>
+    <Text style={row.verification==='documented'?styles.hint:styles.warning}>{tenderVerificationLabel(row)}. {row.verification==='unverified'?'السجل غير مكتمل، ولا يعد دفعاً أو استرداداً فعلياً موثقاً.':row.verification==='corrected'?'القيد الأصلي مصحح ومستبعد من المدفوع الفعلي. لا يعني استلام مال.':row.direction==='paymentCorrection'?'تصحيح تسجيل خاطئ، ليس استرداداً فعلياً ولا ينفذ تحويلاً.':row.direction==='supplierRefund'?'استرداد مالي فعلي من المورد، يسجل كحدث مستقل لا كرد مبلغ للعميل.':row.direction==='supplierPayment'?'عرض دفعة مورد مسجلة فعلياً خارج النظام، لا ينفذ تحويلاً ولا يستنتج رصيداً.':row.direction==='refund'?'عرض حدث ردّ مبلغ محفوظ، لا استنتاج من المرتجع.':'عرض قبض مرتبط بالسجل، لا يعني رصيد الصندوق أو البنك.'}</Text>
     <DetailFields title="الحدث المالي المحفوظ" fields={[
-      {label:'الاتجاه',value:row.direction==='supplierPayment'?'دفعة إلى مورد':row.direction==='receipt'?'قبض من عميل':'ردّ مبلغ لعميل'},{label:'حالة التوثيق',value:tenderVerificationLabel(row)},
-      {label:'وقت التسجيل (بغداد)',value:ledgerDateLabel(row.date)},{label:'طريقة الدفع',value:tenderMethodLabel(row.method)},
-      {label:'المبلغ المسجل (د.ع)',value:ledgerNumber(row.amount)},{label:'مصدر الحدث',value:row.origin==='supplier_payment'?'دفعة مورد فعلية':row.origin==='initial'?'الدفعة عند الإصدار':row.origin==='collection'?'دفعة لاحقة':'غير موثق أو غير منطبق'},
+      {label:'الاتجاه',value:tenderDirection(row)},{label:'حالة التوثيق',value:tenderVerificationLabel(row)},
+      {label:'وقت التسجيل (بغداد)',value:ledgerDateLabel(row.date)},{label:row.direction==='paymentCorrection'||row.verification==='corrected'?'طريقة القيد الأصلي':'طريقة الدفع أو الاسترداد',value:tenderMethodLabel(row.method)},
+      {label:row.direction==='paymentCorrection'||row.verification==='corrected'?'قيمة القيد (ليس حركة نقدية)':'المبلغ المسجل (د.ع)',value:ledgerNumber(row.amount)},{label:'مصدر الحدث',value:row.origin==='supplier_payment_correction'?'تصحيح قيد غير نقدي':row.origin==='supplier_refund'?'استرداد فعلي من المورد':row.origin==='supplier_payment'?'قيد دفعة مورد':row.origin==='initial'?'الدفعة عند الإصدار':row.origin==='collection'?'دفعة لاحقة':'غير موثق أو غير منطبق'},
       {label:'رقم الفاتورة',value:label(row.invoiceNumber)},{label:'معرّف الفاتورة',value:label(row.supplierInvoiceId||row.saleId)},
-      ...(row.direction==='supplierPayment'?[{label:'المورد المسجل',value:label(row.supplierName)},{label:'رقم فاتورة المورد',value:label(row.vendorInvoiceNumber)}]:[]),
+      ...(row.source.startsWith('supplier')?[{label:'المورد المسجل',value:label(row.supplierName)},{label:'رقم فاتورة المورد',value:label(row.vendorInvoiceNumber)}]:[]),
+      ...(row.businessDate?[{label:'تاريخ الحدث الفعلي / التصحيح',value:row.businessDate}]:[]),...(row.reason?[{label:'السبب',value:row.reason}]:[]),...(row.originalPaymentId?[{label:'معرّف القيد الأصلي',value:row.originalPaymentId}]:[]),
       {label:'رقم إشعار الإرجاع',value:label(row.creditNumber)},{label:'معرّف إشعار الإرجاع',value:label(row.creditNoteId)},
       {label:'معرّف المنشئ',value:label(row.createdBy)},{label:'معرّف الحدث',value:row.documentId},
     ]}/>
     {!!paymentId&&<Button text="فتح مستند دفعة المورد المرتبط" onPress={()=>router.push({pathname:'/procurement',params:{paymentId}})} secondary/>}
+    {!!correction&&<Button text={correction.kind==='refund'?'فتح مستند الاسترداد الفعلي':'فتح مستند تصحيح القيد'} onPress={()=>router.push({pathname:'/procurement',params:correction.kind==='refund'?{supplierRefundId:correction.id}:{paymentCorrectionId:correction.id}})} secondary/>}
   </>;
 }
 const styles=StyleSheet.create({

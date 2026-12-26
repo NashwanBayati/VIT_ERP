@@ -2,7 +2,7 @@ import type { Firestore, QueryConstraint } from 'firebase/firestore';
 import { getFirebaseDb } from '../firebase';
 import { collection, doc, documentId, getDocFromServer, getDocsFromServer, limit, orderBy, query, startAfter, Timestamp, where } from '../sales/firestoreApi';
 import {
-  assertLedgerCursor, decodeMovement, decodeTender, ledgerDateBounds, ledgerPermission, ledgerScope,
+  assertLedgerCursor, decodeMovement, decodeTender, projectSupplierPayment, projectSupplierPaymentCorrection, ledgerDateBounds, ledgerPermission, ledgerScope,
   LEDGER_PAGE_SIZE, observedLedgerDate, validLedgerId, type LedgerContext, type LedgerCursor, type LedgerIdentity,
   type LedgerPage, type LedgerRecord, type LedgerSource, type MovementRecord,
 } from './ledgerModel';
@@ -92,7 +92,17 @@ export function createReadOnlyLedgerRepository(db: Firestore): LedgerReadApi {
           const [product,warehouse]=await Promise.all([lookup(identity,'products',movement.productId),lookup(identity,'warehouses',movement.warehouseId)]);
           return {...movement,productLabel:product.name,productSku:product.sku,warehouseLabel:warehouse.name};
         }))
-        : docs.map(entry=>decodeTender(source,entry.id,entry.data(),identity.companyId));
+        : await Promise.all(docs.map(async entry=>{
+          if(source==='supplierPayments'){
+            const correction=await getDocFromServer(doc(db,...path(identity.companyId),'supplierPaymentCorrections',entry.id));requireFresh(correction.metadata);
+            return projectSupplierPayment(entry.id,entry.data(),correction.exists()?correction.data():null,identity.companyId);
+          }
+          if(source==='supplierPaymentCorrections'){
+            const original=await getDocFromServer(doc(db,...path(identity.companyId),'supplierPayments',entry.id));requireFresh(original.metadata);
+            return projectSupplierPaymentCorrection(entry.id,entry.data(),original.exists()?original.data():null,identity.companyId);
+          }
+          return decodeTender(source,entry.id,entry.data(),identity.companyId);
+        }));
       // Reconfirm the access after asynchronous name reads, so a permission
       // change during paging cannot render an old scope's new rows.
       await access(identity);

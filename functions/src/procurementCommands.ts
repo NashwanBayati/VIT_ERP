@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { FieldValue, type Firestore, type Transaction, type DocumentReference, type DocumentData } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { amount, conflict, docId, plus, record, text } from './financePolicy';
+import { payable,verifyPayable } from './procurementCorrectionPolicy';
 import { canExecuteProcurement, lineAmounts, parseProcurementCommand, summarizeLines, type ProcurementCommand, type OrderInputLine } from './procurementPolicy';
 
 type Obj=Record<string,unknown>;
@@ -158,14 +159,14 @@ async function recordSupplierPayment(tx:Transaction,company:DocumentReference,ui
   const [invoiceDoc,stateDoc,paymentDoc]=await Promise.all([tx.get(invoiceRef),tx.get(stateRef),tx.get(paymentRef)]);
   if(paymentDoc.exists)return conflict('رقم الدفعة مستخدم.');const invoice=requireDoc(invoiceDoc.data(),'فاتورة المورد'),state=requireDoc(stateDoc.data(),'حالة الذمة');
   if(invoice.companyId!==c.companyId||invoice.status!=='posted'||state.invoiceId!==c.invoiceId||state.supplierId!==invoice.supplierId||!['open','partial'].includes(String(state.status)))return conflict('فاتورة المورد غير متاحة للدفع.');
-  checkRevision(state.revision,c.expectedRevision);const total=amount(invoice.total,'مجموع الفاتورة'),paid=amount(state.paidAmount,'المدفوع'),remaining=amount(state.remainingAmount,'المتبقي');
-  if(state.total!==total||plus(paid,remaining)!==total)return conflict('إجماليات الذمة غير متطابقة.');if(c.amount>remaining)return conflict('المبلغ أكبر من المتبقي على المورد.');
+  checkRevision(state.revision,c.expectedRevision);const total=amount(invoice.total,'مجموع الفاتورة'),projection=verifyPayable(invoice,state);
+  if(c.amount>projection.remainingAmount)return conflict('المبلغ أكبر من المتبقي على المورد.');
   const supplierId=docId(invoice.supplierId,'المورد');if(!(await tx.get(company.collection('suppliers').doc(supplierId))).exists)return conflict('سجل المورد غير موجود. راجع الإدارة.');
   // A supplier may be inactive now: an existing payable can still be settled.
   // Pure recording of a human-confirmed prior payment; never initiate transfer.
-  const paidAmount=plus(paid,c.amount),remainingAmount=remaining-c.amount,status=remainingAmount===0?'paid':'partial',revision=plus(c.expectedRevision,1),invoiceNumber=text(invoice.invoiceNumber,'رقم الفاتورة',60,true);
+  const updated=payable(total,projection.creditAmount,plus(projection.paidAmount,c.amount),projection.refundedAmount),revision=plus(c.expectedRevision,1),invoiceNumber=text(invoice.invoiceNumber,'رقم الفاتورة',60,true);
   tx.create(paymentRef,{companyId:c.companyId,financeVersion:2,direction:'supplier',origin:'supplier_payment',supplierId,supplierName:text(invoice.supplierName,'اسم المورد',120,true),supplierInvoiceId:c.invoiceId,invoiceNumber,vendorInvoiceNumber:text(invoice.vendorInvoiceNumber,'رقم فاتورة المورد',100,true),amount:c.amount,method:c.method,confirmedActual:true,note:c.note,createdBy:uid,createdAt:now(),requestId:c.requestId});
-  tx.update(stateRef,{paidAmount,remainingAmount,status,revision,updatedAt:now()});return {paymentId:paymentRef.id,invoiceId:c.invoiceId,invoiceNumber,paidAmount,remainingAmount,status,revision};
+  tx.update(stateRef,{...updated,revision,updatedAt:now()});return {paymentId:paymentRef.id,invoiceId:c.invoiceId,invoiceNumber,...updated,revision};
 }
 
 // Called by the existing authenticated financialCommand endpoint. Same global

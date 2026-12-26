@@ -1,7 +1,7 @@
 // Presentation-only audit projections. No writes, inferred stock opening
 // balances, guessed tender, or refund amounts derived from invoices.
 export type LedgerKind = 'movement' | 'tender';
-export type LedgerSource = 'inventoryMovements' | 'payments' | 'refunds' | 'supplierPayments';
+export type LedgerSource = 'inventoryMovements' | 'payments' | 'refunds' | 'supplierPayments' | 'supplierRefunds' | 'supplierPaymentCorrections';
 export type LedgerRange = { mode: 'all' } | { mode: 'period'; from: string; to: string };
 export type LedgerCursor = { scope: string; source: LedgerSource; lastId: string; lastCreatedAt?: unknown };
 export type LedgerIdentity = { companyId: string; userId: string; kind: LedgerKind; range: LedgerRange; includeSupplierPayments?:boolean };
@@ -51,7 +51,7 @@ export function ledgerDateBounds(range: Extract<LedgerRange, { mode: 'period' }>
 export function ledgerScope(identity: LedgerIdentity): string {
   return JSON.stringify([identity.companyId, identity.userId, identity.kind, validateLedgerRange(identity.range), !!identity.includeSupplierPayments]);
 }
-export function sourcesFor(kind: LedgerKind,includeSupplierPayments=false): readonly LedgerSource[] { return kind === 'movement' ? ['inventoryMovements'] : includeSupplierPayments?['payments','refunds','supplierPayments']:['payments','refunds']; }
+export function sourcesFor(kind: LedgerKind,includeSupplierPayments=false): readonly LedgerSource[] { return kind === 'movement' ? ['inventoryMovements'] : includeSupplierPayments?['payments','refunds','supplierPayments','supplierRefunds','supplierPaymentCorrections']:['payments','refunds']; }
 export function assertLedgerCursor(identity: LedgerIdentity, source: LedgerSource, cursor?: LedgerCursor | null) {
   if (!sourcesFor(identity.kind,identity.includeSupplierPayments).includes(source)) throw new Error('مصدر السجل غير متاح.');
   if (cursor && (cursor.scope !== ledgerScope(identity) || cursor.source !== source || !validLedgerId(cursor.lastId) || (identity.range.mode === 'period' && !observedLedgerDate(cursor.lastCreatedAt)))) throw new Error('مؤشر الصفحة لا يطابق نطاق التقرير.');
@@ -77,7 +77,7 @@ const integer = (value: unknown): value is number => typeof value === 'number' &
 const positiveAmount = (value: unknown): value is number => integer(value) && value > 0;
 
 export const MOVEMENT_TYPES = {
-  sale: 'بيع', return: 'إرجاع بيع (مخزون)', adjustment: 'تسوية مخزون', purchase: 'شراء / استلام', purchase_receipt: 'استلام بضاعة', purchase_receipt_reversal:'عكس استلام بضاعة',
+  sale: 'بيع', return: 'إرجاع بيع (مخزون)', adjustment: 'تسوية مخزون', purchase: 'شراء / استلام', purchase_receipt: 'استلام بضاعة', purchase_receipt_reversal:'عكس استلام بضاعة', supplier_return:'إرجاع بضاعة مفوترة للمورد',
   transfer_in: 'تحويل وارد', transfer_out: 'تحويل صادر', count_adjustment: 'فرق جرد',
 } as const;
 export type MovementType = keyof typeof MOVEMENT_TYPES | 'unknown';
@@ -97,7 +97,7 @@ export function decodeMovement(id: string, data: Record<string, unknown>): Movem
   const quantity = integer(data.quantity) ? data.quantity : null;
   const beforeQuantity = integer(data.beforeQuantity) ? data.beforeQuantity : null;
   const afterQuantity = integer(data.afterQuantity) ? data.afterQuantity : null;
-  const signConflict = quantity !== null && ((['sale','transfer_out','purchase_receipt_reversal'].includes(movementType) && quantity > 0) || (['purchase','purchase_receipt','return','transfer_in'].includes(movementType) && quantity < 0));
+  const signConflict = quantity !== null && ((['sale','transfer_out','purchase_receipt_reversal','supplier_return'].includes(movementType) && quantity > 0) || (['purchase','purchase_receipt','return','transfer_in'].includes(movementType) && quantity < 0));
   // Before/after only when actually stored and internally consistent. Never
   // reconstruct historical balances from today’s warehouseStock or movements.
   const balanceConflict = beforeQuantity !== null && afterQuantity !== null && quantity !== null && afterQuantity - beforeQuantity !== quantity;
@@ -114,38 +114,70 @@ export function linkedStockOperationId(row:MovementRecord,admin:boolean):string|
   if(row.referenceType==='count'&&row.movementType==='count_adjustment')return row.referenceId;
   return null;
 }
-export function linkedProcurementDocument(row:MovementRecord,admin:boolean):{kind:'receipt'|'reversal';id:string}|null {
+export function linkedProcurementDocument(row:MovementRecord,admin:boolean):{kind:'receipt'|'reversal'|'credit';id:string}|null {
   if(!admin||row.incomplete||row.quantity===null||row.quantity===0||row.referenceId!==row.requestId||! /^[A-Za-z0-9_-]{16,150}$/.test(row.referenceId)||row.beforeQuantity===null||row.afterQuantity===null)return null;
   if(row.referenceType==='purchase_receipt'&&row.movementType==='purchase_receipt')return {kind:'receipt',id:row.referenceId};
   if(row.referenceType==='purchase_receipt_reversal'&&row.movementType==='purchase_receipt_reversal')return {kind:'reversal',id:row.referenceId};
+  if(row.referenceType==='supplier_return'&&row.movementType==='supplier_return')return {kind:'credit',id:row.referenceId};
   return null;
 }
 export type TenderMethod = 'cash' | 'transfer' | 'unknown';
 export type TenderRecord = {
-  id: string; source: 'payments' | 'refunds' | 'supplierPayments'; documentId: string; date: Date | null; amount: number | null;
-  method: TenderMethod; verification: 'documented' | 'legacy' | 'unverified'; direction: 'receipt' | 'refund' | 'supplierPayment';
-  origin: 'initial' | 'collection' | 'supplier_payment' | 'unknown'; supplierInvoiceId:string; supplierId:string; supplierName:string; vendorInvoiceNumber:string; invoiceNumber: string; saleId: string; creditNumber: string; creditNoteId: string; createdBy: string; requestId: string;
+  id: string; source: Exclude<LedgerSource,'inventoryMovements'>; documentId: string; date: Date | null; amount: number | null;
+  method: TenderMethod; verification: 'documented' | 'legacy' | 'unverified' | 'corrected' | 'noncashCorrection'; direction: 'receipt' | 'refund' | 'supplierPayment' | 'supplierRefund' | 'paymentCorrection';
+  origin: 'initial' | 'collection' | 'supplier_payment' | 'supplier_refund' | 'supplier_payment_correction' | 'unknown'; supplierInvoiceId:string; supplierId:string; supplierName:string; vendorInvoiceNumber:string; invoiceNumber: string; saleId: string; creditNumber: string; creditNoteId: string; createdBy: string; requestId: string; originalPaymentId:string; businessDate:string; reason:string;
 };
 export function decodeTender(source: TenderRecord['source'], id: string, data: Record<string, unknown>,companyId?:string): TenderRecord {
   const date = observedLedgerDate(data.createdAt), amount = positiveAmount(data.amount) ? data.amount : null;
   const saleId = idValue(data.saleId), creditNoteId = idValue(data.creditNoteId), creditNumber = text(data.creditNumber), invoiceNumber = text(data.invoiceNumber), createdBy = idValue(data.createdBy), requestId = idValue(data.requestId);
-  const origin: TenderRecord['origin'] = data.origin === 'initial' || data.origin === 'collection' || data.origin==='supplier_payment' ? data.origin : 'unknown';
-  const supplierInvoiceId=idValue(data.supplierInvoiceId),supplierId=idValue(data.supplierId),supplierName=text(data.supplierName),vendorInvoiceNumber=text(data.vendorInvoiceNumber);
-  const supplier=source==='supplierPayments';
-  const properDirection = supplier?data.direction==='supplier':source === 'payments' ? data.direction === 'customer' : data.direction === 'refund';
+  const origin: TenderRecord['origin'] = data.origin === 'initial' || data.origin === 'collection' || data.origin==='supplier_payment'||data.origin==='supplier_refund'||data.origin==='supplier_payment_correction' ? data.origin : 'unknown';
+  const payment=source==='supplierPayments',supplierRefund=source==='supplierRefunds',correction=source==='supplierPaymentCorrections',supplier=payment||supplierRefund||correction;
+  const supplierInvoiceId=idValue(payment?data.supplierInvoiceId:data.invoiceId),supplierId=idValue(data.supplierId),supplierName=text(data.supplierName),vendorInvoiceNumber=text(data.vendorInvoiceNumber),originalPaymentId=idValue(data.paymentId);
+  const businessDate=text(supplierRefund?data.actualDate:correction?data.correctionDate:undefined),reason=text(data.reason);
+  const properDirection = payment?data.direction==='supplier':supplierRefund?data.direction==='supplier_refund':correction?data.direction==='supplier_payment_correction':source === 'payments' ? data.direction === 'customer' : data.direction === 'refund';
   const validMethod = data.method === 'cash' || data.method === 'transfer';
-  const linked = supplier?!!idValue(data.companyId)&&(!companyId||data.companyId===companyId)&&!!supplierInvoiceId&&!!supplierId&&!!supplierName&&!!vendorInvoiceNumber&&!!invoiceNumber&&origin==='supplier_payment'&&data.confirmedActual===true:!!saleId && !!invoiceNumber && (source === 'payments' ? origin === 'initial'||origin==='collection' : !!creditNoteId && !!creditNumber);
+  const supplierLinked=!!idValue(data.companyId)&&(!companyId||data.companyId===companyId)&&!!supplierInvoiceId&&!!supplierId&&!!supplierName&&!!vendorInvoiceNumber&&!!invoiceNumber;
+  const linked = supplier?supplierLinked&&(payment?origin==='supplier_payment'&&data.confirmedActual===true:supplierRefund?origin==='supplier_refund'&&data.confirmedActual===true&&validCivilDay(businessDate)&&!!reason:origin==='supplier_payment_correction'&&data.confirmedErroneousRecord===true&&data.actualMoneyReceived===false&&originalPaymentId===id&&!!observedLedgerDate(data.originalPostedAt)&&validCivilDay(businessDate)&&!!reason):!!saleId && !!invoiceNumber && (source === 'payments' ? origin === 'initial'||origin==='collection' : !!creditNoteId && !!creditNumber);
   const documented = data.financeVersion === 2 && !!date && amount !== null && properDirection && validMethod && linked && !!createdBy && !!requestId;
   const legacy = source === 'payments' && (data.financeVersion === undefined || data.financeVersion === 1) && properDirection && !!date && amount !== null && !!saleId;
   return { id:`${source}:${id}`,source,documentId:id,date,amount,method:documented ? data.method as 'cash' | 'transfer' : 'unknown',
-    verification:documented?'documented':legacy?'legacy':'unverified',direction:supplier?'supplierPayment':source==='payments'?'receipt':'refund',origin,invoiceNumber,saleId,creditNumber,creditNoteId,supplierInvoiceId,supplierId,supplierName,vendorInvoiceNumber,createdBy,requestId };
+    verification:documented?(correction?'noncashCorrection':'documented'):legacy?'legacy':'unverified',direction:payment?'supplierPayment':supplierRefund?'supplierRefund':correction?'paymentCorrection':source==='payments'?'receipt':'refund',origin,invoiceNumber,saleId,creditNumber,creditNoteId,supplierInvoiceId,supplierId,supplierName,vendorInvoiceNumber,createdBy,requestId,originalPaymentId,businessDate,reason };
 }
-export function linkedSupplierPaymentId(row:TenderRecord,admin:boolean):string|null {return admin&&row.source==='supplierPayments'&&row.verification==='documented'&&/^[A-Za-z0-9_-]{16,150}$/.test(row.documentId)?row.documentId:null;}
+function samePostedAt(left:unknown,right:unknown):boolean {
+  const a=observedLedgerDate(left),b=observedLedgerDate(right);
+  if(!a||!b||a.getTime()!==b.getTime())return false;
+  const parts=(value:unknown)=>value&&typeof value==='object'&&'seconds' in value&&'nanoseconds' in value?[value.seconds,value.nanoseconds]:null;
+  const x=parts(left),y=parts(right);
+  return x&&y?x[0]===y[0]&&x[1]===y[1]:!x&&!y;
+}
+// Check the exact original/correction pairing independent of a report's date
+// range or loaded pages. A correction is never money received. A malformed
+// pairing fails closed rather than counting a disputed original as actual cash.
+export function verifiesPaymentCorrection(paymentId:string,payment:Record<string,unknown>,correction:Record<string,unknown>,companyId:string):boolean {
+  const original=decodeTender('supplierPayments',paymentId,payment,companyId),replacement=decodeTender('supplierPaymentCorrections',paymentId,correction,companyId);
+  return original.verification==='documented'&&replacement.verification==='noncashCorrection'&&replacement.originalPaymentId===paymentId&&original.supplierInvoiceId===replacement.supplierInvoiceId&&original.supplierId===replacement.supplierId&&original.invoiceNumber===replacement.invoiceNumber&&original.vendorInvoiceNumber===replacement.vendorInvoiceNumber&&original.amount===replacement.amount&&original.method===replacement.method&&samePostedAt(payment.createdAt,correction.originalPostedAt)&&!!replacement.date&&!!original.date&&replacement.date>=original.date;
+}
+export function projectSupplierPayment(paymentId:string,payment:Record<string,unknown>,correction:Record<string,unknown>|null,companyId:string):TenderRecord {
+  const original=decodeTender('supplierPayments',paymentId,payment,companyId);
+  if(!correction)return original;
+  return verifiesPaymentCorrection(paymentId,payment,correction,companyId)?{...original,verification:'corrected',originalPaymentId:paymentId,businessDate:text(correction.correctionDate),reason:text(correction.reason)}:{...original,verification:'unverified',method:'unknown'};
+}
+export function projectSupplierPaymentCorrection(id:string,correction:Record<string,unknown>,payment:Record<string,unknown>|null,companyId:string):TenderRecord {
+  const decoded=decodeTender('supplierPaymentCorrections',id,correction,companyId);
+  return payment&&verifiesPaymentCorrection(id,payment,correction,companyId)?decoded:{...decoded,verification:'unverified',method:'unknown'};
+}
+export function linkedSupplierPaymentId(row:TenderRecord,admin:boolean):string|null {return admin&&row.source==='supplierPayments'&&(row.verification==='documented'||row.verification==='corrected')&&/^[A-Za-z0-9_-]{16,150}$/.test(row.documentId)?row.documentId:null;}
+export function linkedSupplierCorrection(row:TenderRecord,admin:boolean):{kind:'refund'|'paymentCorrection';id:string}|null {
+  if(!admin||! /^[A-Za-z0-9_-]{16,150}$/.test(row.documentId))return null;
+  if(row.source==='supplierRefunds'&&row.verification==='documented')return {kind:'refund',id:row.documentId};
+  if(row.source==='supplierPaymentCorrections'&&row.verification==='noncashCorrection')return {kind:'paymentCorrection',id:row.documentId};
+  return null;
+}
 export function tenderMethodLabel(method: TenderMethod) { return method === 'cash' ? 'نقدي' : method === 'transfer' ? 'تحويل' : 'غير موثقة'; }
-export function tenderVerificationLabel(row: TenderRecord) { return row.verification === 'documented' ? 'مسجلة بطريقة موثقة' : row.verification === 'legacy' ? 'قبض قديم — طريقة غير موثقة' : 'سجل غير مكتمل التوثيق'; }
-export type TenderSummary = { cashReceived: number; cashRefunded: number; transferReceived: number; transferRefunded: number; supplierCashPaid:number; supplierTransferPaid:number; legacyReceived: number; documentedCount: number; legacyCount: number; unverifiedCount: number; overflow: boolean };
+export function tenderVerificationLabel(row: TenderRecord) { return row.verification === 'documented' ? 'مسجلة بطريقة موثقة' : row.verification === 'legacy' ? 'قبض قديم — طريقة غير موثقة' : row.verification==='corrected'?'قيد دفعة خاطئ مصحح — مستبعد من المدفوع الفعلي':row.verification==='noncashCorrection'?'تصحيح قيد موثق — ليس حركة مالية فعلية':'سجل غير مكتمل التوثيق'; }
+export type TenderSummary = { cashReceived: number; cashRefunded: number; transferReceived: number; transferRefunded: number; supplierCashPaid:number; supplierTransferPaid:number; supplierCashRefunded:number; supplierTransferRefunded:number; correctedPaymentCount:number; noncashCorrectionCount:number; legacyReceived: number; documentedCount: number; legacyCount: number; unverifiedCount: number; overflow: boolean };
 export function summarizeTender(records: readonly TenderRecord[]): TenderSummary {
-  const s: TenderSummary = { cashReceived:0,cashRefunded:0,transferReceived:0,transferRefunded:0,supplierCashPaid:0,supplierTransferPaid:0,legacyReceived:0,documentedCount:0,legacyCount:0,unverifiedCount:0,overflow:false };
+  const s: TenderSummary = { cashReceived:0,cashRefunded:0,transferReceived:0,transferRefunded:0,supplierCashPaid:0,supplierTransferPaid:0,supplierCashRefunded:0,supplierTransferRefunded:0,correctedPaymentCount:0,noncashCorrectionCount:0,legacyReceived:0,documentedCount:0,legacyCount:0,unverifiedCount:0,overflow:false };
   const seen = new Set<string>();
   for (const row of records) {
     if (seen.has(row.id)) { s.overflow = true; continue; }
@@ -153,13 +185,16 @@ export function summarizeTender(records: readonly TenderRecord[]): TenderSummary
     if (row.verification === 'legacy' && row.direction === 'receipt' && row.amount !== null) {
       s.legacyCount++; s.legacyReceived += row.amount; continue;
     }
-    if (row.verification !== 'documented' || row.amount === null || row.method === 'unknown') { s.unverifiedCount++; continue; }
+    if(row.verification==='corrected'&&row.direction==='supplierPayment'){s.correctedPaymentCount++;continue;}
+    if(row.verification==='noncashCorrection'&&row.direction==='paymentCorrection'){s.noncashCorrectionCount++;continue;}
+    if (row.verification !== 'documented' || row.amount === null || row.method === 'unknown'||row.direction==='paymentCorrection') { s.unverifiedCount++; continue; }
     s.documentedCount++;
     if(row.direction==='supplierPayment'){if(row.method==='cash')s.supplierCashPaid+=row.amount;else s.supplierTransferPaid+=row.amount;continue;}
+    if(row.direction==='supplierRefund'){if(row.method==='cash')s.supplierCashRefunded+=row.amount;else s.supplierTransferRefunded+=row.amount;continue;}
     if (row.method === 'cash') { if (row.direction === 'receipt') s.cashReceived += row.amount; else s.cashRefunded += row.amount; }
     else { if (row.direction === 'receipt') s.transferReceived += row.amount; else s.transferRefunded += row.amount; }
   }
-  s.overflow ||= [s.cashReceived,s.cashRefunded,s.transferReceived,s.transferRefunded,s.supplierCashPaid,s.supplierTransferPaid,s.legacyReceived].some(value=>!Number.isSafeInteger(value));
+  s.overflow ||= [s.cashReceived,s.cashRefunded,s.transferReceived,s.transferRefunded,s.supplierCashPaid,s.supplierTransferPaid,s.supplierCashRefunded,s.supplierTransferRefunded,s.legacyReceived].some(value=>!Number.isSafeInteger(value));
   return s;
 }
 export function ledgerCoverage(range: LedgerRange, context: LedgerContext | null) {
@@ -187,5 +222,5 @@ export function filterMovements(records: readonly MovementRecord[], filter: { qu
 }
 export function filterTenders(records: readonly TenderRecord[], filter: { query: string; method: TenderMethod | 'all'; direction: TenderRecord['direction'] | 'all' }) {
   return records.filter(row=>(filter.method==='all'||row.method===filter.method)&&(filter.direction==='all'||row.direction===filter.direction)
-    &&contains(filter.query,row.invoiceNumber,row.saleId,row.creditNumber,row.creditNoteId,row.documentId,row.supplierInvoiceId,row.supplierId,row.supplierName,row.vendorInvoiceNumber));
+    &&contains(filter.query,row.invoiceNumber,row.saleId,row.creditNumber,row.creditNoteId,row.documentId,row.supplierInvoiceId,row.supplierId,row.supplierName,row.vendorInvoiceNumber,row.originalPaymentId,row.reason));
 }

@@ -72,7 +72,7 @@ export async function readStockOperationSnapshot(db:Firestore,uid:string,raw:unk
     return {warehouseId,productId,warehouseName,productName,...readStock(stock,warehouseId,productId)};
   },{readOnly:true});
 }
-export function makeStockSnapshotCallable(db:Firestore){return onCall(async request=>{
+export function makeStockSnapshotCallable(db:Firestore){return onCall({minInstances:0,maxInstances:3},async request=>{
   if(!request.auth)throw new HttpsError('unauthenticated','تسجيل الدخول مطلوب.');
   return readStockOperationSnapshot(db,request.auth.uid,request.data);
 });}

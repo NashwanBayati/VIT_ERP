@@ -221,7 +221,7 @@ export async function executeFinancialCommand(db:Firestore,uid:string,raw:unknow
   });
 }
 export function makeFinanceCallable(db:Firestore){
-  return onCall(async request=>{
+  return onCall({minInstances:0,maxInstances:3},async request=>{
     if(!request.auth)throw new HttpsError('unauthenticated','تسجيل الدخول مطلوب.');
     return executeFinancialCommand(db,request.auth.uid,request.data);
   });

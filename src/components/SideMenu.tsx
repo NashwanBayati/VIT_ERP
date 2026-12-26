@@ -58,6 +58,7 @@ const SECTIONS: MenuSection[] = [
       { label: 'كل المخازن', href: '/master-data/warehouses' },
       { label: 'إنشاء مخزن جديد', href: '/master-data/warehouses', actionNew: true },
       { label: 'إدخال كمية مخزون', href: '/sales?view=stock' },
+      { label: 'سجل حركات المخزون', href: '/inventory-movements' },
     ],
   },
   {
@@ -77,6 +78,10 @@ const SECTIONS: MenuSection[] = [
       { label: 'كل الموردين / البحث', href: '/master-data/suppliers' },
       { label: 'إنشاء مورد جديد', href: '/master-data/suppliers', actionNew: true },
     ],
+  },
+  {
+    id: 'tender-report', permission: 'dashboard', label: 'القبض وردّ المبالغ', icon: 'wallet',
+    children: [{ label: 'سجل النقد والتحويل الموثق', href: '/tender-report' }],
   },
   {
     id: 'expenses', permission: 'expenses', label: 'المصروفات', icon: 'expenses',
@@ -108,6 +113,8 @@ function sectionForPath(pathname: string, view?: string): string {
   if (pathname === '/' || pathname === '') return 'home';
   if (pathname.startsWith('/sales')) return view === 'stock' ? 'inventory' : 'sales';
   if (pathname.startsWith('/expenses')) return 'expenses';
+  if (pathname.startsWith('/inventory-movements')) return 'inventory';
+  if (pathname.startsWith('/tender-report')) return 'tender-report';
   if (pathname.includes('/products')) return 'products';
   if (pathname.includes('/warehouses')) return 'inventory';
   if (pathname.includes('/customers')) return 'customers';

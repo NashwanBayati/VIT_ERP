@@ -27,6 +27,8 @@ jobs:
         if: ${{ !cancelled() }}
       - run: npm run test:contacts
         if: ${{ !cancelled() }}
+      - run: npm run test:ledgers
+        if: ${{ !cancelled() }}
       - name: Export web build (no deployment)
         if: ${{ !cancelled() }}
         run: npx expo export --platform web --output-dir dist
@@ -61,3 +63,4 @@ jobs:
       - run: npm ci --prefix functions
       - run: npm run build --prefix functions
       - run: npx --yes firebase-tools@14.19.1 emulators:exec --config firebase.finance.emulator.json --only firestore,auth --project demo-vit-finance "VIT_REQUIRE_FINANCE_EMULATOR=1 node --test functions/tests/finance-emulator.test.cjs"
+      - run: npx --yes firebase-tools@14.19.1 emulators:exec --config firebase.finance.emulator.json --only firestore,auth --project demo-vit-finance "VIT_REQUIRE_LEDGER_EMULATOR=1 node --test functions/tests/ledger-emulator.test.cjs"

@@ -1,0 +1,50 @@
+name: Validate read-only ledgers draft
+on:
+  push:
+    branches: [nono/read-only-ledgers-20261226]
+  pull_request:
+    branches: [nono/finance-v2-staged-20261226]
+permissions:
+  contents: read
+jobs:
+  client-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+        if: ${{ !cancelled() }}
+      - run: npm run test:ledgers
+        if: ${{ !cancelled() }}
+      - run: npm run test:finance
+        if: ${{ !cancelled() }}
+      - run: npm run test:workspace
+        if: ${{ !cancelled() }}
+      - run: npm run test:contacts
+        if: ${{ !cancelled() }}
+      - name: Export web build only
+        if: ${{ !cancelled() }}
+        run: npx expo export --platform web --output-dir dist
+  ledger-emulator:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            functions/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: npm ci
+      - run: npm ci --prefix functions
+      - run: npx --yes firebase-tools@14.19.1 emulators:exec --config firebase.finance.emulator.json --only firestore,auth --project demo-vit-finance "VIT_REQUIRE_LEDGER_EMULATOR=1 node --test functions/tests/ledger-emulator.test.cjs"

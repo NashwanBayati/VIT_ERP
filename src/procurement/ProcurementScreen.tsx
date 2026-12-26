@@ -1,4 +1,5 @@
 import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
+import {useLocalSearchParams} from 'expo-router';
 import {ActivityIndicator,Pressable,SafeAreaView,ScrollView,StyleSheet,Text,TextInput,View} from 'react-native';
 import {ErpMaskHeader,type ErpAction} from '../components/ErpMask';
 import {DetailFields,RecordTable,RecordTabs,SelectedRecord,useRecordWorkspace} from '../components/RecordWorkspace';
@@ -9,18 +10,18 @@ import {isCompanyAdmin,useCompanySession} from '../session/CompanySession';
 import {matchesSearch} from '../searchText';
 import {BillForm,OrderForm,PaymentForm,ProcButton,ReasonForm,ReceiptForm,formError} from './ProcurementForms';
 import {iqMoney,iqNumber,postedDate,procurementDay,recordStatus,type CommandBody,type GoodsReceipt,type ProcurementContext,type ProcurementRecord,type ProcurementView,type PurchaseOrder,type SupplierInvoice} from './procurementModel';
-import {procurementRepository,type ProcurementApi} from './repository';
+import {procurementRepository,type ProcurementApi,type ReceiptReference} from './repository';
 
 const views:{id:ProcurementView;label:string}[]=[{id:'orders',label:'أوامر الشراء'},{id:'receipts',label:'استلامات البضاعة'},{id:'invoices',label:'فواتير الموردين'},{id:'payables',label:'ذمم الموردين'},{id:'payments',label:'دفعات الموردين'}];
 type Form={kind:'order';record?:PurchaseOrder}|{kind:'receipt';record:PurchaseOrder}|{kind:'bill';record:GoodsReceipt}|{kind:'payment';record:SupplierInvoice}|{kind:'reason';command:'purchaseOrderCancel'|'purchaseOrderClose'|'purchaseReceiptReverse';record:PurchaseOrder|GoodsReceipt};
 const targetKey:Record<ProcurementView,string>={orders:'orderId',receipts:'receiptId',invoices:'invoiceId',payables:'invoiceId',payments:'paymentId'};
-const note=(r:ProcurementRecord)=>r.kind==='order'?iqMoney(r.total):r.kind==='receipt'?iqNumber(r.items.reduce((s,x)=>s+x.quantity,0))+' وحدة':r.kind==='invoice'?iqMoney(r.remainingAmount):iqMoney(r.amount);
+const note=(r:ProcurementRecord)=>r.kind==='order'?iqMoney(r.total):r.kind==='receipt'?iqNumber(r.items.length)+' صنف':r.kind==='invoice'?iqMoney(r.remainingAmount):iqMoney(r.amount);
 function Details({record:r}:{record:ProcurementRecord}){
   const basic=[{label:'رقم المستند',value:r.number},{label:'المورد',value:r.supplierName},{label:'الحالة',value:recordStatus(r)},{label:'تاريخ المستند',value:r.date||postedDate(r.createdAt)},{label:'وقت التسجيل (بغداد)',value:postedDate(r.createdAt)},{label:'الملاحظة',value:r.note||'—'}];
   if(r.kind==='order'){basic.push({label:'المخزن',value:r.warehouseName},{label:'القيمة المتوقعة فقط',value:iqMoney(r.total)},{label:'سبب الإلغاء / الإغلاق',value:r.reason||'—'});}
   if(r.kind==='receipt'){basic.push({label:'أمر الشراء',value:r.orderNumber},{label:'المخزن',value:r.warehouseName},{label:'مستند العكس',value:r.reversalNumber||'—'});}
   if(r.kind==='invoice'){basic.push({label:'رقم فاتورة المورد',value:r.vendorInvoiceNumber},{label:'تاريخ الاستحقاق',value:r.dueDate||'غير محدد'},{label:'إجمالي قبل الخصم',value:iqMoney(r.subtotal)},{label:'الخصم الإجمالي',value:iqMoney(r.discount)},{label:'إجمالي الفاتورة',value:iqMoney(r.total)},{label:'مدفوع فعلياً',value:iqMoney(r.paidAmount)},{label:'متبقي',value:iqMoney(r.remainingAmount)},{label:'الاستحقاق',value:r.remainingAmount===0?'لا يوجد متبقي':!r.dueDate?'غير محدد':r.dueDate<procurementDay()?'متأخر':r.dueDate===procurementDay()?'اليوم':'لاحقاً'});}
-  if(r.kind==='payment'){basic.push({label:'فاتورة المورد',value:r.vendorInvoiceNumber},{label:'المدفوع فعلياً',value:iqMoney(r.amount)},{label:'طريقة الدفع',value:r.method==='cash'?'نقداً':'تحويل مصرفي مسجل'});}
+  if(r.kind==='payment'){basic.push({label:'معرّف الدفعة المسجلة',value:r.id},{label:'فاتورة المورد',value:r.vendorInvoiceNumber},{label:'المدفوع فعلياً',value:iqMoney(r.amount)},{label:'طريقة الدفع',value:r.method==='cash'?'نقداً':'تحويل مصرفي مسجل'});}
   return <View style={styles.gap}><DetailFields fields={basic}/>
     {r.kind==='order'&&r.items.map(row=><DetailFields key={row.lineId} title={row.productName} fields={[{label:'المطلوب',value:iqNumber(row.quantity)+' '+row.unit},{label:'المستلم',value:iqNumber(row.receivedQty)},{label:'المتبقي غير المستلم',value:iqNumber(row.quantity-row.receivedQty)},{label:'السعر المتوقع',value:iqMoney(row.unitPrice)},{label:'الخصم المتوقع',value:iqMoney(row.discount)},{label:'قيمة السطر المتوقعة',value:iqMoney(row.total)}]}/>)}
     {r.kind==='receipt'&&r.items.map(row=><DetailFields key={row.lineId} title={row.productName} fields={[{label:'المستلم الأصلي',value:iqNumber(row.quantity)+' '+row.unit},{label:'المفوتر',value:iqNumber(row.billedQty)},{label:'متاح للفوترة',value:r.status==='reversed'?'غير متاح (معكوس)':iqNumber(row.quantity-row.billedQty)}]}/>)}
@@ -78,5 +79,22 @@ export function ProcurementWorkspace({companyId,userId,createApi=procurementRepo
     </>}
   </ScrollView></SafeAreaView>;
 }
-export function ProcurementScreen(){const session=useCompanySession();return isCompanyAdmin(session)?<ProcurementWorkspace key={session.companyId+':'+session.user.uid} companyId={session.companyId} userId={session.user.uid}/>:<View style={styles.content}><Text style={styles.error}>هذه الوحدة متاحة لمالك الشركة أو المدير فقط.</Text></View>;}
+function ReadOnlyReceiptReference({api,kind,id}:{api:ProcurementApi;kind:'receipt'|'reversal';id:string}){
+  const [detail,setDetail]=useState<ReceiptReference|null>(null),[error,setError]=useState('');
+  useEffect(()=>{let active=true;void api.receiptReference(kind,id).then(value=>{if(active)setDetail(value);}).catch(failure=>{if(active)setError(formError(failure));});return()=>{active=false;};},[api,kind,id]);
+  return <SafeAreaView style={styles.safe}><ScrollView contentContainerStyle={styles.content}>
+    <ErpMaskHeader title={kind==='receipt'?'مرجع الاستلام (قراءة فقط)':'مرجع العكس (قراءة فقط)'} actions={[]}/>
+    {!!error&&<Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+    {!detail&&!error&&<ActivityIndicator/>}
+    {detail&&<>{detail.reversal&&<DetailFields title="مستند عكس الاستلام" fields={[{label:'رقم العكس',value:detail.reversal.number},{label:'وقت التسجيل (بغداد)',value:postedDate(detail.reversal.createdAt)},{label:'السبب',value:detail.reversal.reason},{label:'الأثر',value:'حركة مخزون عكسية فقط، دون ردّ مالي'}]}/>}<Details record={detail.receipt}/></>}
+  </ScrollView></SafeAreaView>;
+}
+export function ProcurementScreen(){
+  const session=useCompanySession(),params=useLocalSearchParams<{receiptId?:string;reversalId?:string}>();
+  const api=useMemo(()=>procurementRepository(session.companyId,session.user.uid),[session.companyId,session.user.uid]);
+  const scope=session.companyId+':'+session.user.uid;
+  if(!isCompanyAdmin(session))return <View style={styles.content}><Text style={styles.error}>هذه الوحدة متاحة لمالك الشركة أو المدير فقط.</Text></View>;
+  if(params.receiptId!==undefined||params.reversalId!==undefined){const id=params.reversalId??params.receiptId,kind=params.reversalId!==undefined?'reversal':'receipt';if(typeof id!=='string'||(params.reversalId!==undefined&&params.receiptId!==undefined))return <View style={styles.content}><Text style={styles.error}>مرجع غير صالح.</Text></View>;return <ReadOnlyReceiptReference key={scope+':'+kind+':'+id} api={api} kind={kind} id={id}/>;}
+  return <ProcurementWorkspace key={scope} companyId={session.companyId} userId={session.user.uid}/>;
+}
 const styles=StyleSheet.create({safe:{flex:1,backgroundColor:'#eef2f8'},content:{padding:12,paddingBottom:115,gap:12,width:'100%',maxWidth:1000,alignSelf:'center'},gap:{gap:10},tabs:{flexDirection:'row-reverse',flexWrap:'wrap',gap:6},tab:{flexGrow:1,flexBasis:100,padding:10,minHeight:44,borderRadius:8,borderColor:'#ccd8e5',borderWidth:1,backgroundColor:'#fff',justifyContent:'center'},active:{backgroundColor:'#246bfd',borderColor:'#246bfd'},tabText:{fontWeight:'800',color:'#264864',textAlign:'center'},activeText:{color:'#fff'},hint:{color:'#586b7c',fontSize:12,lineHeight:20,textAlign:'right'},warning:{padding:10,borderRadius:8,backgroundColor:'#fff2d6',color:'#925500',textAlign:'right',lineHeight:20},error:{color:'#aa2d24',textAlign:'right',fontWeight:'700'},info:{color:'#23714c',textAlign:'right',fontWeight:'700'},input:{padding:12,minHeight:44,backgroundColor:'#fff',borderColor:'#ccd8e5',borderWidth:1,borderRadius:8,textAlign:'right'}});

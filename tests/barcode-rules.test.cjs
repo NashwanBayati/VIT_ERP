@@ -94,3 +94,23 @@ test('actual product repository finds beyond the first page, rejects legacy dupl
   await repo.update(ready, id, { ...product, barcode: 'custom/99', status: 'inactive' }, 'barcode-repo-admin');
   assert.equal((await repo.findByBarcode(ready, 'custom/99')).kind, 'inactive');
 });
+
+test('new trial onboarding can initialize ready marker atomically and old clients cannot forge one', async t => {
+  const ts = require('typescript');
+  const fs = require('node:fs');
+  const previous = require.extensions['.ts'];
+  require.extensions['.ts'] = (mod, filename) => mod._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+  }).outputText, filename);
+  const { ensureTrialCompany } = require('../src/data/trialCompany.ts');
+  if (previous) require.extensions['.ts'] = previous; else delete require.extensions['.ts'];
+  await seed('systemConfig/trialWindow', { startedAt: { timestampValue: '2026-10-01T00:00:00Z' } });
+  const uid = 'barcode-trial-new';
+  const app = initializeApp({ projectId, apiKey: 'emulator-only' }, uid);
+  const db = getFirestore(app); const [hostname, port] = host.split(':');
+  connectFirestoreEmulator(db, hostname, +port, { mockUserToken: { sub: uid } });
+  t.after(async () => { await terminate(db); await deleteApp(app); });
+  const company = await ensureTrialCompany(db, uid);
+  assert.equal((await getDoc(doc(db, 'companies', company.companyId, 'barcodeSettings', 'indexV1'))).data().ready, true);
+  await assert.rejects(updateDoc(doc(db, 'companies', company.companyId, 'barcodeSettings', 'indexV1'), { ready: false }));
+});

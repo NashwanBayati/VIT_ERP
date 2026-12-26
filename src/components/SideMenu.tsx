@@ -41,39 +41,39 @@ const SECTIONS: MenuSection[] = [
     id: 'sales', permission: 'sales', label: 'المبيعات', icon: 'invoice',
     children: [
       { label: 'فاتورة بيع جديدة', href: '/sales?view=new' },
-      { label: 'الفواتير الأخيرة والدفعات', href: '/sales?view=invoices' },
+      { label: 'فواتير البيع والدفعات', href: '/sales?view=invoices' },
     ],
   },
   {
     id: 'products', permission: 'products', label: 'المنتجات', icon: 'box',
     children: [
-      { label: 'كل المنتجات / البحث', href: '/master-data/products' },
+      { label: 'قائمة المنتجات', href: '/master-data/products' },
       { label: 'إضافة منتج', href: '/master-data/products', actionNew: true },
     ],
   },
   {
     id: 'inventory', permission: 'inventory', label: 'المخزون والمستودعات', icon: 'warehouse',
     children: [
-      { label: 'كل المخازن', href: '/master-data/warehouses' },
+      { label: 'تعريفات المخازن', href: '/master-data/warehouses' },
       { label: 'إنشاء مخزن جديد', href: '/master-data/warehouses', actionNew: true },
-      { label: 'إدخال كمية مخزون', href: '/sales?view=stock' },
+      { label: 'أرصدة المخزون وإدخال كمية', href: '/sales?view=stock' },
     ],
   },
   {
     id: 'customers', permission: 'customers', label: 'العملاء', icon: 'users',
     children: [
-      { label: 'كل العملاء / البحث', href: '/master-data/customers' },
+      { label: 'قائمة العملاء', href: '/master-data/customers' },
       { label: 'إنشاء عميل جديد', href: '/master-data/customers', actionNew: true },
     ],
   },
   {
-    id: 'debts', permission: ['sales', 'customers'], label: 'ديون الزبائن', icon: 'wallet',
+    id: 'debts', permission: ['sales', 'customers'], label: 'ديون العملاء', icon: 'wallet',
     children: [{ label: 'الديون والتنبيهات', href: '/debts' }],
   },
   {
     id: 'suppliers', permission: 'suppliers', label: 'الموردون', icon: 'truck',
     children: [
-      { label: 'كل الموردين / البحث', href: '/master-data/suppliers' },
+      { label: 'قائمة الموردين', href: '/master-data/suppliers' },
       { label: 'إنشاء مورد جديد', href: '/master-data/suppliers', actionNew: true },
     ],
   },
@@ -121,8 +121,8 @@ function sectionForPath(pathname: string, view?: string): string {
 
 function ConnectionBanner() {
   const session = useCompanySession();
-  const [online, setOnline] = useState(true);
-  const [pendingCount, setPendingCount] = useState(0);
+  const [online, setOnline] = useState<boolean | null>(null);
+  const [pendingCount, setPendingCount] = useState<number | null>(null);
   useEffect(() => {
     // Web only: on Android/iPhone `window` exists as the global object but
     // has no addEventListener, so calling it crashes the shell after login
@@ -143,14 +143,16 @@ function ConnectionBanner() {
   }, []);
   useEffect(() => {
     let active = true;
+    setPendingCount(null);
+    if (online === false || !(session.permissions.sales || isCompanyAdmin(session))) return;
     const load = () => salesRepository().loadPending(session.companyId)
       .then((rows) => { if (active) setPendingCount(rows.length); })
-      .catch(() => undefined);
+      .catch(() => { if (active) setPendingCount(null); });
     load();
     const timer = setInterval(load, 30000);
     return () => { active = false; clearInterval(timer); };
-  }, [session.companyId, online]);
-  if (online && pendingCount === 0) {
+  }, [session.companyId, online, session.permissions.sales, session.role]);
+  if (online === true && pendingCount === 0) {
     return (
       <View style={styles.bannerOnline}>
         <Text style={styles.bannerOnlineText}>متصل ✓</Text>
@@ -160,10 +162,9 @@ function ConnectionBanner() {
   return (
     <View style={styles.bannerOffline}>
       <Text style={styles.bannerOfflineText}>
-        {online
-          ? `متصل — ${pendingCount} فاتورة معلقة/تعارض بانتظار المعالجة`
-          : 'بدون إنترنت — البيانات تنحفظ بالجهاز وتتزامن من يرجع النت'}
-        {!online && pendingCount > 0 ? ` (${pendingCount} معلقة)` : ''}
+        {online === false ? 'بدون إنترنت — تحقق من حالة الفاتورة عند عودة الاتصال'
+          : pendingCount === null ? 'حالة مزامنة الفواتير غير مؤكدة' : pendingCount > 0
+            ? `${pendingCount} فاتورة معلقة/تعارض في السجلات المعروضة` : 'لا توجد فواتير معلقة ضمن السجلات المعروضة'}
       </Text>
     </View>
   );

@@ -1,9 +1,11 @@
 import type { Firestore } from 'firebase/firestore';
+import { boundedDirectSearch, exact, prefix, prefixUpperBound, searchableText } from '../components/directSearchModel';
+import { normalizeDigits } from '../contacts/contactModel';
 import { getFirebaseDb } from '../firebase';
 import { resolveItemType, type ProductInput, validateProduct } from './productModel';
 import {
   collection, deleteField, doc, documentId, getDocFromServer, getDocsFromServer, limit,
-  orderBy, query, runTransaction, serverTimestamp, setDoc, startAfter,
+  orderBy, query, runTransaction, serverTimestamp, setDoc, startAfter, where,
 } from './firestoreApi';
 
 export type CategoryRecord = { id: string; name: string };
@@ -116,6 +118,23 @@ export function createProductRepository(db: Firestore) {
         ...record, editorName: updatedBy ? names.get(updatedBy) ?? 'غير متاح' : undefined,
       }));
       return { records: result, nextId: snapshot.docs.length > 50 ? result[result.length - 1].id : null };
+    },
+    async searchDirect(companyId: string, input: string) {
+      const term = searchableText(input);
+      const base = collection(db, 'companies', companyId, 'products');
+      return boundedDirectSearch([exact('sku', [term, normalizeDigits(term)]), exact('barcode', [term, normalizeDigits(term)]), prefix('name', term)],
+        async (filter, max) => {
+          const upper = prefixUpperBound(filter.values[0]);
+          const constraints = filter.match === 'prefix'
+            ? [where(filter.field, '>=', filter.values[0]), ...(upper ? [where(filter.field, '<', upper)] : []), orderBy(filter.field)]
+            : [where(filter.field, 'in', filter.values)];
+          const snapshot = await getDocsFromServer(query(base, ...constraints, limit(max)));
+          if (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites) throw new Error('Direct search requires a current connection');
+          return snapshot.docs.map(item => {
+            const { updatedBy, ...record } = decodeProduct(item.id, item.data());
+            return { ...record, editorName: updatedBy ? 'غير متاح' : undefined };
+          });
+        }, row => row.id);
     },
     // The newly saved product may not be in the first document-ID page.
     async getById(companyId: string, id: string): Promise<ProductRecord> {

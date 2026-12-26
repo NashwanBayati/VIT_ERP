@@ -8,6 +8,8 @@ import { matchesSearch } from '../searchText';
 import { ContactPickerButton } from '../contacts/ContactPickerButton';
 import { isPhoneOnlyName, matchesPhoneQuery, normalizeDigits, fillContactForm } from '../contacts/contactModel';
 import { confirmRecordAction } from '../components/confirmRecordAction';
+import { DirectSearchPanel, useDirectSearch } from '../components/DirectSearchPanel';
+import { mergeRows } from '../components/listPagination';
 import { PageContinuation } from '../components/PageContinuation';
 import { ErpMaskHeader } from '../components/ErpMask';
 import { useWorkspaceDraftGuard } from '../components/useWorkspaceDraftGuard';
@@ -40,6 +42,7 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
   const [canEdit, setCanEdit] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [search, setSearch] = useState('');
+  const direct = useDirectSearch(`${companyId}:${user.uid}:${kind}:${attempt}`);
 
   const [moreBusy, setMoreBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -103,7 +106,7 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
   }, [action, t, loadState, canEdit, kind, form, saving]);
 
   const refresh = () => {
-    generation.current += 1;
+    generation.current += 1; direct.reset();
     setLoadState('loading');
     setMoreBusy(false);
     setMessage(null);
@@ -111,7 +114,7 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
   };
 
   const loadMore = async () => {
-    if (!nextId || moreBusy) return;
+    if (!nextId || moreBusy || direct.busy) return;
     const request = generation.current;
     setMoreBusy(true);
     setMessage(null);
@@ -184,7 +187,7 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
   const tab = form ? 'details' : currentRecord ? workspace.tab : 'list';
   const canWrite = canEdit && MASTER_DATA_WRITES_ENABLED;
   const commands = masterCommands(currentRecord?.values.status, canWrite,
-    loadState === 'ready', !!currentRecord?.incomplete, saving || !!form);
+    loadState === 'ready', !!currentRecord?.incomplete, saving || !!form || direct.busy);
   const fieldsFor = (record: MasterRecord) => [
     { label: 'رقم السجل', value: record.id },
     ...definition.fields.map(field => ({ label: field.label, value: formatValue(field.name, record.values[field.name]) })),
@@ -285,14 +288,17 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
           ref={searchRef}
           accessibilityLabel="بحث في السجلات"
           value={search}
-          onChangeText={(text) => { setSearch(text); workspace.clear(); }}
+          onChangeText={(text) => { direct.reset(); setSearch(text); workspace.clear(); }}
           placeholder={`بحث في ${definition.title} المحمّلة`}
           placeholderTextColor="#718096"
           style={styles.searchInput}
         />
       )}
       {loadState === 'ready' && tab === 'list' && <>
-        <RecordTable disabled={saving} selectedId={currentRecord?.id} onSelect={workspace.select}
+        <DirectSearchPanel fields={kind === 'warehouses' ? 'بداية الاسم أو رمز المخزن المطابق' : 'بداية الاسم أو الهاتف المطابق'} query={search}
+          busy={direct.busy} disabled={saving || moreBusy} feedback={direct.feedback} onSearch={() => void direct.run(
+            () => masterDataRepository().searchDirect(companyId, kind, search), rows => setRecords(current => mergeRows(current, rows, row => row.id)))} />
+        <RecordTable disabled={saving || direct.busy} selectedId={currentRecord?.id} onSelect={workspace.select}
           columns={[{ label: 'الاسم', flex: 1.5 }, { label: kind === 'warehouses' ? 'رمز المخزن' : 'الهاتف' }, { label: 'الحالة', flex: 0.8 }]}
           rows={scopedRecords.map(item => ({
             id: item.id, label: item.values.name || 'اسم غير متاح',
@@ -334,7 +340,7 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
         </>}
         ListFooterComponent={tab === 'list' && loadState === 'ready' ? (
           <PageContinuation shown={scopedRecords.length} loaded={records.length} searching={!!search.trim()}
-            hasMore={!!nextId} busy={moreBusy || saving} onMore={() => void loadMore()} />
+            hasMore={!!nextId} busy={moreBusy || saving || direct.busy} onMore={() => void loadMore()} />
         ) : undefined}
       />
     </SafeAreaView>

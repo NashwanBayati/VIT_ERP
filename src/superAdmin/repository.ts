@@ -1,7 +1,8 @@
+import { boundedDirectSearch, exact, prefix, prefixUpperBound, searchableText } from '../components/directSearchModel';
 import { cursorPage, type Page } from '../components/listPagination';
 import { getFirebaseDb } from '../firebase';
 import {
-  collection, doc, documentId, orderBy, startAfter, getDocFromServer, getDocsFromServer, limit, query,
+  collection, doc, documentId, orderBy, startAfter, getDocFromServer, getDocsFromServer, limit, query, where,
   serverTimestamp, setDoc, Timestamp, updateDoc,
 } from '../company/firestoreApi';
 
@@ -49,6 +50,26 @@ export function superAdminRepository() {
       } catch {
         return false;
       }
+    },
+    async searchCompanies(input: string) {
+      const term = searchableText(input);
+      const base = collection(db, 'companies');
+      return boundedDirectSearch<CompanyLicense>([
+        exact('id', /^[A-Za-z0-9_-]+$/.test(term) ? [term] : []), prefix('name', term),
+      ], async (filter, max) => {
+        const upper = prefixUpperBound(filter.values[0]);
+        const constraints = filter.match === 'prefix'
+          ? [where('name', '>=', filter.values[0]), ...(upper ? [where('name', '<', upper)] : []), orderBy('name')]
+          : [where(documentId(), 'in', filter.values)];
+        const snapshot = await getDocsFromServer(query(base, ...constraints, limit(max)));
+          if (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites) throw new Error('Direct search requires a current connection');
+        return snapshot.docs.map(entry => {
+          const data = entry.data();
+          return { id: entry.id, name: String(data.name ?? 'بدون اسم'), ownerId: String(data.ownerId ?? ''),
+            createdAt: dateOf(data.createdAt), trialEndsAt: dateOf(data.trialEndsAt), licenseStatus: String(data.licenseStatus ?? 'trial'),
+            licenseEndsAt: dateOf(data.licenseEndsAt), workerLimit: typeof data.workerLimit === 'number' ? data.workerLimit : 0 };
+        });
+      }, row => row.id);
     },
     async companies(after?: string): Promise<Page<CompanyLicense>> {
       const snapshot = await getDocsFromServer(query(

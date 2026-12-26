@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View,
 } from 'react-native';
+import { DirectSearchPanel, useDirectSearch } from '../components/DirectSearchPanel';
 import { PageContinuation } from '../components/PageContinuation';
 import { mergeRows } from '../components/listPagination';
 import { ErpMaskHeader } from '../components/ErpMask';
@@ -60,6 +61,7 @@ function ScopedSuperAdmin() {
   const [loadingData, setLoadingData] = useState(false);
   const [dataError, setDataError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
+  const direct = useDirectSearch(`${session.user.uid}:${attempt}`);
   const [savingLicense, setSavingLicense] = useState(false);
   const [licenseEditId, setLicenseEditId] = useState<string | null>(null);
 
@@ -87,7 +89,7 @@ function ScopedSuperAdmin() {
   }, [session.user.uid, attempt]);
 
   const loadMore = async (target: 'companies' | 'inbox') => {
-    if (!allowed || loadingData || savingLicense || moreBusy) return;
+    if (!allowed || loadingData || savingLicense || moreBusy || direct.busy) return;
     const request = generation.current; setMoreBusy(true); setDataError(null);
     try {
       if (target === 'companies' && companyNext) {
@@ -270,16 +272,20 @@ function ScopedSuperAdmin() {
             <RecordTabs busy={savingLicense} listEnabled={!licenseEditId} tab={tab} count={scopedCompanies.length} detailsEnabled={!!selectedCompany}
               onList={workspace.list} onDetails={() => workspace.open()} detailsLabel="تفاصيل الترخيص" />
             {tab === 'list' && <>
-              <TextInput value={search} onChangeText={value => { setSearch(value); workspace.clear(); }}
+              <TextInput value={search} onChangeText={value => { direct.reset(); setSearch(value); workspace.clear(); }}
                 placeholder="بحث في الشركات المحمّلة" accessibilityLabel="بحث في الشركات" style={styles.input} />
-              <RecordTable disabled={savingLicense || !!licenseEditId} selectedId={selectedCompany?.id} onSelect={workspace.select}
+              <DirectSearchPanel scopeLabel="الشركات المتاحة للمشرف" fields="بداية اسم الشركة أو المعرف المطابق" query={search}
+                busy={direct.busy} disabled={loadingData || savingLicense || moreBusy} feedback={direct.feedback} onSearch={() => {
+                  if (allowed) void direct.run(() => superAdminRepository().searchCompanies(search), rows => setCompanies(current => mergeRows(current, rows, row => row.id)));
+                }} />
+              <RecordTable disabled={savingLicense || !!licenseEditId || direct.busy} selectedId={selectedCompany?.id} onSelect={workspace.select}
                 columns={[{ label: 'الشركة', flex: 1.5 }, { label: 'الانتهاء' }, { label: 'الترخيص' }]}
                 rows={scopedCompanies.map(company => ({ id: company.id, label: company.name,
                   cells: [{ value: company.name, secondary: company.id }, { value: dateLabel(company.licenseEndsAt) },
                     { value: company.licenseStatus === 'active' ? 'نشط' : company.licenseStatus === 'trial' ? 'تجريبي' : company.licenseStatus,
                       tone: company.licenseStatus === 'active' ? 'good' : 'neutral' }] }))} />
               <PageContinuation shown={scopedCompanies.length} loaded={companies.length} searching={!!search.trim()} hasMore={!!companyNext}
-                busy={moreBusy || savingLicense} onMore={() => void loadMore('companies')} />
+                busy={moreBusy || savingLicense || direct.busy} onMore={() => void loadMore('companies')} />
             </>}
             {tab === 'details' && selectedCompany && <SelectedRecord title={selectedCompany.name} subtitle={selectedCompany.id}
               index={workspace.index} total={scopedCompanies.length} onMove={workspace.move} busy={savingLicense || !!licenseEditId} />}

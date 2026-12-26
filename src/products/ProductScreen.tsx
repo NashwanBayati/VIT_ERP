@@ -8,6 +8,8 @@ import { emptyProduct, ProductValidationError, validateProduct, type ProductInpu
 import { deleteProductImage, loadProductImage, uploadProductImage } from './productImages';
 import { productRepository, type CategoryRecord, type ProductRecord } from './repository';
 import { matchesSearch } from '../searchText';
+import { DirectSearchPanel, useDirectSearch } from '../components/DirectSearchPanel';
+import { mergeRows } from '../components/listPagination';
 import { PageContinuation } from '../components/PageContinuation';
 import { ErpMaskHeader } from '../components/ErpMask';
 import { useWorkspaceDraftGuard } from '../components/useWorkspaceDraftGuard';
@@ -83,6 +85,7 @@ function CompanyProductScreen() {
   const [removeImage, setRemoveImage] = useState(false);
   const [categoryName, setCategoryName] = useState('');
   const [search, setSearch] = useState('');
+  const direct = useDirectSearch(`${companyId}:${user.uid}:${attempt}`);
 
   const [stockComplete, setStockComplete] = useState(false);
   const [warehouses, setWarehouses] = useState<{ id: string; name: string }[]>([]);
@@ -126,10 +129,10 @@ function CompanyProductScreen() {
   }, [action, t, state, canEdit, companyId, form, saving]);
 
   const refresh = () => {
-    generation.current += 1; setMoreBusy(false); setState('loading'); setAttempt((value) => value + 1);
+    generation.current += 1; direct.reset(); setMoreBusy(false); setState('loading'); setAttempt((value) => value + 1);
   };
   const loadMore = async () => {
-    if (!nextId || moreBusy) return;
+    if (!nextId || moreBusy || direct.busy) return;
     const request = generation.current;
     setMoreBusy(true);
     try {
@@ -247,7 +250,7 @@ function CompanyProductScreen() {
   const tab = form ? 'details' : currentRecord ? workspace.tab : 'list';
   const canWrite = canEdit && PRODUCT_WRITES_ENABLED;
   const commands = masterCommands(currentRecord?.input.status, canWrite,
-    state === 'ready', false, saving || !!form);
+    state === 'ready', false, saving || !!form || direct.busy);
   const fieldsFor = (item: ProductRecord) => [
     { label: 'الاسم', value: item.input.name },
     { label: 'رقم السجل', value: item.id },
@@ -316,12 +319,15 @@ function CompanyProductScreen() {
       {state === 'error' && <View style={styles.card}><Text style={styles.error}>تعذر تحميل المنتجات أو التصنيفات. تحقق من الاتصال والصلاحيات.</Text><Button label="إعادة المحاولة" onPress={refresh} secondary /></View>}
       {state === 'ready' && tab === 'list' && (
         <TextInput ref={searchRef} accessibilityLabel="بحث عن منتج" value={search}
-          onChangeText={(text) => { setSearch(text); workspace.clear(); }}
+          onChangeText={(text) => { direct.reset(); setSearch(text); workspace.clear(); }}
           placeholder="بحث في المنتجات المحمّلة بالاسم أو الرمز أو الباركود"
           placeholderTextColor="#718096" style={styles.searchInput} />
       )}
       {state === 'ready' && tab === 'list' && <>
-        <RecordTable disabled={saving} selectedId={currentRecord?.id} onSelect={workspace.select}
+        <DirectSearchPanel fields="بداية الاسم أو رمز المنتج أو الباركود المطابق" query={search} busy={direct.busy}
+          disabled={saving || moreBusy} feedback={direct.feedback} onSearch={() => void direct.run(
+            () => productRepository().searchDirect(companyId, search), rows => setRecords(current => mergeRows(current, rows, row => row.id)))} />
+        <RecordTable disabled={saving || direct.busy} selectedId={currentRecord?.id} onSelect={workspace.select}
           columns={[{ label: 'الصنف', flex: 1.6 }, { label: 'سعر البيع' }, { label: 'الحالة', flex: 0.8 }]}
           rows={scopedRecords.map(item => ({
             id: item.id, label: item.input.name,
@@ -371,7 +377,7 @@ function CompanyProductScreen() {
         </>}
         ListFooterComponent={tab === 'list' && state === 'ready'
           ? <PageContinuation shown={scopedRecords.length} loaded={records.length} searching={!!search.trim()}
-              hasMore={!!nextId} busy={moreBusy || saving} onMore={() => void loadMore()} />
+              hasMore={!!nextId} busy={moreBusy || saving || direct.busy} onMore={() => void loadMore()} />
           : undefined}
       />
     </SafeAreaView>

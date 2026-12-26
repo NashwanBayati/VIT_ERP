@@ -3,6 +3,7 @@ import {
   ActivityIndicator, Platform, Pressable, SafeAreaView, ScrollView, Share,
   StyleSheet, Text, TextInput, View,
 } from 'react-native';
+import { DirectSearchPanel, useDirectSearch } from '../components/DirectSearchPanel';
 import { PageContinuation } from '../components/PageContinuation';
 import { mergeRows } from '../components/listPagination';
 import { ErpMaskHeader } from '../components/ErpMask';
@@ -94,6 +95,7 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
   const [editingId, setEditingId] = useState<string | null>(null);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [search, setSearch] = useState('');
+  const direct = useDirectSearch(`${session.companyId}:${session.user.uid}:${attempt}`);
   const [editingPermissions, setEditingPermissions] = useState<Permissions>(NO_PERMISSIONS);
 
   useEffect(() => {
@@ -113,7 +115,7 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
   }, [admin, session.companyId, attempt]);
 
   const loadMore = async () => {
-    if (!admin || state !== 'ready' || busy || moreBusy || (!memberNext && !inviteNext)) return;
+    if (!admin || state !== 'ready' || busy || moreBusy || direct.busy || (!memberNext && !inviteNext)) return;
     const generation = pageGeneration.current;
     setMoreBusy(true); setMessage(null);
     try {
@@ -137,7 +139,7 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
   const selectedMember = selection?.kind === 'member' ? selection.record : undefined;
   const selectedInvite = selection?.kind === 'invite' ? selection.record : undefined;
   const canEditMember = !!selectedMember && selectedMember.role !== 'owner' && selectedMember.id !== session.user.uid;
-  const canChange = admin && state === 'ready' && !busy && !moreBusy && !inviteOpen && !editingId;
+  const canChange = admin && state === 'ready' && !busy && !moreBusy && !direct.busy && !inviteOpen && !editingId;
   const invitationStatus = (invite: Invitation) => invite.status === 'pending' ? 'بانتظار القبول'
     : invite.status === 'accepted' ? 'تم قبولها' : invite.status === 'cancelled' ? 'ملغاة' : 'منتهية';
   const printSelection = () => {
@@ -151,7 +153,7 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
     ]);
   };
   const run = async (action: () => Promise<void>, ok: string) => {
-    if (busy || moreBusy || !admin || state !== 'ready') return;
+    if (busy || moreBusy || direct.busy || !admin || state !== 'ready') return;
     setBusy(true); setMessage(null); setSuccess(null);
     try {
       await action();
@@ -261,9 +263,17 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
             <RecordTabs busy={busy} tab={tab} count={scopedRows.length} detailsEnabled={!!selection || inviteOpen}
               listEnabled={!inviteOpen && !editingId} onList={workspace.list} onDetails={() => workspace.open()} />
             {tab === 'list' && <>
-              <TextInput value={search} onChangeText={value => { setSearch(value); workspace.clear(); }}
+              <TextInput value={search} onChangeText={value => { direct.reset(); setSearch(value); workspace.clear(); }}
                 placeholder="بحث في العمال والدعوات المحمّلة" accessibilityLabel="بحث في العمال والدعوات" style={styles.input} />
-              <RecordTable disabled={busy} selectedId={selection?.id} onSelect={workspace.select}
+              <DirectSearchPanel fields="بداية الاسم أو رمز العامل المطابق" query={search} busy={direct.busy}
+                disabled={busy || moreBusy} feedback={direct.feedback} onSearch={() => void direct.run(
+                  () => companyRepository().searchWorkerRecords(session.companyId, search), rows => {
+                    const memberHits = rows.flatMap(row => row.kind === 'member' ? [row.record] : []);
+                    const inviteHits = rows.flatMap(row => row.kind === 'invite' ? [row.record] : []);
+                    setMembers(current => mergeRows(current, memberHits, row => row.id));
+                    setInvitations(current => mergeRows(current, inviteHits, row => row.id));
+                  })} />
+              <RecordTable disabled={busy || direct.busy} selectedId={selection?.id} onSelect={workspace.select}
                 columns={[{ label: 'الاسم', flex: 1.5 }, { label: 'النوع' }, { label: 'الحالة' }]}
                 rows={scopedRows.map(row => ({ id: row.id, label: row.record.displayName,
                   cells: [{ value: row.record.displayName, secondary: row.record.workerId },
@@ -271,7 +281,7 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
                     { value: row.kind === 'member' ? row.record.status === 'active' ? 'نشط' : 'موقوف' : invitationStatus(row.record),
                       tone: row.record.status === 'active' || row.record.status === 'accepted' ? 'good' : row.record.status === 'pending' ? 'warning' : 'neutral' }] }))} />
               <PageContinuation shown={scopedRows.length} loaded={members.length + invitations.length} searching={!!search.trim()}
-                busy={busy || moreBusy} hasMore={!!memberNext || !!inviteNext} onMore={() => void loadMore()} />
+                busy={busy || moreBusy || direct.busy} hasMore={!!memberNext || !!inviteNext} onMore={() => void loadMore()} />
             </>}
             {tab === 'details' && selection && !inviteOpen && <SelectedRecord title={selection.record.displayName}
               subtitle={selection.record.workerId} index={workspace.index} total={scopedRows.length}

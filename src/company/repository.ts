@@ -1,8 +1,9 @@
+import { boundedDirectSearch, exact, prefix, prefixUpperBound, searchableText } from '../components/directSearchModel';
 import { cursorPage, type Page } from '../components/listPagination';
 import type { Firestore } from 'firebase/firestore';
 import { getFirebaseDb } from '../firebase';
 import {
-  collection, doc, documentId, startAfter, getDocFromServer, getDocsFromServer, limit, orderBy, query,
+  collection, doc, documentId, startAfter, getDocFromServer, getDocsFromServer, limit, orderBy, query, where,
   runTransaction, serverTimestamp, setDoc, Timestamp, updateDoc,
 } from './firestoreApi';
 import {
@@ -30,6 +31,23 @@ export type Invitation = {
   expiresAt?: Date;
   createdAt?: Date;
 };
+
+function invitationFrom(id: string, data: Record<string, unknown>): Invitation {
+  const expiresAt = toDate(data.expiresAt);
+  const status = data.status === 'accepted' || data.status === 'cancelled'
+    ? data.status
+    : expiresAt && expiresAt.getTime() < Date.now() ? 'expired' : 'pending';
+  return {
+    id,
+    displayName: text(data.displayName) || 'بدون اسم',
+    workerId: text(data.workerId) || undefined,
+    role: text(data.role),
+    permissions: normalizePermissions(text(data.role), data.permissions),
+    status,
+    expiresAt,
+    createdAt: toDate(data.createdAt),
+  };
+}
 
 export type CompanyProfile = {
   name: string;
@@ -257,23 +275,28 @@ export function createCompanyRepository(db: Firestore) {
         collection(db, 'companies', companyId, 'invitations'), orderBy(documentId()),
         ...(after ? [startAfter(after)] : []), limit(51),
       ));
-      return cursorPage(snapshot.docs, 50, item => {
-        const data = item.data();
-        const expiresAt = toDate(data.expiresAt);
-        const status = data.status === 'accepted' || data.status === 'cancelled'
-          ? data.status
-          : expiresAt && expiresAt.getTime() < Date.now() ? 'expired' : 'pending';
-        return {
-          id: item.id,
-          displayName: text(data.displayName) || 'بدون اسم',
-          workerId: text(data.workerId) || undefined,
-          role: text(data.role),
-          permissions: normalizePermissions(text(data.role), data.permissions),
-          status,
-          expiresAt,
-          createdAt: toDate(data.createdAt),
-        };
-      }, item => item.id);
+      return cursorPage(snapshot.docs, 50, item => invitationFrom(item.id, item.data()), item => item.id);
+    },
+
+    async searchWorkerRecords(companyId: string, input: string) {
+      const term = searchableText(input);
+      type WorkerHit = { kind: 'member'; record: Member } | { kind: 'invite'; record: Invitation };
+      return boundedDirectSearch<WorkerHit>([
+        exact('members:workerId', [term]), exact('invitations:workerId', [term]),
+        prefix('members:displayName', term), prefix('invitations:displayName', term),
+      ], async (filter, max) => {
+        const [kind, field] = filter.field.split(':');
+        const base = collection(db, 'companies', companyId, kind);
+        const upper = prefixUpperBound(filter.values[0]);
+        const constraints = filter.match === 'prefix'
+          ? [where(field, '>=', filter.values[0]), ...(upper ? [where(field, '<', upper)] : []), orderBy(field)]
+          : [where(field, 'in', filter.values)];
+        const snapshot = await getDocsFromServer(query(base, ...constraints, limit(max)));
+          if (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites) throw new Error('Direct search requires a current connection');
+        return snapshot.docs.map<WorkerHit>(item => kind === 'members'
+          ? { kind: 'member', record: memberFrom(item.id, item.data()) }
+          : { kind: 'invite', record: invitationFrom(item.id, item.data()) });
+      }, row => `${row.kind}:${row.record.id}`);
     },
 
     async createInvitation(

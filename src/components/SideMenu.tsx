@@ -122,7 +122,10 @@ function sectionForPath(pathname: string, view?: string): string {
 function ConnectionBanner() {
   const session = useCompanySession();
   const [online, setOnline] = useState<boolean | null>(null);
-  const [pendingCount, setPendingCount] = useState<number | null>(null);
+  const canCheckQueue = session.permissions.sales || isCompanyAdmin(session);
+  const pendingScope = `${session.companyId}:${session.user.uid}:${canCheckQueue}:${online}`;
+  const [pendingState, setPendingState] = useState<{ key: string; count: number | null } | null>(null);
+  const pendingCount = pendingState?.key === pendingScope ? pendingState.count : null;
   useEffect(() => {
     // Web only: on Android/iPhone `window` exists as the global object but
     // has no addEventListener, so calling it crashes the shell after login
@@ -143,15 +146,14 @@ function ConnectionBanner() {
   }, []);
   useEffect(() => {
     let active = true;
-    setPendingCount(null);
-    if (online === false || !(session.permissions.sales || isCompanyAdmin(session))) return;
+    if (online === false || !canCheckQueue) return;
     const load = () => salesRepository().loadPending(session.companyId)
-      .then((rows) => { if (active) setPendingCount(rows.length); })
-      .catch(() => { if (active) setPendingCount(null); });
+      .then((rows) => { if (active) setPendingState({ key: pendingScope, count: rows.length }); })
+      .catch(() => { if (active) setPendingState({ key: pendingScope, count: null }); });
     load();
     const timer = setInterval(load, 30000);
     return () => { active = false; clearInterval(timer); };
-  }, [session.companyId, online, session.permissions.sales, session.role]);
+  }, [session.companyId, online, canCheckQueue, pendingScope]);
   if (online === true && pendingCount === 0) {
     return (
       <View style={styles.bannerOnline}>

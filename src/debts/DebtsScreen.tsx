@@ -14,6 +14,7 @@ import {
   salesRepository, SalesValidationError, type RecentSale,
 } from '../sales/repository';
 
+import { customerDocumentName } from '../sales/invoiceDocument';
 import { accountingDate, addBaghdadDays, debtTiming } from '../finance/reporting';
 
 const nf = new Intl.NumberFormat('en-US');
@@ -90,10 +91,10 @@ export function DebtsScreen() {
     const groups = new Map<string, CustomerDebt>();
     for (const sale of sales ?? []) {
       if (sale.status !== 'posted' || sale.remainingAmount <= 0) continue;
-      const key = sale.customerId || sale.customerName;
+      const key = sale.customerId ? `customer:${sale.customerId}` : `invoice:${sale.id}`;
       const group = groups.get(key) ?? {
         key,
-        customerName: sale.customerName,
+        customerName: sale.customerId ? customerDocumentName(sale) : `${customerDocumentName(sale)} (${sale.invoiceNumber})`,
         customerPhone: sale.customerPhone,
         total: 0, invoices: [], oldest: undefined,
         overdueTotal: 0, overdueCount: 0, dueSoonTotal: 0, dueSoonCount: 0,

@@ -1,0 +1,67 @@
+const test=require('node:test');const assert=require('node:assert/strict');
+const {initializeApp,deleteApp}=require('firebase-admin/app');const {getFirestore}=require('firebase-admin/firestore');
+const {executeFinancialCommand}=require('../lib/financeCommands.js');const {readStockOperationSnapshot}=require('../lib/stockOperations.js');
+const projectId='demo-vit-finance',emulator=Boolean(process.env.FIRESTORE_EMULATOR_HOST&&process.env.FIREBASE_AUTH_EMULATOR_HOST);
+if(process.env.VIT_REQUIRE_NEXT_PHASE_EMULATOR==='1'&&!emulator)throw new Error('Combined phase requires synthetic Auth/Firestore emulators');
+
+test('combined procurement, stock, sale/refund and ledger projections remain separate, exact, scoped and idempotent',{skip:!emulator},async()=>{
+ const ts=require('typescript'),fileSystem=require('node:fs'),previousTs=require.extensions['.ts'];
+ require.extensions['.ts']=(mod,filename)=>mod._compile(ts.transpileModule(fileSystem.readFileSync(filename,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,filename);
+ const {createReadOnlyLedgerRepository}=require('../../src/reports/ledgerRepository.ts');
+ const {createStockOperationRepository}=require('../../src/stock/stockOperationRepository.ts');
+ const {createProcurementRepository}=require('../../src/procurement/repository.ts');
+ const {linkedStockOperationId,linkedProcurementDocument,linkedSupplierPaymentId,summarizeTender}=require('../../src/reports/ledgerModel.ts');
+ if(previousTs)require.extensions['.ts']=previousTs;else delete require.extensions['.ts'];
+ const {todayBaghdad}=require('../lib/procurementPolicy.js');
+ const admin=initializeApp({projectId},'test-next-phase'),db=getFirestore(admin),firebase=require('firebase/app'),authSdk=require('firebase/auth'),fs=require('firebase/firestore'),clients=[];
+ async function client(name){const app=firebase.initializeApp({projectId,apiKey:'demo',appId:'demo'},`next-phase-${name}`);const auth=authSdk.getAuth(app);authSdk.connectAuthEmulator(auth,'http://'+process.env.FIREBASE_AUTH_EMULATOR_HOST,{disableWarnings:true});const uid=(await authSdk.createUserWithEmailAndPassword(auth,`${name}-next-phase@example.test`,'testpass1234')).user.uid;const store=fs.getFirestore(app);const [host,port]=process.env.FIRESTORE_EMULATOR_HOST.split(':');fs.connectFirestoreEmulator(store,host,Number(port));clients.push({app,store});return{uid,store};}
+ try{
+ const owner=await client('owner'),warehouse=await client('warehouse'),accounting=await client('accounting'),outsider=await client('outsider');const companyId='next_phase_shop',shop=db.collection('companies').doc(companyId),other=db.collection('companies').doc('next_phase_other');const date=todayBaghdad();
+ const run=(name,body,uid=owner.uid)=>executeFinancialCommand(db,uid,{companyId,requestId:`next-phase-${name}-0123456789`,...body});
+ const qty=async warehouseId=>(await shop.collection('warehouseStock').doc(warehouseId+'_p').get()).data()?.quantity??0;
+ const size=async c=>(await shop.collection(c).get()).size;
+ await shop.set({name:'Synthetic combined phase',status:'active'});await other.set({name:'Other shop',status:'active'});
+ await Promise.all([[owner,'owner',undefined],[warehouse,'warehouse',{inventory:true}],[accounting,'accounting',{dashboard:true,sales:true}]].map(([u,role,permissions])=>shop.collection('members').doc(u.uid).set({role,status:'active',...(permissions?{permissions}:{})})));
+ await other.collection('members').doc(outsider.uid).set({role:'owner',status:'active'});
+ await shop.collection('suppliers').doc('sup').set({name:'Synthetic supplier',status:'active'});for(const w of ['a','b'])await shop.collection('warehouses').doc(w).set({name:w,status:'active'});
+ await shop.collection('products').doc('p').set({name:'Test item',unit:'قطعة',sku:'P1',status:'active',itemType:'product',purchasePrice:5000,salePrice:10000});await shop.collection('warehouseStock').doc('a_p').set({warehouseId:'a',productId:'p',quantity:8});
+ const config=shop.collection('financeControl').doc('config'),orderBody={kind:'purchaseOrderCreate',supplierId:'sup',warehouseId:'a',orderDate:date,items:[{productId:'p',quantity:6,unitPrice:5000}]};
+ const transferBody={kind:'transferStock',fromWarehouseId:'a',toWarehouseId:'b',items:[{productId:'p',quantity:1}],reason:'Synthetic gate'};
+ // A procurement flag by itself is insufficient; finance v2 by itself is insufficient for procurement.
+ await config.set({mode:'legacy',procurementMvpEnabled:true});await assert.rejects(run('legacy-purchase',orderBody));await assert.rejects(run('legacy-transfer',transferBody));
+ await config.set({mode:'server-v2',activatedAt:new Date()});await assert.rejects(run('disabled-purchase',orderBody));
+ const observation=await readStockOperationSnapshot(db,owner.uid,{companyId,warehouseId:'a',productId:'p'});assert.equal(observation.quantity,8);assert.equal(await size('financeCommands'),0);
+ const firstTransfer=await run('gate-transfer',transferBody);assert.equal(await qty('a'),7);assert.equal(await qty('b'),1);assert.equal(await size('supplierPayments'),0);
+ await config.update({procurementMvpEnabled:true});const po=await run('order',orderBody);await run('approve',{kind:'purchaseOrderApprove',orderId:po.orderId,expectedRevision:po.revision});
+ const received=await run('receive',{kind:'purchaseReceipt',orderId:po.orderId,expectedRevision:2,receiptDate:date,items:[{lineId:'line-001',quantity:6}]});assert.equal(await qty('a'),13);assert.equal(await size('supplierInvoices'),0);assert.equal(await size('supplierPayments'),0);
+ await assert.rejects(run('receive',transferBody),{code:'already-exists'});
+ await assert.rejects(run('gate-transfer',orderBody),{code:'already-exists'});
+ await assert.rejects(run('stale-count',{kind:'countStock',warehouseId:'a',productId:'p',expectedQuantity:observation.quantity,expectedVersion:observation.version,countedQuantity:8,reason:'Stale observation'}),/تغير رصيد/);
+ const postTransfer=await run('transfer',{...transferBody,items:[{productId:'p',quantity:3}]});assert.equal(await qty('a'),10);assert.equal(await qty('b'),4);
+ const bill=await run('bill',{kind:'supplierInvoice',supplierId:'sup',vendorInvoiceNumber:'SYNTH-V1',invoiceDate:date,items:[{receiptId:received.receiptId,lineId:'line-001',receiptRevision:1,quantity:6,unitPrice:5000,discount:0}]});assert.equal(bill.total,30000);assert.equal(await qty('a'),10);assert.equal(await size('supplierPayments'),0);
+ const payBody={kind:'supplierPayment',invoiceId:bill.invoiceId,expectedRevision:1,amount:5000,method:'transfer',confirmedActual:true};const paid=await run('supplier-pay',payBody);assert.equal(paid.remainingAmount,25000);assert.deepEqual(await run('supplier-pay',payBody),paid);assert.equal(await size('supplierPayments'),1);assert.equal(await size('payments'),0);assert.equal(await size('refunds'),0);
+ // Synthetic sale receipt and return do not constitute an actual refund until explicit refund event.
+ const sale=await run('sale',{kind:'sale',warehouseId:'a',items:[{productId:'p',quantity:1}],discount:0,paidAmount:10000,paymentMethod:'cash',invoiceDate:date});assert.equal(await qty('a'),9);assert.equal(await size('payments'),1);
+ await run('return',{kind:'return',saleId:sale.saleId,reason:'Synthetic return'});assert.equal(await qty('a'),10);assert.equal(await size('refunds'),0);
+ await run('refund',{kind:'refund',saleId:sale.saleId,amount:2000,method:'cash',reason:'Synthetic refund already made'});assert.equal(await size('refunds'),1);assert.equal(await qty('a'),10);
+ // Actual client repository reads server-posted records without mutation.
+ const ownerApi=createReadOnlyLedgerRepository(owner.store),accountingApi=createReadOnlyLedgerRepository(accounting.store),warehouseApi=createReadOnlyLedgerRepository(warehouse.store),outsiderApi=createReadOnlyLedgerRepository(outsider.store);
+ const movementIdentity={companyId,userId:owner.uid,kind:'movement',range:{mode:'all'}};const movements=await ownerApi.page(movementIdentity,'inventoryMovements');
+ const transferRows=movements.records.filter(r=>r.referenceId===postTransfer.operationId);assert.equal(transferRows.length,2);assert.ok(transferRows.every(row=>linkedStockOperationId(row,true)===postTransfer.operationId&&linkedStockOperationId(row,false)===null));assert.equal(transferRows.reduce((s,r)=>s+r.quantity,0),0);
+ const linkedDoc=await createStockOperationRepository(owner.store).get(companyId,linkedStockOperationId(transferRows[0],true));assert.equal(linkedDoc.id,postTransfer.operationId);assert.equal(linkedDoc.type,'transfer');assert.equal(linkedDoc.items[0].quantity,3);await assert.rejects(createStockOperationRepository(warehouse.store).get(companyId,postTransfer.operationId),{code:'permission-denied'});
+ const receiptRows=movements.records.filter(r=>r.referenceId===received.receiptId);assert.equal(receiptRows.length,1);assert.equal(receiptRows[0].movementType,'purchase_receipt');assert.equal(receiptRows[0].quantity,6);assert.equal(receiptRows[0].beforeQuantity,7);assert.equal(receiptRows[0].afterQuantity,13);
+ const procurementApi=createProcurementRepository(owner.store,companyId,owner.uid);const receiptLink=linkedProcurementDocument(receiptRows[0],true);assert.deepEqual(receiptLink,{kind:'receipt',id:received.receiptId});const receiptReference=await procurementApi.receiptReference(receiptLink.kind,receiptLink.id);assert.equal(receiptReference.receipt.id,received.receiptId);assert.equal(receiptReference.receipt.items[0].quantity,6);
+ const current=await ownerApi.currentStock(movementIdentity,receiptRows[0]);assert.equal(current.quantity,10);
+ const tenderIdentity={companyId,userId:owner.uid,kind:'tender',range:{mode:'all'},includeSupplierPayments:true};const tenderRows=(await Promise.all(['payments','refunds','supplierPayments'].map(source=>ownerApi.page(tenderIdentity,source)))).flatMap(p=>p.records);const totals=summarizeTender(tenderRows);assert.equal(totals.cashReceived,10000);assert.equal(totals.cashRefunded,2000);assert.equal(totals.supplierTransferPaid,5000);assert.equal(totals.transferRefunded,0);assert.equal(totals.documentedCount,3);assert.equal(totals.unverifiedCount,0);
+ const supplierTender=tenderRows.find(r=>r.source==='supplierPayments'),paymentId=linkedSupplierPaymentId(supplierTender,true);assert.equal(paymentId,paid.paymentId);assert.equal(linkedSupplierPaymentId(supplierTender,false),null);const supplierDoc=await procurementApi.byId('payments',paymentId);assert.equal(supplierDoc.id,paid.paymentId);assert.equal(supplierDoc.amount,5000);const invoiceDoc=await procurementApi.byId('invoices',bill.invoiceId);assert.equal(invoiceDoc.remainingAmount,25000);await assert.rejects(createProcurementRepository(warehouse.store,companyId,warehouse.uid).receiptReference('receipt',received.receiptId));
+ const nonAdmin={...tenderIdentity,userId:accounting.uid,includeSupplierPayments:false};assert.equal((await accountingApi.page(nonAdmin,'payments')).records.length,1);await assert.rejects(accountingApi.page({...nonAdmin,includeSupplierPayments:true},'supplierPayments'));
+ await assert.rejects(fs.getDocsFromServer(fs.collection(accounting.store,'companies',companyId,'supplierPayments')),{code:'permission-denied'});await assert.rejects(fs.getDocFromServer(fs.doc(warehouse.store,'companies',companyId,'stockOperations',firstTransfer.operationId)),{code:'permission-denied'});
+ const warehousePage=await warehouseApi.page({...movementIdentity,userId:warehouse.uid},'inventoryMovements');assert.equal(warehousePage.records.length,movements.records.length);await assert.rejects(outsiderApi.page({...movementIdentity,userId:outsider.uid},'inventoryMovements'));
+ assert.equal(await size('payments'),1);assert.equal(await size('supplierPayments'),1);assert.equal(await size('refunds'),1);
+ // A second unbilled receipt and its reversal are visible as two independent signed movements and link to immutable documents.
+ const po2=await run('second-order',{...orderBody,items:[{productId:'p',quantity:2,unitPrice:5000}]});await run('second-approve',{kind:'purchaseOrderApprove',orderId:po2.orderId,expectedRevision:1});const r2=await run('second-receipt',{kind:'purchaseReceipt',orderId:po2.orderId,expectedRevision:2,receiptDate:date,items:[{lineId:'line-001',quantity:2}]});const reversal=await run('second-reversal',{kind:'purchaseReceiptReverse',receiptId:r2.receiptId,expectedRevision:1,reason:'Synthetic unbilled reversal'});assert.equal(await qty('a'),10);
+ const reversalRows=(await ownerApi.page(movementIdentity,'inventoryMovements')).records.filter(r=>r.movementType==='purchase_receipt_reversal');assert.equal(reversalRows.length,1);assert.equal(reversalRows[0].quantity,-2);const reversalLink=linkedProcurementDocument(reversalRows[0],true);assert.equal(reversalLink.kind,'reversal');const reversalDoc=await procurementApi.receiptReference('reversal',reversalLink.id);assert.equal(reversalDoc.receipt.id,r2.receiptId);assert.ok(reversalDoc.reversal);assert.equal(await size('supplierPayments'),1);
+ // Turning off procurement flag is not an implicit rollback of posted records or stock.
+ await config.update({procurementMvpEnabled:false});await assert.rejects(run('gate-closed',orderBody));assert.equal((await ownerApi.page(tenderIdentity,'supplierPayments')).records.length,1);assert.equal(await qty('a'),10);assert.equal(await qty('b'),4);
+ }finally{for(const {app,store} of clients){await fs.terminate(store);await firebase.deleteApp(app);}await deleteApp(admin);}
+});

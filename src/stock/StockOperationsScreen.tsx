@@ -27,16 +27,25 @@ function Picker({companyId,kind,selected,onSelect,disabled,label}:{companyId:str
     {!!message&&<Text style={styles.note}>{message}</Text>}{results.map(choice=><Button key={choice.id} label={choice.name} disabled={disabled||searching} action={()=>{onSelect(choice);setResults([]);}}/>)}
   </View>;
 }
-export function StockOperationsScreen(){const session=useCompanySession();return <ScopedStockOperations key={session.companyId+':'+session.user.uid}/>;}
+function StockDetail({record:selected}:{record:StockOperationRecord}){return <><Text style={styles.label}>{selected.type==='transfer'?'تحويل مخزون':'جرد مخزون'} — {selected.id}</Text><Text style={styles.note}>{selected.createdAt?.toLocaleString('ar-IQ')} · {selected.createdBy}</Text><Text style={styles.note}>السبب: {selected.reason}</Text>{selected.type==='transfer'?<><Text style={styles.label}>من {selected.fromWarehouseName} إلى {selected.toWarehouseName}</Text>{selected.items?.map((row,i)=><Text key={i} style={styles.note}>{row.productName}: {row.quantity} · المصدر قبل {row.fromBefore} / بعد {row.fromAfter} · المستلم قبل {row.toBefore} / بعد {row.toAfter}</Text>)}</>:<Text style={styles.note}>{selected.productName} · {selected.warehouseName}: قبل {selected.beforeQuantity} / بعد {selected.afterQuantity} / الفرق {selected.delta}</Text>}</>;}
+function ReadOnlyStockReference({companyId,id}:{companyId:string;id:string}){
+ const [record,setRecord]=useState<StockOperationRecord|null>(null),[error,setError]=useState('');
+ useEffect(()=>{let active=true;void getStockOperation(companyId,id).then(value=>{if(active)setRecord(value);}).catch(failure=>{if(active)setError(failure instanceof Error?failure.message:'تعذر قراءة المستند.');});return()=>{active=false;};},[companyId,id]);
+ return <ScrollView contentContainerStyle={styles.container}><ErpMaskHeader title="مرجع حركة المخزون (قراءة فقط)" actions={[]}/>{error?<Text accessibilityRole="alert" style={styles.note}>{error}</Text>:record?<View style={styles.section}><StockDetail record={record}/></View>:<Text style={styles.note}>جارٍ قراءة المستند…</Text>}</ScrollView>;
+}
+export function StockOperationsScreen(){const session=useCompanySession(),{operationId}=useLocalSearchParams<{operationId?:string}>();const scope=session.companyId+':'+session.user.uid;
+ if(operationId!==undefined){if(!isCompanyAdmin(session)||typeof operationId!=='string'||! /^[A-Za-z0-9_-]{16,150}$/.test(operationId))return <View style={styles.container}><Text style={styles.note}>مرجع غير صالح أو غير مسموح.</Text></View>;return <ReadOnlyStockReference key={scope+':'+operationId} companyId={session.companyId} id={operationId}/>;}
+ return <ScopedStockOperations key={scope}/>;
+}
 function ScopedStockOperations(){
-  const session=useCompanySession(),{companyId}=session,admin=isCompanyAdmin(session);const {operationId}=useLocalSearchParams<{operationId?:string}>();
+  const session=useCompanySession(),{companyId}=session,admin=isCompanyAdmin(session);
   const [mode,setMode]=useState<'list'|'transfer'|'count'>('list'),[gate,setGate]=useState<'loading'|'ready'|'closed'|'error'>('loading');
   const [rows,setRows]=useState<StockOperationRecord[]>([]),[next,setNext]=useState<string|undefined>(),[selected,setSelected]=useState<StockOperationRecord|null>(null),[lookup,setLookup]=useState('');
   const [product,setProduct]=useState<Choice|null>(null),[source,setSource]=useState<Choice|null>(null),[target,setTarget]=useState<Choice|null>(null),[observed,setObserved]=useState<StockObservation|null>(null),[quantity,setQuantity]=useState(''),[reason,setReason]=useState(''),[message,setMessage]=useState(''),[busy,setBusy]=useState(false),[uncertain,setUncertain]=useState(false);
   const guard=useRef(false);const requestIdRef=useRef<string|null>(null);const generation=useRef(0);const [refresh,setRefresh]=useState(0);
   useEffect(()=>{let active=true;if(admin)void salesRepository().financeMode(companyId).then(value=>{if(active)setGate(value==='server-v2'?'ready':'closed');}).catch(()=>{if(active)setGate('error');});return()=>{active=false;};},[admin,companyId,refresh]);
   useEffect(()=>{let active=true;if(admin&&gate==='ready')void loadStockOperations(companyId).then(page=>{if(active){setRows(page.records);setNext(page.next);}}).catch(()=>{if(active)setMessage('تعذر تحميل سجلات المخزون.');});return()=>{active=false;};},[admin,companyId,gate,refresh]);
-  useEffect(()=>{let active=true;if(admin&&gate==='ready'&&operationId)void getStockOperation(companyId,operationId).then(record=>{if(active)setSelected(record);}).catch(error=>{if(active)setMessage(error.message);});return()=>{active=false;};},[admin,companyId,gate,operationId]);
+
   const clear=()=>{requestIdRef.current=null;generation.current++;setProduct(null);setSource(null);setTarget(null);setObserved(null);setQuantity('');setReason('');setUncertain(false);setMode('list');};
   useWorkspaceDraftGuard(mode!=='list',busy,clear);
   const change=(setter:(c:Choice)=>void)=>(choice:Choice)=>{generation.current++;setObserved(null);setter(choice);};
@@ -59,7 +68,7 @@ function ScopedStockOperations(){
       <Button label="تحويل صنف بين مخزنين" disabled={busy} action={()=>{setSelected(null);setMode('transfer');}}/><Button label="جرد صنف في مخزن" disabled={busy} action={()=>{setSelected(null);setMode('count');}}/>
       <Text style={styles.label}>مستندات المخزون المؤكدة</Text>
       <TextInput value={lookup} onChangeText={setLookup} accessibilityLabel="رقم مستند المخزون" placeholder="رقم المستند" style={styles.input}/><Button label="عرض المستند" action={()=>void lookupRecord()} disabled={busy||!lookup.trim()}/>
-      {selected&&<View style={styles.section}><Text style={styles.label}>{selected.type==='transfer'?'تحويل مخزون':'جرد مخزون'} — {selected.id}</Text><Text style={styles.note}>{selected.createdAt?.toLocaleString('ar-IQ')} · {selected.createdBy}</Text><Text style={styles.note}>السبب: {selected.reason}</Text>{selected.type==='transfer'?<><Text style={styles.label}>{selected.fromWarehouseName} ← {selected.toWarehouseName}</Text>{selected.items?.map((row,i)=><Text key={i} style={styles.note}>{row.productName}: {row.quantity} · المصدر {row.fromBefore} ← {row.fromAfter} · المستلم {row.toBefore} ← {row.toAfter}</Text>)}</>:<Text style={styles.note}>{selected.productName} · {selected.warehouseName}: قبل {selected.beforeQuantity} / بعد {selected.afterQuantity} / الفرق {selected.delta}</Text>}<Button label="إغلاق التفاصيل" action={()=>setSelected(null)}/></View>}
+      {selected&&<View style={styles.section}><StockDetail record={selected}/><Button label="إغلاق التفاصيل" action={()=>setSelected(null)}/></View>}
       {rows.map(row=><Button key={row.id} label={`${row.type==='transfer'?'تحويل':'جرد'} · ${row.createdAt?.toLocaleDateString('ar-IQ')??''} · ${row.id}`} action={()=>setSelected(row)}/>)}
       {next&&<Button label="تحميل سجلات إضافية" disabled={busy} action={()=>void loadMore()}/>}
     </>:<View style={styles.section}>

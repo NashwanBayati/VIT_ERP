@@ -779,6 +779,10 @@ service cloud.firestore {
       match /supplierInvoiceStates/{invoiceId} { allow read: if isCompanyAdmin(companyId); allow write: if false; }
       match /supplierPayments/{paymentId} { allow read: if isCompanyAdmin(companyId); allow write: if false; }
       match /supplierInvoiceKeys/{keyId} { allow read, write: if false; }
+      match /supplierCredits/{creditId} { allow read: if isCompanyAdmin(companyId); allow write: if false; }
+      match /supplierRefunds/{refundId} { allow read: if isCompanyAdmin(companyId); allow write: if false; }
+      match /supplierPaymentCorrections/{paymentId} { allow read: if isCompanyAdmin(companyId); allow write: if false; }
+      match /supplierCreditKeys/{keyId} { allow read, write: if false; }
 
       match /financeCustomerLocks/{customerId} {
         allow read, write: if false;

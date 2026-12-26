@@ -27,6 +27,8 @@ jobs:
         if: ${{ !cancelled() }}
       - run: npm run test:contacts
         if: ${{ !cancelled() }}
+      - run: node --experimental-strip-types --test tests/sales-ux.test.mjs tests/list-pagination.test.mjs tests/navigation-model.test.mjs tests/direct-search.test.mjs
+        if: ${{ !cancelled() }}
       - name: Export web build (no deployment)
         if: ${{ !cancelled() }}
         run: npx expo export --platform web --output-dir dist

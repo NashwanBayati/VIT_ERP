@@ -4,6 +4,7 @@ import { masterDataRepository } from '../masterData/repository';
 import { productRepository } from '../products/repository';
 import { resolveItemType } from '../products/productModel';
 import { baghdadDateKey, parseBaghdadDate, collectPages, snapshotUnitCost } from '../finance/reporting';
+import { boundedDirectSearch, exact, searchableText } from '../components/directSearchModel';
 import { normalizePermissions, type Permissions } from '../company/permissions';
 import {
   nextExpenseDue, type ExpenseRecurrence,
@@ -17,6 +18,11 @@ import {
 export { expensePeriodShare } from '../expenses/expensePeriod';
 export { nextExpenseDue };
 export type { ExpenseRecurrence };
+
+export type SalesBrowseResource = 'customers' | 'warehouses' | 'products' | 'stock' | 'sales';
+export type SalesBrowseCursor = string | { seconds: number; nanoseconds: number; id: string };
+export type SalesBrowseCursors = Partial<Record<SalesBrowseResource, SalesBrowseCursor | null>>;
+export type SalesBrowseOptions = { view?: 'new' | 'invoices' | 'stock' | 'hub'; only?: SalesBrowseResource; after?: SalesBrowseCursor; exact?: string };
 
 export type SalesRole = 'owner' | 'admin' | 'sales' | 'warehouse' | 'accounting' | null;
 
@@ -190,26 +196,69 @@ export function createSalesRepository(db: Firestore) {
       return memberAccess(member.data());
     },
 
-    async load(companyId: string, userId?: string, complete = false) {
+    async load(companyId: string, userId?: string, complete = false, browse?: SalesBrowseOptions) {
       const live = { requireLive: true, includeEditorNames: false };
-      const [access, customersPage, warehousesPage, productsPage, stockDocs, saleDocs, sequence] =
-        await Promise.all([
-          userId ? this.access(companyId, userId) : Promise.resolve(null),
-          complete ? collectPages((after) => masterDataRepository().list(companyId, 'customers', after, live)).then((records) => ({ records }))
-            : masterDataRepository().list(companyId, 'customers'),
-          complete ? collectPages((after) => masterDataRepository().list(companyId, 'warehouses', after, live)).then((records) => ({ records }))
-            : masterDataRepository().list(companyId, 'warehouses'),
-          complete ? collectPages((after) => productRepository().list(companyId, after, live)).then((records) => ({ records }))
-            : productRepository().list(companyId),
-          complete ? completeDocs(collection(db, ...company(companyId), 'warehouseStock'))
-            : getDocsFromServer(query(collection(db, ...company(companyId), 'warehouseStock'), limit(500))).then((page) => page.docs),
-          complete ? completeDocs(collection(db, ...company(companyId), 'sales'))
-            : getDocsFromServer(query(collection(db, ...company(companyId), 'sales'),
-                orderBy('createdAt', 'desc'), limit(50))).then((page) => page.docs),
-          // Expected next invoice number for display only; not reserved.
-          getDocFromServer(doc(db, ...company(companyId), 'sequences', 'sales'))
-            .catch(() => null),
-        ]);
+      const access = userId ? await this.access(companyId, userId) : null;
+      const canReadSales = !access || !!(access.permissions.sales || access.permissions.dashboard);
+      const canReadInventory = !access || !!(access.permissions.inventory || access.permissions.sales || access.permissions.dashboard);
+      const includes = (resource: SalesBrowseResource) => {
+        if (complete) return true;
+        if (browse?.only) return browse.only === resource;
+        if (browse?.view === 'stock') return resource === 'stock' || resource === 'warehouses' || resource === 'products';
+        if (browse?.view === 'new') return resource !== 'sales' && resource !== 'stock';
+        if (browse?.view === 'invoices') return resource === 'sales';
+        return true;
+      };
+      const afterId = typeof browse?.after === 'string' ? browse.after : undefined;
+      const empty = { records: [], nextId: null };
+      const salePage = async () => {
+        const base = collection(db, ...company(companyId), 'sales');
+        if (complete) return { docs: await completeDocs(base), next: null };
+        if (browse?.exact) {
+          const term = searchableText(browse.exact);
+          const number = /^\d+$/.test(term) ? `INV-${term}` : term.toUpperCase();
+          const matched = await boundedDirectSearch([
+            exact('invoiceNumber', [number]),
+            exact('customerName', term === 'بدون عميل مسجل' ? ['بدون عميل مسجل', 'زبون نقدي', 'بدون عميل'] : [term]),
+          ], async (filter, max) => {
+            const page = await getDocsFromServer(query(base, where(filter.field, 'in', filter.values), limit(max)));
+            if (page.metadata.fromCache || page.metadata.hasPendingWrites) throw new Error('Direct search requires a current connection');
+            return page.docs;
+          }, row => row.id);
+          return { docs: matched.records, next: null };
+        }
+        const cursor = typeof browse?.after === 'object' ? browse.after : undefined;
+        const page = await getDocsFromServer(query(base, orderBy('createdAt', 'desc'), orderBy(documentId(), 'desc'),
+          ...(cursor ? [startAfter(new Timestamp(cursor.seconds, cursor.nanoseconds), cursor.id)] : []), limit(50)));
+        const last = page.docs[page.size - 1];
+        const stamp = last?.data().createdAt;
+        const next = page.size === 50 && Number.isInteger(stamp?.seconds) && Number.isInteger(stamp?.nanoseconds)
+          ? { seconds: stamp.seconds as number, nanoseconds: stamp.nanoseconds as number, id: last.id } : null;
+        return { docs: page.docs, next };
+      };
+      const stockPage = async () => {
+        const base = collection(db, ...company(companyId), 'warehouseStock');
+        if (complete) return { docs: await completeDocs(base), next: null };
+        const page = await getDocsFromServer(query(base, orderBy(documentId()), ...(afterId ? [startAfter(afterId)] : []), limit(100)));
+        return { docs: page.docs, next: page.size === 100 ? page.docs[page.size - 1].id : null };
+      };
+      const [customersPage, warehousesPage, productsPage, stockResult, salesResult, sequence] = await Promise.all([
+        includes('customers') && canReadSales ? (complete
+          ? collectPages((after) => masterDataRepository().list(companyId, 'customers', after, live)).then((records) => ({ records, nextId: null }))
+          : masterDataRepository().list(companyId, 'customers', afterId, live)) : Promise.resolve(empty),
+        includes('warehouses') && canReadInventory ? (complete
+          ? collectPages((after) => masterDataRepository().list(companyId, 'warehouses', after, live)).then((records) => ({ records, nextId: null }))
+          : masterDataRepository().list(companyId, 'warehouses', afterId, live)) : Promise.resolve(empty),
+        includes('products') && canReadInventory ? (complete
+          ? collectPages((after) => productRepository().list(companyId, after, live)).then((records) => ({ records, nextId: null }))
+          : productRepository().list(companyId, afterId, live)) : Promise.resolve(empty),
+        includes('stock') && canReadInventory ? stockPage() : Promise.resolve({ docs: [], next: null }),
+        includes('sales') && canReadSales ? salePage() : Promise.resolve({ docs: [], next: null }),
+        (!browse || browse.view === 'new') && !browse?.only && canReadSales
+          ? getDocFromServer(doc(db, ...company(companyId), 'sequences', 'sales')).catch(() => null) : Promise.resolve(null),
+      ]);
+      const stockDocs = stockResult.docs;
+      const saleDocs = salesResult.docs;
 
       const stock: StockBalance[] = [];
       for (const item of stockDocs) {
@@ -309,6 +358,8 @@ export function createSalesRepository(db: Firestore) {
         products: complete ? productsPage.records : productsPage.records.filter((record) => record.input.status === 'active'),
         stock,
         sales,
+        cursors: { customers: customersPage.nextId, warehouses: warehousesPage.nextId, products: productsPage.nextId,
+          stock: stockResult.next, sales: salesResult.next } as SalesBrowseCursors,
         nextInvoiceNumber: (() => {
           const last = sequence?.exists() ? sequence.data().lastNumber : 999;
           return Number.isSafeInteger(last) && last >= 999 ? `INV-${last + 1}` : null;
@@ -316,6 +367,21 @@ export function createSalesRepository(db: Firestore) {
       };
     },
 
+    // Read a selected product's complete stock separately. Browsing a limited
+    // inventory page must never imply an absent balance is actually zero.
+    async stockForProduct(companyId: string, productId: string): Promise<StockBalance[]> {
+      const base = collection(db, ...company(companyId), 'warehouseStock');
+      const page = await getDocsFromServer(query(base, where('productId', '==', productId), limit(501)));
+      if (page.metadata.fromCache || page.metadata.hasPendingWrites) throw new SalesValidationError('لا يمكن تأكيد رصيد الصنف دون اتصال حديث.');
+      if (page.size > 500) throw new SalesValidationError('أرصدة هذا الصنف كثيرة جداً. اختر المخزن وتحقق من الرصيد.');
+      return page.docs.map(item => {
+        const data = item.data();
+        if (typeof data.warehouseId !== 'string' || typeof data.quantity !== 'number' || !Number.isSafeInteger(data.quantity)) {
+          throw new SalesValidationError('رصيد الصنف غير مكتمل. حدّث البيانات قبل البيع.');
+        }
+        return { id: item.id, productId, warehouseId: data.warehouseId, quantity: data.quantity };
+      });
+    },
     async addStock(
       companyId: string,
       userId: string,

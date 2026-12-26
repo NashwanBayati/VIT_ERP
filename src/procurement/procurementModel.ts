@@ -4,15 +4,15 @@ export type ProcurementView='orders'|'receipts'|'invoices'|'payables'|'payments'
 export type MasterKind='suppliers'|'warehouses'|'products';
 export type Choice={id:string;name:string;secondary?:string;unit?:string;referencePrice?:string};
 export type OrderLine={lineId:string;productId:string;productName:string;sku:string;unit:string;quantity:number;receivedQty:number;unitPrice:number;discount:number;gross:number;total:number};
-export type ReceiptLine={lineId:string;productId:string;productName:string;sku:string;unit:string;quantity:number;expectedUnitPrice:number;billedQty:number};
-export type BillLine={receiptId:string;receiptNumber:string;lineId:string;productId:string;productName:string;unit:string;quantity:number;unitPrice:number;discount:number;gross:number;total:number};
+export type ReceiptLine={lineId:string;productId:string;productName:string;sku:string;unit:string;quantity:number;expectedUnitPrice:number;billedQty:number;returnedQty:number};
+export type BillLine={receiptId:string;receiptNumber:string;lineId:string;productId:string;productName:string;unit:string;quantity:number;unitPrice:number;discount:number;gross:number;total:number;creditCap:number;creditedQty:number;creditedAmount:number;returnedQty:number};
 type Common={id:string;companyId:string;number:string;supplierId:string;supplierName:string;date:string;createdAt:Date|null;note:string};
 export type PurchaseOrder=Common&{kind:'order';warehouseId:string;warehouseName:string;status:'draft'|'approved'|'partially_received'|'received'|'closed'|'cancelled';revision:number;items:OrderLine[];subtotal:number;discount:number;total:number;reason:string};
 export type GoodsReceipt=Common&{kind:'receipt';orderId:string;orderNumber:string;warehouseId:string;warehouseName:string;status:'posted'|'reversed';revision:number;items:ReceiptLine[];reversalNumber:string};
-export type SupplierInvoice=Common&{kind:'invoice';vendorInvoiceNumber:string;dueDate:string;status:'open'|'partial'|'paid'|'settled';revision:number;items:BillLine[];subtotal:number;lineDiscount:number;invoiceDiscount:number;discount:number;total:number;paidAmount:number;remainingAmount:number};
+export type SupplierInvoice=Common&{kind:'invoice';vendorInvoiceNumber:string;dueDate:string;status:'open'|'partial'|'paid'|'settled'|'credited'|'supplier_credit';revision:number;items:BillLine[];subtotal:number;lineDiscount:number;invoiceDiscount:number;discount:number;total:number;paidAmount:number;remainingAmount:number;creditAmount:number;refundedAmount:number;supplierCreditBalance:number};
 export type SupplierPayment=Common&{kind:'payment';invoiceId:string;vendorInvoiceNumber:string;method:'cash'|'transfer';amount:number};
 export type ProcurementRecord=PurchaseOrder|GoodsReceipt|SupplierInvoice|SupplierPayment;
-export type ProcurementContext={enabled:boolean;pending:boolean};
+export type ProcurementContext={enabled:boolean;pending:boolean;correctionsEnabled?:boolean};
 export type DraftLine={choice:Choice;quantity:string;unitPrice:string;discount:string};
 export type OrderDraft={supplier:Choice|null;warehouse:Choice|null;date:string;note:string;items:DraftLine[]};
 export type CommandBody={kind:string;[key:string]:unknown};
@@ -84,17 +84,27 @@ export function decodeOrder(id:string,companyId:string,data:Record<string,unknow
 export function decodeReceipt(id:string,companyId:string,data:Record<string,unknown>,state:Record<string,unknown>):GoodsReceipt{
   const base=common(id,companyId,data,'receiptNumber','receiptDate');if(state.receiptId!==id||!['posted','reversed'].includes(String(state.status)))return invalid();
   const billed=arr(state.billedLines).map(raw=>{const r=obj(raw);return{lineId:docId(r.lineId),billedQty:val(r.billedQty)};});
-  const items=arr(data.items).map(raw=>{const r=obj(raw),lineId=docId(r.lineId),quantity=val(r.quantity,true),matching=billed.find(x=>x.lineId===lineId);if(!matching||matching.billedQty>quantity)return invalid();return{lineId,productId:docId(r.productId),productName:txt(r.productName,true),sku:txt(r.sku),unit:txt(r.unit,true),quantity,expectedUnitPrice:val(r.expectedUnitPrice),billedQty:matching.billedQty};});
-  if(items.length!==billed.length||new Set(items.map(r=>r.lineId)).size!==items.length||new Set(billed.map(r=>r.lineId)).size!==billed.length)return invalid();
+  const returned=state.returnedLines===undefined?null:arr(state.returnedLines).map(raw=>{const r=obj(raw);return{lineId:docId(r.lineId),returnedQty:val(r.returnedQty)};});
+  const items=arr(data.items).map(raw=>{const r=obj(raw),lineId=docId(r.lineId),quantity=val(r.quantity,true),matching=billed.find(x=>x.lineId===lineId),matches=returned?.filter(x=>x.lineId===lineId);if(!matching||matching.billedQty>quantity||(returned&&matches?.length!==1))return invalid();const returnedQty=matches?.[0]?.returnedQty??0;if(returnedQty>matching.billedQty)return invalid();return{lineId,productId:docId(r.productId),productName:txt(r.productName,true),sku:txt(r.sku),unit:txt(r.unit,true),quantity,expectedUnitPrice:val(r.expectedUnitPrice),billedQty:matching.billedQty,returnedQty};});
+  if(items.length!==billed.length||(returned&&returned.length!==items.length)||new Set(items.map(r=>r.lineId)).size!==items.length||new Set(billed.map(r=>r.lineId)).size!==billed.length)return invalid();
   return{...base,kind:'receipt',orderId:docId(data.orderId),orderNumber:txt(data.orderNumber,true),warehouseId:docId(data.warehouseId),warehouseName:txt(data.warehouseName,true),status:state.status as GoodsReceipt['status'],revision:val(state.revision,true),items,reversalNumber:txt(state.reversalNumber)};
 }
 export function decodeInvoice(id:string,companyId:string,data:Record<string,unknown>,state:Record<string,unknown>):SupplierInvoice{
-  const base=common(id,companyId,data,'invoiceNumber','invoiceDate');if(data.status!=='posted'||state.invoiceId!==id||state.supplierId!==base.supplierId||!['open','partial','paid','settled'].includes(String(state.status)))return invalid();
+  const base=common(id,companyId,data,'invoiceNumber','invoiceDate');if(data.status!=='posted'||state.invoiceId!==id||state.supplierId!==base.supplierId||!['open','partial','paid','settled','credited','supplier_credit'].includes(String(state.status)))return invalid();
   const items=arr(data.items).map(raw=>{const r=obj(raw),row={receiptId:docId(r.receiptId),receiptNumber:txt(r.receiptNumber,true),lineId:docId(r.lineId),productId:docId(r.productId),productName:txt(r.productName,true),unit:txt(r.unit,true),quantity:val(r.quantity,true),unitPrice:val(r.unitPrice),discount:val(r.discount),gross:val(r.gross),total:val(r.total)};verifyLine(row.quantity,row.unitPrice,row.discount,row.gross,row.total);return row;});
   const subtotal=val(data.subtotal),lineDiscount=val(data.lineDiscount),invoiceDiscount=val(data.invoiceDiscount),discount=val(data.discount),total=val(data.total),paidAmount=val(state.paidAmount),remainingAmount=val(state.remainingAmount);
-  if(items.reduce((s,x)=>s+x.gross,0)!==subtotal||items.reduce((s,x)=>s+x.discount,0)!==lineDiscount||lineDiscount+invoiceDiscount!==discount||subtotal-discount!==total||state.total!==total||paidAmount+remainingAmount!==total)return invalid();
-  if((total===0&&state.status!=='settled')||(total>0&&remainingAmount===0&&state.status!=='paid')||(remainingAmount>0&&state.status!==(paidAmount?'partial':'open')))return invalid();
-  return{...base,kind:'invoice',vendorInvoiceNumber:txt(data.vendorInvoiceNumber,true),dueDate:dateField(data.dueDate,true),status:state.status as SupplierInvoice['status'],revision:val(state.revision,true),items,subtotal,lineDiscount,invoiceDiscount,discount,total,paidAmount,remainingAmount};
+  if(items.reduce((s,x)=>s+x.gross,0)!==subtotal||items.reduce((s,x)=>s+x.discount,0)!==lineDiscount||lineDiscount+invoiceDiscount!==discount||subtotal-discount!==total||state.total!==total)return invalid();
+  const creditAmount=val(state.creditAmount??0),refundedAmount=val(state.refundedAmount??0),supplierCreditBalance=val(state.supplierCreditBalance??0);
+  if(creditAmount>total||paidAmount>total||refundedAmount>paidAmount||remainingAmount!==Math.max(0,total-creditAmount-paidAmount+refundedAmount)||supplierCreditBalance!==Math.max(0,paidAmount-refundedAmount-total+creditAmount))return invalid();
+  const status=supplierCreditBalance?'supplier_credit':remainingAmount?(paidAmount-refundedAmount?'partial':'open'):creditAmount?'credited':total?'paid':'settled';
+  if(state.status!==status)return invalid();const net=subtotal-lineDiscount;let cumulative=0,allocated=0;
+  const stored=state.creditLines===undefined?null:arr(state.creditLines).map(obj);if(stored&&stored.length!==items.length)return invalid();if(!stored&&creditAmount!==0)return invalid();
+  const creditItems=items.map(row=>{cumulative+=row.total;const cumulativeDiscount=net?Number(BigInt(invoiceDiscount)*BigInt(cumulative)/BigInt(net)):0,creditCap=row.total-(cumulativeDiscount-allocated);allocated=cumulativeDiscount;
+    const matches=stored?.filter(x=>x.receiptId===row.receiptId&&x.lineId===row.lineId);if(stored&&matches?.length!==1)return invalid();const line=matches?.[0],creditedQty=val(line?.creditedQty??0),creditedAmount=val(line?.creditedAmount??0),returnedQty=val(line?.returnedQty??0);
+    if(creditedQty>row.quantity||returnedQty>creditedQty||creditedAmount!==Number(BigInt(creditCap)*BigInt(creditedQty)/BigInt(row.quantity)))return invalid();
+    return{...row,creditCap,creditedQty,creditedAmount,returnedQty};});
+  if(creditItems.reduce((sum,row)=>sum+row.creditedAmount,0)!==creditAmount)return invalid();
+  return{...base,kind:'invoice',vendorInvoiceNumber:txt(data.vendorInvoiceNumber,true),dueDate:dateField(data.dueDate,true),status:state.status as SupplierInvoice['status'],revision:val(state.revision,true),items:creditItems,subtotal,lineDiscount,invoiceDiscount,discount,total,paidAmount,remainingAmount,creditAmount,refundedAmount,supplierCreditBalance};
 }
 export function decodePayment(id:string,companyId:string,data:Record<string,unknown>):SupplierPayment{
   if(data.companyId!==companyId||data.financeVersion!==2||data.direction!=='supplier'||data.origin!=='supplier_payment'||data.confirmedActual!==true||!['cash','transfer'].includes(String(data.method)))return invalid();
@@ -102,5 +112,16 @@ export function decodePayment(id:string,companyId:string,data:Record<string,unkn
   return{id:docId(id),companyId,kind:'payment',number:txt(data.invoiceNumber,true),supplierId:docId(data.supplierId),supplierName:txt(data.supplierName,true),date:procurementDay(date),createdAt:date,note:txt(data.note),invoiceId:docId(data.supplierInvoiceId),vendorInvoiceNumber:txt(data.vendorInvoiceNumber,true),method:data.method as SupplierPayment['method'],amount:val(data.amount,true)};
 }
 export const orderStatusLabel=(status:PurchaseOrder['status'])=>({draft:'مسودة',approved:'معتمد',partially_received:'استلام جزئي',received:'مستلم بالكامل',closed:'مغلق المتبقي',cancelled:'ملغى'})[status];
-export const invoiceStatusLabel=(status:SupplierInvoice['status'])=>({open:'مستحق',partial:'مدفوع جزئياً',paid:'مسدد',settled:'صفر مستحق'})[status];
+export const invoiceStatusLabel=(status:SupplierInvoice['status'])=>({open:'مستحق',partial:'مدفوع جزئياً',paid:'مسدد',settled:'صفر مستحق',credited:'مسوّى بإشعار دائن',supplier_credit:'رصيد دائن لدى المورد'})[status];
 export const recordStatus=(record:ProcurementRecord)=>record.kind==='order'?orderStatusLabel(record.status):record.kind==='receipt'?record.status==='posted'?'استلام مرحّل':'معكوس':record.kind==='invoice'?invoiceStatusLabel(record.status):'دفعة مسجلة';
+
+export type CorrectionRecord={id:string;kind:'credits'|'refunds'|'paymentCorrections';invoiceId:string;number:string;date:string;amount:number;reason:string;method?:'cash'|'transfer';paymentId?:string;items?:{receiptNumber:string;productName:string;quantity:number;physicallyReturned:boolean;creditAmount:number}[]};
+export type CorrectionView=CorrectionRecord['kind'];
+export function decodeCorrection(kind:CorrectionView,id:string,companyId:string,data:Record<string,unknown>):CorrectionRecord{
+ if(data.companyId!==companyId||data.financeVersion!==2)return invalid();const base={id:docId(id),kind,invoiceId:docId(data.invoiceId),reason:txt(data.reason,true)};
+ if(kind==='credits'){if(data.confirmedVendorCredit!==true)return invalid();const items=arr(data.items).map(raw=>{const r=obj(raw);if(typeof r.physicallyReturned!=='boolean')return invalid();return{receiptNumber:txt(r.receiptNumber,true),productName:txt(r.productName,true),quantity:val(r.quantity,true),physicallyReturned:r.physicallyReturned,creditAmount:val(r.creditAmount)};});const amount=val(data.creditAmount);if(items.reduce((s,r)=>s+r.creditAmount,0)!==amount)return invalid();return{...base,number:txt(data.creditNumber,true)+' / '+txt(data.vendorCreditNumber,true),date:dateField(data.creditDate),amount,items};}
+ if(!['cash','transfer'].includes(String(data.method)))return invalid();const method=data.method as 'cash'|'transfer';
+ if(kind==='refunds'){if(data.origin!=='supplier_refund'||data.confirmedActual!==true)return invalid();return{...base,number:txt(data.invoiceNumber,true),date:dateField(data.actualDate),amount:val(data.amount,true),method};}
+ if(data.origin!=='supplier_payment_correction'||data.confirmedErroneousRecord!==true||data.actualMoneyReceived!==false||data.paymentId!==id)return invalid();
+ return{...base,number:txt(data.invoiceNumber,true),date:dateField(data.correctionDate),amount:val(data.amount,true),method,paymentId:docId(data.paymentId)};
+}

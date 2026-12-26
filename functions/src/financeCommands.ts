@@ -1,6 +1,8 @@
 import {createHash} from 'node:crypto';
 import {FieldValue,Timestamp,type Firestore,type Transaction,type DocumentReference,type DocumentData} from 'firebase-admin/firestore';
 import {HttpsError,onCall} from 'firebase-functions/v2/https';
+import {isCorrectionCommand} from './procurementCorrectionPolicy';
+import {executeProcurementCorrection} from './procurementCorrections';
 import {isProcurementCommand} from './procurementPolicy';
 import {executeProcurementCommand} from './procurementCommands';
 import {amount,canExecuteFinance,conflict,docId,ensureCreditLimit,isAmount,parseFinanceCommand,plus,record,refundStatus,returnAmounts,saleBalance,text,type FinanceCommand,type Tender} from './financePolicy';
@@ -194,6 +196,7 @@ async function adjustStock(tx:Transaction,company:DocumentReference,uid:string,c
   return {quantity};
 }
 export async function executeFinancialCommand(db:Firestore,uid:string,raw:unknown):Promise<DocumentData>{
+  if(isCorrectionCommand(raw))return executeProcurementCorrection(db,uid,raw);
   if(isProcurementCommand(raw))return executeProcurementCommand(db,uid,raw);
   const c=parseFinanceCommand(raw);
   const company=db.collection('companies').doc(c.companyId);

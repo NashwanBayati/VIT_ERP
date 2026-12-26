@@ -68,3 +68,4 @@ jobs:
       - run: npm run build --prefix functions
       - run: npx --yes firebase-tools@14.19.1 emulators:exec --config firebase.finance.emulator.json --only firestore,auth --project demo-vit-finance "VIT_REQUIRE_FINANCE_EMULATOR=1 node --test functions/tests/finance-emulator.test.cjs"
       - run: npx --yes firebase-tools@14.19.1 emulators:exec --config firebase.finance.emulator.json --only firestore,auth --project demo-vit-finance "VIT_REQUIRE_PROCUREMENT_EMULATOR=1 node --test functions/tests/procurement-emulator.test.cjs"
+      - run: npx --yes firebase-tools@14.19.1 emulators:exec --config firebase.finance.emulator.json --only firestore,auth --project demo-vit-finance "VIT_REQUIRE_PROCUREMENT_CORRECTION_EMULATOR=1 node --test functions/tests/procurement-correction-emulator.test.cjs"

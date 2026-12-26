@@ -9,7 +9,7 @@
             "googleServicesFile": "./google-services.json",
             "package": "com.vit.erp",
             "predictiveBackGestureEnabled": false,
-            "versionCode": 111,
+            "versionCode": 112,
             "blockedPermissions": [
                 "android.permission.WRITE_CONTACTS"
             ]
@@ -47,7 +47,7 @@
         "scheme": "vit",
         "slug": "VIT",
         "userInterfaceStyle": "light",
-        "version": "1.1.1",
+        "version": "1.1.2",
         "web": {
             "bundler": "metro",
             "favicon": "./assets/favicon.png",

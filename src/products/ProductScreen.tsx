@@ -7,6 +7,7 @@ import { masterDataRepository } from '../masterData/repository';
 import { emptyProduct, ProductValidationError, validateProduct, type ProductInput } from './productModel';
 import { deleteProductImage, loadProductImage, uploadProductImage } from './productImages';
 import { productRepository, type CategoryRecord, type ProductRecord } from './repository';
+import { BarcodeInput } from '../barcode/BarcodeInput';
 import { matchesSearch } from '../searchText';
 import { ErpMaskHeader } from '../components/ErpMask';
 import { useWorkspaceDraftGuard } from '../components/useWorkspaceDraftGuard';
@@ -75,7 +76,7 @@ function CompanyProductScreen() {
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [form, setForm] = useState<ProductInput | null>(null);
-  const { action, t } = useLocalSearchParams<{ action?: string; t?: string }>();
+  const { action, t, barcode } = useLocalSearchParams<{ action?: string; t?: string; barcode?: string }>();
   const handledAction = useRef<string | null>(null);
   const [editing, setEditing] = useState<{ id: string; imageId?: string } | null>(null);
   const [selectedImage, setSelectedImage] = useState<ImagePicker.ImagePickerAsset | null>(null);
@@ -117,11 +118,11 @@ function CompanyProductScreen() {
     // Handle the external route event once, without overriding an active form.
     const timer = setTimeout(() => {
       handledAction.current = key;
-      setEditing(null); setForm(emptyProduct()); setSelectedImage(null);
+      setEditing(null); setForm({ ...emptyProduct(), barcode: typeof barcode === 'string' ? barcode : '' }); setSelectedImage(null);
       setRemoveImage(false); setMessage(null);
     }, 0);
     return () => clearTimeout(timer);
-  }, [action, t, state, canEdit, companyId, form, saving]);
+  }, [action, t, barcode, state, canEdit, companyId, form, saving]);
 
   const refresh = () => {
     generation.current += 1; setMoreBusy(false); setState('loading'); setAttempt((value) => value + 1);
@@ -283,10 +284,20 @@ function CompanyProductScreen() {
           {fields.map((field) => (
             <View key={field.key}>
               <Text style={styles.label}>{field.label}{field.required ? ' *' : ''}</Text>
-              <TextInput accessibilityLabel={field.label} value={form[field.key]}
+              {field.key === 'barcode' ? <BarcodeInput label="باركود المنتج" value={form.barcode}
+                disabled={saving} onChange={(code) => setForm(current => current && { ...current, barcode: code })}
+                onResolve={async (code) => {
+                  const result = await productRepository().findByBarcode(companyId, code);
+                  if (result.kind === 'conflict') throw new Error('الباركود مكرر أو يحتاج مراجعة.');
+                  if ((result.kind === 'known' || result.kind === 'inactive') && result.record.id !== editing?.id)
+                    throw new Error('هذا الباركود مرتبط بمنتج آخر: ' + result.record.input.name);
+                  if (result.kind === 'unknown' && !result.writable)
+                    throw new Error('تهيئة الباركود لم تكتمل لهذه الشركة. راجع الإدارة قبل الحفظ.');
+                  setMessage('تم التحقق من الباركود. راجع بيانات المنتج ثم احفظ.');
+                }} /> : <TextInput accessibilityLabel={field.label} value={form[field.key]}
                 onChangeText={(text) => setForm((current) => current && { ...current, [field.key]: text })}
                 editable={!saving} keyboardType={field.numeric ? 'number-pad' : 'default'}
-                multiline={field.multiline} style={styles.input} />
+                multiline={field.multiline} style={styles.input} />}
             </View>
           ))}
           <Text style={styles.label}>التصنيف (اختياري)</Text>

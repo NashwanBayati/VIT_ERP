@@ -66,6 +66,7 @@ export async function ensureTrialCompany(db: Firestore, userId: string, setup?: 
         trialStartedAt: startedAt, trialEndsAt: endsAt,
         createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
       });
+      transaction.set(doc(db, 'companies', companyId, 'barcodeSettings', 'indexV1'), { ready: true });
       transaction.set(member, {
         displayName: setup?.companyName?.trim().slice(0, 120) || 'صاحب الشركة', role: 'owner', status: 'active',
         createdAt: serverTimestamp(), updatedAt: serverTimestamp(),

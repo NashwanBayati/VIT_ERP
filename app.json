@@ -29,6 +29,15 @@
             "@react-native-firebase/app",
             "@react-native-firebase/auth",
             [
+                "expo-camera",
+                {
+                    "cameraPermission": "يسمح VIT باستخدام الكاميرا لقراءة باركود المنتج فقط.",
+                    "microphonePermission": false,
+                    "recordAudioAndroid": false,
+                    "barcodeScannerEnabled": true
+                }
+            ],
+            [
                 "expo-image-picker",
                 {
                     "microphonePermission": false,

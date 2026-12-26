@@ -272,6 +272,48 @@ service cloud.firestore {
         && getAfter(productPath(companyId, request.resource.data.productId)).data.sku == string(request.resource.data.lastNumber);
     }
 
+    // The key must be independently derivable by rules; arbitrary client keys
+    // cannot evade uniqueness. GTIN checksum is evaluated on the padded digits.
+    function gtinPad(raw) {
+      return raw.size() == 8 ? '000000' + raw :
+        raw.size() == 12 ? '00' + raw : raw.size() == 13 ? '0' + raw : raw;
+    }
+    function gtinChecksum(p) {
+      return (3 * (int(p[0:1]) + int(p[2:3]) + int(p[4:5]) + int(p[6:7]) +
+        int(p[8:9]) + int(p[10:11]) + int(p[12:13])) +
+        int(p[1:2]) + int(p[3:4]) + int(p[5:6]) + int(p[7:8]) +
+        int(p[9:10]) + int(p[11:12]) + int(p[13:14])) % 10 == 0;
+    }
+    function barcodeKey(raw) {
+      return raw.matches('^([0-9]{8}|[0-9]{12}|[0-9]{13}|[0-9]{14})$')
+        && gtinChecksum(gtinPad(raw)) ? 'gtin_' + gtinPad(raw) : 'raw_' + raw.toUtf8().toHexString();
+    }
+    function barcodePath(companyId, key) {
+      return /databases/$(database)/documents/companies/$(companyId)/barcodeIndex/$(key);
+    }
+    function barcodeReady(companyId) {
+      let path = /databases/$(database)/documents/companies/$(companyId)/barcodeSettings/indexV1;
+      return exists(path) && get(path).data.ready == true;
+    }
+    function barcodeBound(companyId, productId, data) {
+      let raw = data.get('barcode', '');
+      let key = data.get('barcodeKey', '');
+      return raw == '' ? key == '' :
+        barcodeReady(companyId) && raw == raw.trim() && key == barcodeKey(raw)
+        && existsAfter(barcodePath(companyId, key))
+        && getAfter(barcodePath(companyId, key)).data.productId == productId
+        && getAfter(barcodePath(companyId, key)).data.status == 'claimed';
+    }
+    function barcodeUnchanged(before, after) {
+      return before.get('barcode', '') == after.get('barcode', '')
+        && before.get('barcodeKey', '') == after.get('barcodeKey', '');
+    }
+    function oldBarcodeReleased(companyId, before, after) {
+      let oldKey = before.get('barcodeKey', '');
+      return oldKey == '' || oldKey == after.get('barcodeKey', '')
+        || !existsAfter(barcodePath(companyId, oldKey));
+    }
+
     function validProduct(companyId, data) {
       return requiredText(data, 'name', 120) && requiredText(data, 'unit', 40)
         && data.status in ['active', 'inactive']
@@ -814,16 +856,48 @@ service cloud.firestore {
         allow delete: if false;
       }
 
+      match /barcodeSettings/{configId} {
+        allow read: if configId == 'indexV1' && isMember(companyId);
+        // Only a genuinely new trial can initialize a ready marker from the
+        // client; existing companies must be reviewed by trusted migration.
+        allow create: if configId == 'indexV1' && isTrialOwner(companyId)
+          && !exists(/databases/$(database)/documents/companies/$(companyId))
+          && !exists(sequencePath(companyId))
+          && existsAfter(/databases/$(database)/documents/companies/$(companyId))
+          && getAfter(/databases/$(database)/documents/companies/$(companyId)).data.ownerId == request.auth.uid
+          && request.resource.data.keys().hasOnly(['ready'])
+          && request.resource.data.ready == true;
+        allow update, delete: if false;
+      }
+      match /barcodeIndex/{key} {
+        allow get: if isMember(companyId);
+        allow list: if false;
+        allow create: if barcodeReady(companyId)
+          && request.resource.data.keys().hasOnly(['productId', 'status'])
+          && request.resource.data.status == 'claimed'
+          && requiredText(request.resource.data, 'productId', 150)
+          && (hasPerm(companyId, 'products') || (canSell(companyId)
+            && !exists(productPath(companyId, request.resource.data.productId))))
+          && existsAfter(productPath(companyId, request.resource.data.productId))
+          && getAfter(productPath(companyId, request.resource.data.productId)).data.barcodeKey == key
+          && barcodeKey(getAfter(productPath(companyId, request.resource.data.productId)).data.barcode) == key;
+        allow update: if false;
+        allow delete: if hasPerm(companyId, 'products') && resource.data.status == 'claimed'
+          && existsAfter(productPath(companyId, resource.data.productId))
+          && getAfter(productPath(companyId, resource.data.productId)).data.get('barcodeKey', '') != key;
+      }
+
       match /products/{productId} {
         allow read: if isMember(companyId) || isSuperAdmin();
         // A seller may add a new product from the invoice screen.
         allow create: if (hasPerm(companyId, 'products') || canSell(companyId))
           && request.resource.data.keys().hasOnly([
-            'name', 'itemType', 'unit', 'barcode', 'description', 'notes', 'categoryId',
+            'name', 'itemType', 'unit', 'barcode', 'barcodeKey', 'description', 'notes', 'categoryId',
             'purchasePrice', 'salePrice', 'minimumStock', 'status', 'sku',
             'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
           ])
           && validProduct(companyId, request.resource.data)
+          && barcodeBound(companyId, productId, request.resource.data)
           && request.resource.data.createdBy == request.auth.uid
           && request.resource.data.updatedBy == request.auth.uid
           && request.resource.data.createdAt == request.time
@@ -832,10 +906,13 @@ service cloud.firestore {
           && request.resource.data.sku == string(getAfter(sequencePath(companyId)).data.lastNumber);
         allow update: if hasPerm(companyId, 'products')
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'name', 'unit', 'barcode', 'description', 'notes', 'categoryId',
+            'name', 'unit', 'barcode', 'barcodeKey', 'description', 'notes', 'categoryId',
             'purchasePrice', 'salePrice', 'minimumStock', 'status', 'updatedBy', 'updatedAt', 'imageId', 'itemType'
           ])
           && validProduct(companyId, request.resource.data)
+          && (barcodeUnchanged(resource.data, request.resource.data) ||
+            (barcodeReady(companyId) && barcodeBound(companyId, productId, request.resource.data)
+              && oldBarcodeReleased(companyId, resource.data, request.resource.data)))
           && request.resource.data.updatedBy == request.auth.uid
           && request.resource.data.updatedAt == request.time;
         allow delete: if false;

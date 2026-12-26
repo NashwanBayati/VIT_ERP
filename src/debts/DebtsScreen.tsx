@@ -14,6 +14,8 @@ import {
   salesRepository, SalesValidationError, type RecentSale,
 } from '../sales/repository';
 
+import {FinanceTenderPicker} from '../components/InvoiceFinanceControls';
+import {FinanceCommandError,type Tender} from '../finance/commandClient';
 import { accountingDate, addBaghdadDays, debtTiming } from '../finance/reporting';
 
 const nf = new Intl.NumberFormat('en-US');
@@ -63,6 +65,7 @@ export function DebtsScreen() {
   const [search, setSearch] = useState('');
 
   const [payments, setPayments] = useState<Record<string, string>>({});
+  const [paymentTenders,setPaymentTenders]=useState<Record<string,Tender|undefined>>({});
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -160,7 +163,7 @@ export function DebtsScreen() {
       setSuccess(ok);
       setAttempt((value) => value + 1);
     } catch (error) {
-      setMessage(error instanceof SalesValidationError
+      setMessage((error instanceof SalesValidationError||error instanceof FinanceCommandError)
         ? error.message
         : 'تعذر تنفيذ العملية. تأكد أن قواعد Firebase الجديدة منشورة وصلاحيتك تتيح المبيعات.');
     } finally { setBusy(false); }
@@ -339,15 +342,16 @@ export function DebtsScreen() {
                           </Pressable>
                         )}
                       </View>
+                      <FinanceTenderPicker value={paymentTenders[sale.id]} onChange={method=>setPaymentTenders(current=>({...current,[sale.id]:method}))} disabled={busy||!canWrite} />
                       <View style={styles.paymentRow}>
-                        <Pressable accessibilityRole="button" disabled={busy || !canWrite} style={styles.primary}
+                        <Pressable accessibilityRole="button" disabled={busy || !canWrite || !paymentTenders[sale.id]} style={styles.primary}
                           onPress={() => void run(
                             () => salesRepository().receivePayment(
                               session.companyId, session.user.uid, sale.id,
-                              parseAmount(payments[sale.id] ?? ''),
+                              parseAmount(payments[sale.id] ?? ''),paymentTenders[sale.id]!,
                             ),
                             `تم تسجيل دفعة على ${sale.invoiceNumber} وحفظها في Firebase.`,
-                            () => setPayments((current) => ({ ...current, [sale.id]: '' })),
+                            () => {setPayments((current) => ({ ...current, [sale.id]: '' }));setPaymentTenders(current=>({...current,[sale.id]:undefined}));},
                           )}>
                           <Text style={styles.primaryText}>تسجيل دفعة</Text>
                         </Pressable>

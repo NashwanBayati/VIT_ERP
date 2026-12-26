@@ -10,10 +10,11 @@ import {
   expensePeriodShare, salesRepository,
   type ExpenseRecord, type RecentSale, type StockBalance,
 } from '../sales/repository';
+import type { FinanceEvents } from '../finance/commandClient';
 import type { ProductRecord } from '../products/repository';
 import { useCompanySession } from '../session/CompanySession';
 import { ErpMaskHeader } from '../components/ErpMask';
-import { accountingDate, addBaghdadDays, calculatePeriodProfit, collectPages, debtTiming, isAccountingPeriod } from '../finance/reporting';
+import { accountingDate, addBaghdadDays, calculatePeriodProfit, calculatePeriodRevenue, calculatePeriodReceipts, collectPages, debtTiming, isAccountingPeriod } from '../finance/reporting';
 
 const whatsappNumber = process.env.EXPO_PUBLIC_WHATSAPP_NUMBER ?? '96412345678';
 const whatsappMessage =
@@ -26,7 +27,7 @@ type ExpenseRow = ExpenseRecord;
 type Data = { companyId: string; requestKey: string;
   customers: MasterRecord[]; warehouses: MasterRecord[]; suppliers: MasterRecord[];
   products: ProductRecord[]; stock: StockBalance[]; sales: RecentSale[];
-  expenses: ExpenseRow[]; expensesLoaded: boolean; suppliersLoaded: boolean;
+  expenses: ExpenseRow[]; expensesLoaded: boolean; suppliersLoaded: boolean; financeEvents?:FinanceEvents;
 };
 
 function amount(text: string): number {
@@ -107,6 +108,9 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
         expensesLoaded: false,
         suppliersLoaded: false,
       });
+      salesRepository().loadFinanceEvents(companyId).then((financeEvents)=>{
+        if(active)setData(previous=>previous?.requestKey===requestKey?{...previous,financeEvents}:previous);
+      }).catch(()=>undefined);
       salesRepository().loadExpenses(companyId, true)
         .then((expenses) => {
           if (!active) return;
@@ -163,14 +167,13 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
       const day = addBaghdadDays(now, i - 6);
       return {
         label: i === 6 ? 'اليوم' : day.toLocaleDateString('ar-IQ-u-nu-latn', { timeZone: 'Asia/Baghdad', weekday: 'short', day: 'numeric' }),
-        total: sales.filter((sale) => isAccountingPeriod(accountingDate(sale), day, 'day'))
-          .reduce((sum, s) => sum + s.total, 0),
+        total: calculatePeriodRevenue(data?.sales??[],day,'day').total,
       };
     });
     const periodSummary = (period: 'month' | 'year') => {
       const expenses = data?.expensesLoaded ? data.expenses
         .reduce((sum, expense) => sum + expensePeriodShare(expense, period, now), 0) : null;
-      return calculatePeriodProfit(sales, expenses, now, period);
+      return calculatePeriodProfit(data?.sales??[], expenses, now, period);
     };
     const openDebts = sales.filter((sale) => sale.remainingAmount > 0);
     const overdue = openDebts.filter((sale) => debtTiming(sale.dueDate, now) === 'overdue');
@@ -184,10 +187,10 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
       },
       month: periodSummary('month'),
       year: periodSummary('year'),
-      todayTotal: today.reduce((sum, s) => sum + s.total, 0),
-      todayCash: today.reduce((sum, s) => sum + s.paidAmount, 0),
+      todayTotal: calculatePeriodRevenue(data?.sales??[],now,'day').total,
+      todayReceipts: data?.financeEvents?calculatePeriodReceipts(data.financeEvents,now,'day'):null,
       todayCredit: today.reduce((sum, s) => sum + s.remainingAmount, 0),
-      todayCount: today.length,
+      todayCount: calculatePeriodRevenue(data?.sales??[],now,'day').issued,
       receivables: sales.reduce((sum, s) => sum + s.remainingAmount, 0),
       inventoryValue: inventoryCostComplete ? inventoryValue : null, lowStock, days,
       topProducts: (() => {
@@ -209,7 +212,7 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
         }
         return [...totals.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3);
       })(),
-      maxDay: Math.max(1, ...days.map((d) => d.total)),
+      maxDay: Math.max(1, ...days.map((d) => Math.abs(d.total))),
     };
   }, [data, now]);
 
@@ -289,7 +292,7 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
           <View style={styles.heroTop}>
             <Text style={styles.heroIcon}>💸</Text>
             <View style={styles.heroText}>
-              <Text style={styles.heroLabel}>مبيعات اليوم</Text>
+              <Text style={styles.heroLabel}>صافي مبيعات اليوم</Text>
               <Text style={styles.heroValue}>{data ? `${nf.format(stats.todayTotal)} د.ع` : '—'}</Text>
             </View>
           </View>
@@ -299,15 +302,20 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
               <Text style={styles.heroStatLabel}>فاتورة اليوم</Text>
             </View>
             <View style={styles.heroStat}>
-              <Text style={styles.heroStatValue}>{data ? `${nf.format(stats.todayCash)} د.ع` : '—'}</Text>
-              <Text style={styles.heroStatLabel}>واصل الفواتير</Text>
+              <Text style={styles.heroStatValue}>{stats.todayReceipts ? `${nf.format(stats.todayReceipts.received)} د.ع` : '—'}</Text>
+              <Text style={styles.heroStatLabel}>{stats.todayReceipts?.complete ? 'المقبوض اليوم' : 'المقبوض الموثق'}</Text>
             </View>
             <View style={styles.heroStat}>
               <Text style={styles.heroStatValue}>{data ? `${nf.format(stats.todayCredit)} د.ع` : '—'}</Text>
-              <Text style={styles.heroStatLabel}>المتبقي</Text>
+              <Text style={styles.heroStatLabel}>متبقي فواتير اليوم</Text>
             </View>
           </View>
         </View>
+        {stats.todayReceipts && <Text style={styles.periodNote}>
+          رد المبالغ الموثق اليوم: {nf.format(stats.todayReceipts.refunded)} د.ع، صافي المقبوض: {nf.format(stats.todayReceipts.net)} د.ع.
+          {!stats.todayReceipts.complete ? ' قد لا تتضمن السجلات السابقة كل الدفعات؛ المبلغ الموثق ليس إجمالي الصندوق.' : ''}
+        </Text>}
+        {data && !stats.todayReceipts && <Text style={styles.periodNote}>سجل المقبوضات غير متاح؛ لا يعرض مجموع الدفعات المتراكمة على أنه دخل اليوم.</Text>}
 
         {data && (stats.debtAlert.overdueCount > 0 || stats.debtAlert.dueSoonCount > 0) && (
           <Pressable accessibilityRole="button" style={styles.debtAlert}
@@ -361,6 +369,7 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
                   {data && summary.net !== null ? `${nf.format(summary.net)} د.ع` : '—'}
                 </Text>
               </View>
+              {data && summary.unverifiedReturns > 0 && <Text style={styles.periodNote}>الربح غير متاح: مرتجعات قديمة بلا مستند تسوية موثوق في هذه الفترة.</Text>}
               {data && summary.missingCostInvoices > 0 && <Text style={styles.periodNote}>
                 الربح غير متاح: {nf.format(summary.missingCostInvoices)} فاتورة دون تكلفة تاريخية كاملة.
               </Text>}
@@ -404,7 +413,8 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
                 <Text style={styles.chartValue}>{day.total ? nf.format(day.total) : ''}</Text>
                 <View style={styles.chartTrack}>
                   <View style={[styles.chartBar, {
-                    height: `${data && day.total ? Math.max(4, (day.total / stats.maxDay) * 100) : 0}%`,
+                    height: `${data && day.total ? Math.max(4, (Math.abs(day.total) / stats.maxDay) * 100) : 0}%`,
+                    ...(day.total<0?{backgroundColor:'#C0394B'}:{}),
                   }]} />
                 </View>
                 <Text style={styles.chartLabel}>{day.label}</Text>

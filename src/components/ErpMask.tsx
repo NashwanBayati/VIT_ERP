@@ -1,15 +1,13 @@
 import { Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
-import { router } from 'expo-router';
 import { ErpIcon, type ErpIconName } from './ErpIcon';
 import { recordLayout } from './recordWorkspaceModel';
-import { requestWorkspaceNavigation } from './useWorkspaceDraftGuard';
 
 // APplus-style unified data mask: every section shares the same clean
 // structure and a compact labeled toolbar (جديد، حفظ، تعديل، حذف، بحث، طباعة),
 // plus direct record navigation (الأول/السابق/التالي/الأخير + الموضع + ID).
 
 export type ErpAction = {
-  key: 'new' | 'save' | 'view' | 'edit' | 'delete' | 'return' | 'search' | 'print';
+  key: 'new' | 'save' | 'view' | 'edit' | 'delete' | 'return' | 'search' | 'print' | 'cancel' | 'refresh' | 'deactivate' | 'activate' | 'back';
   label?: string;
   onPress?: () => void;
   disabled?: boolean;
@@ -24,6 +22,11 @@ const ACTION_META: Record<ErpAction['key'], { icon: ErpIconName; label: string }
   return: { icon: 'previous', label: 'إرجاع' },
   search: { icon: 'search', label: 'بحث' },
   print: { icon: 'print', label: 'طباعة' },
+  cancel: { icon: 'close', label: 'إلغاء' },
+  refresh: { icon: 'refresh', label: 'تحديث' },
+  deactivate: { icon: 'deactivate', label: 'تعطيل' },
+  activate: { icon: 'activate', label: 'تفعيل' },
+  back: { icon: 'previous', label: 'عودة' },
 };
 
 export function ErpToolbar({ actions }: { actions: ErpAction[] }) {
@@ -33,9 +36,14 @@ export function ErpToolbar({ actions }: { actions: ErpAction[] }) {
     <View style={styles.toolbar} accessibilityLabel="شريط أدوات موحد">
       {actions.map((action) => {
         const meta = ACTION_META[action.key];
+        // Legacy call sites may include an explicit semantic label until migrated.
+        const semanticKey = action.label === 'تفعيل' ? 'activate' : action.label === 'تعطيل' || action.label === 'إيقاف' ? 'deactivate'
+          : action.label === 'تحديث' ? 'refresh' : action.label === 'إلغاء الدعوة' || action.label === 'إفراغ المسودة' ? 'cancel' : action.key;
+        const icon = ACTION_META[semanticKey].icon;
+        const destructive = semanticKey === 'delete' || semanticKey === 'return' || semanticKey === 'deactivate';
         const disabled = action.disabled || !action.onPress;
-        const color = action.key === 'save' || action.key === 'view' ? '#FFFFFF'
-          : (action.key === 'delete' || action.key === 'return') ? '#B3261E' : '#283B55';
+        const color = action.key === 'save' ? '#FFFFFF'
+          : destructive ? '#B3261E' : '#283B55';
         return (
           <Pressable
             key={action.key}
@@ -47,13 +55,13 @@ export function ErpToolbar({ actions }: { actions: ErpAction[] }) {
             style={({ pressed }) => [
               styles.toolButton,
               wide && styles.toolButtonWide,
-              (action.key === 'save' || action.key === 'view') && styles.toolSave,
-              (action.key === 'delete' || action.key === 'return') && styles.toolDelete,
+              action.key === 'save' && styles.toolSave,
+              destructive && styles.toolDelete,
               pressed && styles.pressed,
               disabled && styles.disabled,
             ]}
           >
-            <ErpIcon name={meta.icon} color={color} size={18} />
+            <ErpIcon name={icon} color={color} size={18} />
             <Text numberOfLines={2} style={[styles.toolLabel, { color }]}>{action.label ?? meta.label}</Text>
           </Pressable>
         );
@@ -138,11 +146,7 @@ export function ErpMaskHeader({
           style={[styles.createButton, (create.disabled || !create.onPress) && styles.disabled]}>
           <ErpIcon name="plus" color="#FFFFFF" size={18} />
           <Text style={styles.createText}>{create.label ?? 'جديد'}</Text>
-        </Pressable> : <Pressable accessibilityRole="button" accessibilityLabel="الرئيسية"
-          onPress={() => requestWorkspaceNavigation(() => router.navigate('/'))} style={styles.homeButton}>
-          <ErpIcon name="home" size={14} color="#D9E7FF" />
-          <Text style={styles.homeText}>الرئيسية</Text>
-        </Pressable>}
+        </Pressable> : null}
       </View>
       {!!selectedLabel && <Text accessibilityLiveRegion="polite" numberOfLines={1} style={styles.selectedLabel}>السجل المحدد: {selectedLabel}</Text>}
       {commands.length > 0 && <ErpToolbar actions={commands} />}
@@ -159,8 +163,6 @@ const styles = StyleSheet.create({
   maskTop: { flexDirection: 'row-reverse', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#17344F', padding: 11, borderRadius: 10, gap: 10 },
   createButton: { backgroundColor: '#246BFD', paddingHorizontal: 12, minHeight: 44, borderRadius: 9, flexDirection: 'row-reverse', gap: 6, alignItems: 'center' },
   createText: { color: '#fff', fontSize: 12, fontWeight: '800' },
-  homeButton: { flexDirection: 'row', alignItems: 'center', gap: 5, minHeight: 36, paddingHorizontal: 6 },
-  homeText: { color: '#D9E7FF', fontWeight: '700', fontSize: 11 },
   maskTitle: {
     color: '#FFFFFF', fontSize: 18, fontWeight: '900',
     textAlign: 'right', writingDirection: 'rtl', flexShrink: 1,

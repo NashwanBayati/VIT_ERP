@@ -14,6 +14,7 @@ import {
   salesRepository, SalesValidationError, type RecentSale,
 } from '../sales/repository';
 
+import { canReadSalesWorkspace } from '../components/navigationModel';
 import { accountingDate, addBaghdadDays, debtTiming } from '../finance/reporting';
 
 const nf = new Intl.NumberFormat('en-US');
@@ -55,7 +56,7 @@ function normalizePhone(phone?: string): string {
 
 export function DebtsScreen() {
   const session = useCompanySession();
-  const allowed = session.permissions.sales || session.permissions.customers;
+  const allowed = canReadSalesWorkspace(session.permissions);
   const [loaded, setLoaded] = useState<{ key: string; sales: RecentSale[]; state: 'ready' | 'error'; now: Date } | null>(null);
   const [branding, setBranding] = useState<{ companyId: string; name: string } | null>(null);
   const [initialNow] = useState(() => new Date());
@@ -90,10 +91,10 @@ export function DebtsScreen() {
     const groups = new Map<string, CustomerDebt>();
     for (const sale of sales ?? []) {
       if (sale.status !== 'posted' || sale.remainingAmount <= 0) continue;
-      const key = sale.customerId || sale.customerName;
+      const key = sale.customerId ? `customer:${sale.customerId}` : `invoice:${sale.id}`;
       const group = groups.get(key) ?? {
         key,
-        customerName: sale.customerName,
+        customerName: sale.customerId ? sale.customerName : `بدون عميل مسجل (${sale.invoiceNumber})`,
         customerPhone: sale.customerPhone,
         total: 0, invoices: [], oldest: undefined,
         overdueTotal: 0, overdueCount: 0, dueSoonTotal: 0, dueSoonCount: 0,
@@ -204,7 +205,7 @@ export function DebtsScreen() {
         {!allowed && (
           <View style={styles.card}>
             <Text style={styles.notice}>
-              صلاحيتك لا تشمل المبيعات أو العملاء، لذلك لا تظهر لك الديون.
+              صلاحيتك لا تشمل عرض المبيعات أو لوحة المعلومات، لذلك لا تظهر لك الديون.
             </Text>
           </View>
         )}
@@ -291,12 +292,12 @@ export function DebtsScreen() {
                   </View>
                 </View>
 
-                <View style={styles.actions}>
+                {canWrite && <View style={styles.actions}>
                   <Pressable accessibilityRole="button" style={styles.whatsapp}
                     onPress={() => void remind(debt)}>
                     <Text style={styles.whatsappText}>تذكير واتساب</Text>
                   </Pressable>
-                </View>
+                </View>}
 
                 {debt.invoices.map((sale) => {
                   const overdue = debtTiming(sale.dueDate, reportNow) === 'overdue';
@@ -353,6 +354,7 @@ export function DebtsScreen() {
                         </Pressable>
                         <TextInput
                           accessibilityLabel={`دفعة على ${sale.invoiceNumber}`}
+                          editable={!busy && canWrite}
                           value={payments[sale.id] ?? ''}
                           onChangeText={(value) => setPayments((current) => ({
                             ...current, [sale.id]: value,

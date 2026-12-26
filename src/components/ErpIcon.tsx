@@ -28,6 +28,9 @@ const icons = {
   logout: require('../../assets/erp-icons/logout.png'),
   menu: require('../../assets/erp-icons/menu.png'),
   close: require('../../assets/erp-icons/close.png'),
+  refresh: require('../../assets/erp-icons/refresh.png'),
+  activate: require('../../assets/erp-icons/activate.png'),
+  deactivate: require('../../assets/erp-icons/deactivate.png'),
 } as const;
 
 export type ErpIconName = keyof typeof icons;

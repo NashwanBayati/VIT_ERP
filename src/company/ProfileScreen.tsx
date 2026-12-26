@@ -10,7 +10,7 @@ import { printRecord } from '../components/recordPrint';
 import * as ImagePicker from 'expo-image-picker';
 import { uploadCompanyLogo } from './logoImage';
 import { isCompanyAdmin, useCompanySession, type CompanySession } from '../session/CompanySession';
-import { companyRepository, CompanyValidationError, type CompanyProfile } from './repository';
+import { companyRepository, CompanyValidationError, normalizeWhatsApp, type CompanyProfile } from './repository';
 
 const empty: CompanyProfile = { name: '', logoUrl: '', phone: '', email: '', address: '', recoveryWhatsApp: '' };
 
@@ -25,6 +25,7 @@ export function ProfileScreen() {
 function CompanyProfileForm({ session, admin }: { session: CompanySession; admin: boolean }) {
   const [profile, setProfile] = useState<CompanyProfile>(empty);
   const [savedProfile, setSavedProfile] = useState<CompanyProfile>(empty);
+  const [logoAsset, setLogoAsset] = useState<ImagePicker.ImagePickerAsset | null>(null);
   const [editing, setEditing] = useState(false);
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [busy, setBusy] = useState(false);
@@ -42,19 +43,14 @@ function CompanyProfileForm({ session, admin }: { session: CompanySession; admin
 
   const pickLogo = async () => {
     if (busy || !admin || !editing) return;
-    setMessage(null); setSuccess(null);
+    setMessage(null); setSuccess(null); setBusy(true);
     try {
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'], quality: 1,
       });
       if (result.canceled || !result.assets[0]) return;
-      setBusy(true);
-      const logoUrl = await uploadCompanyLogo(session.companyId, result.assets[0]);
-      const next = { ...profile, logoUrl };
-      setProfile(next);
-      await companyRepository().saveProfile(session.companyId, next, session.user.uid);
-      setSavedProfile(next);
-      setSuccess('تم رفع اللوجو وحفظه في Firebase، وسيظهر بالفاتورة والطباعة والواجهة.');
+      setLogoAsset(result.assets[0]);
+      setSuccess('تم اختيار الصورة محلياً. لن تُرفع إلا عند حفظ البيانات.');
     } catch (error) {
       setMessage(error instanceof Error && /[\u0600-\u06FF]/.test(error.message)
         ? error.message
@@ -66,8 +62,12 @@ function CompanyProfileForm({ session, admin }: { session: CompanySession; admin
     if (busy || !admin || !editing) return;
     setBusy(true); setMessage(null); setSuccess(null);
     try {
-      await companyRepository().saveProfile(session.companyId, profile, session.user.uid);
-      setSavedProfile(profile); setEditing(false);
+      if (!profile.name.trim()) throw new CompanyValidationError('أدخل اسم الشركة.');
+      if (profile.recoveryWhatsApp.trim() && !normalizeWhatsApp(profile.recoveryWhatsApp)) throw new CompanyValidationError('رقم واتساب التحقق غير صحيح.');
+      const next = logoAsset ? { ...profile, logoUrl: await uploadCompanyLogo(session.companyId, logoAsset) } : profile;
+      setProfile(next); setLogoAsset(null);
+      await companyRepository().saveProfile(session.companyId, next, session.user.uid);
+      setSavedProfile(next); setEditing(false);
       setSuccess('تم حفظ بيانات الشركة في قاعدة البيانات.');
     } catch (error) {
       setMessage(error instanceof CompanyValidationError
@@ -86,7 +86,7 @@ function CompanyProfileForm({ session, admin }: { session: CompanySession; admin
         accessibilityLabel={label}
         value={profile[key]}
         editable={!busy}
-        onChangeText={(value) => setProfile((current) => ({ ...current, [key]: value }))}
+        onChangeText={(value) => { if (key === 'logoUrl') setLogoAsset(null); setProfile((current) => ({ ...current, [key]: value })); }}
         placeholder={placeholder}
         placeholderTextColor="#8A94A6"
         keyboardType={keyboardType}
@@ -102,18 +102,19 @@ function CompanyProfileForm({ session, admin }: { session: CompanySession; admin
     { label: 'البريد الإلكتروني', value: value.email || '—' },
     { label: 'العنوان', value: value.address || '—' },
   ];
-  useWorkspaceDraftGuard(editing, busy, () => { setProfile(savedProfile); setEditing(false); setMessage(null); });
+  const cancel = () => { setProfile(savedProfile); setLogoAsset(null); setEditing(false); setMessage(null); setSuccess(null); };
+  useWorkspaceDraftGuard(editing, busy, cancel);
   return (
     <SafeAreaView style={styles.safe}>
       <View style={styles.fixedCommands}>
         <ErpMaskHeader selectedLabel={admin && state === 'ready' ? savedProfile.name : undefined}
-          title="🏢 ملف الشركة Profile"
-          actions={[
-            { key: 'view', disabled: !admin || state !== 'ready' || editing, onPress: () => setEditing(false) },
-            { key: 'edit', disabled: !admin || state !== 'ready' || editing || busy, onPress: () => setEditing(true) },
-            { key: 'save', disabled: !admin || state !== 'ready' || !editing || busy, onPress: () => void save() },
-            { key: 'print', disabled: !admin || state !== 'ready' || editing || busy,
-              onPress: () => void printRecord('ملف الشركة', fieldsFor(savedProfile)) },
+          title="ملف الشركة"
+          actions={editing ? [
+            { key: 'save', disabled: busy, onPress: () => void save() },
+            { key: 'cancel', disabled: busy, onPress: cancel },
+          ] : [
+            { key: 'edit', disabled: !admin || state !== 'ready' || busy, onPress: () => setEditing(true) },
+            { key: 'print', disabled: !admin || state !== 'ready' || busy, onPress: () => void printRecord('ملف الشركة', fieldsFor(savedProfile)) },
           ]}
         />
       </View>
@@ -142,9 +143,9 @@ function CompanyProfileForm({ session, admin }: { session: CompanySession; admin
         </>}
         {admin && state === 'ready' && editing && (
           <View style={styles.card}>
-            {profile.logoUrl.trim().startsWith('https://') && (
+            {(logoAsset || profile.logoUrl.trim().startsWith('https://')) && (
               <Image
-                source={{ uri: profile.logoUrl.trim() }}
+                source={{ uri: logoAsset?.uri ?? profile.logoUrl.trim() }}
                 style={styles.logo}
                 accessibilityLabel="شعار الشركة"
               />
@@ -165,12 +166,12 @@ function CompanyProfileForm({ session, admin }: { session: CompanySession; admin
                 onPress={() => void pickLogo()}
                 style={[styles.secondary, busy && styles.disabled]}>
                 <Text style={styles.secondaryText}>
-                  {busy ? 'جارٍ الرفع...' : '🖼️ اختيار اللوجو من الجهاز / الصور ورفعه'}
+                  {busy ? 'جارٍ العمل...' : 'اختيار شعار من الجهاز'}
                 </Text>
               </Pressable>
-              {profile.logoUrl.trim() !== '' && (
+              {(logoAsset || profile.logoUrl.trim() !== '') && (
                 <Pressable accessibilityRole="button" disabled={busy}
-                  onPress={() => setProfile((current) => ({ ...current, logoUrl: '' }))}
+                  onPress={() => { setLogoAsset(null); setProfile((current) => ({ ...current, logoUrl: '' })); }}
                   style={styles.secondary}>
                   <Text style={styles.secondaryText}>إزالة اللوجو</Text>
                 </Pressable>
@@ -183,14 +184,6 @@ function CompanyProfileForm({ session, admin }: { session: CompanySession; admin
             </Text>
             {message && <Text style={styles.error}>{message}</Text>}
             {success && <Text style={styles.success}>{success}</Text>}
-            <Pressable accessibilityRole="button" disabled={busy} onPress={() => void save()}
-              style={[styles.primary, busy && styles.disabled]}>
-              <Text style={styles.primaryText}>{busy ? 'جارٍ الحفظ...' : 'حفظ بيانات الشركة'}</Text>
-            </Pressable>
-            <Pressable accessibilityRole="button" disabled={busy} style={styles.secondary}
-              onPress={() => { setProfile(savedProfile); setEditing(false); setMessage(null); }}>
-              <Text style={styles.secondaryText}>إلغاء</Text>
-            </Pressable>
           </View>
         )}
       </ScrollView>

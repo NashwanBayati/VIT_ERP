@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
-  customerDocumentName, invoiceAmounts, invoicePaperProfile, invoiceShareText, invoiceWhatsAppNumber,
+  customerDocumentName, invoiceAmounts, invoicePaperProfile,
   isTemporaryInvoice, linkedCreditNote, renderInvoiceHtml,
 } from '../src/sales/invoiceDocument.ts';
 import { collectSalesCsvPages, invoiceCsvDefaultRange, makeSalesCsv, safeCsvCell, validateSalesCsvRange } from '../src/sales/salesCsv.ts';
@@ -58,7 +59,8 @@ test('temporary and cancelled documents never claim final payment or collectible
   assert.equal(isTemporaryInvoice(draft),true);
   const html=renderInvoiceHtml(draft,'80');
   assert.match(html,/مسودة مؤقتة/); assert.match(html,/لا يثبت دفعاً نهائياً/); assert.doesNotMatch(html,/المتبقي للتحصيل|مدفوعة جزئياً|تاريخ الاستحقاق/);
-  assert.throws(()=>invoiceShareText(draft),/Temporary/);
+  const service = readFileSync(new URL('../src/sales/invoicePrint.ts', import.meta.url), 'utf8');
+  assert.match(service,/if \(isTemporaryInvoice\(invoice\)\) throw/); assert.doesNotMatch(service,/wa\.me|Linking\.openURL/);
   const cancelled=renderInvoiceHtml({...original,status:'cancelled'},'a4');
   assert.match(cancelled,/ملغاة/); assert.match(cancelled,/غير قابلة للتحصيل/); assert.doesNotMatch(cancelled,/المتبقي للتحصيل|تاريخ الاستحقاق/);
 });
@@ -87,9 +89,10 @@ test('inconsistent legacy line data is flagged: no fabricated invoice discount s
   assert.match(html,/غير متطابقة بالكامل/); assert.match(html,/28,000/); assert.match(html,/إجمالي الخصم المسجل/); assert.doesNotMatch(html,/خصم الفاتورة/);
 });
 
-test('WhatsApp does not guess an unknown national country code; formatting follows explicit international or Iraqi mobile only', () => {
-  for(const [input,expected] of [['+49 151 23456789','4915123456789'],['0049 151 23456789','4915123456789'],['٠٧٧٠٠٠٠٠٠٠٠','9647700000000'],['9647700000000','9647700000000'],['015123456789',''],['abc07700000000','']]) assert.equal(invoiceWhatsAppNumber(input),expected);
-  const shared=invoiceShareText(original,current); assert.match(shared,/المتجر الأصلي/); assert.match(shared,/خصم الفاتورة: 2,000/); assert.doesNotMatch(shared,/5678|hidden-1|07700000000/);
+test('later payments preserve the stored original payment amount and distinguish cumulative paid amount', () => {
+  const html = renderInvoiceHtml({...original, initialPaidAmount: 10000},'a4');
+  assert.match(html,/المدفوع عند الإصدار/); assert.match(html,/10,000/); assert.match(html,/المدفوع حتى الآن/); assert.match(html,/30,000/);
+  assert.doesNotMatch(renderInvoiceHtml({...original, initialPaidAmount: 40000},'a4'),/المدفوع عند الإصدار/);
 });
 
 test('CSV cells prevent formula execution while preserving quotes, Arabic names and amounts', () => {

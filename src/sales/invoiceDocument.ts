@@ -250,34 +250,3 @@ export function renderInvoiceHtml(invoice: InvoiceDocumentRecord, paper: Invoice
     <footer class="footer"><strong>${credit ? 'إشعار إرجاع محفوظ' : 'شكراً لتعاملكم معنا'}</strong><span dir="ltr">VIT ERP</span></footer></main></body></html>`;
 }
 
-// The text-sharing version follows exactly the same identity/status decisions
-// as the print template. Never transmit private company or cost information.
-export function invoiceShareText(invoice: InvoiceDocumentRecord, currentSeller?: InvoiceSellerIdentity): string {
-  if (isTemporaryInvoice(invoice)) throw new Error('Temporary invoices cannot be shared as final invoices');
-  const seller = sellerFor(invoice, currentSeller);
-  const analysis = invoiceAmounts(invoice);
-  const nonPayable = invoice.status === 'returned' || invoice.status === 'cancelled';
-  return [
-    `فاتورة بيع — ${seller.name}`, `رقم الفاتورة: ${invoice.invoiceNumber}`, `الحالة: ${stateLabel(invoice)}`,
-    stateNotice(invoice), `العميل: ${customerDocumentName(invoice)}`, `التاريخ: ${dateText(invoice.invoiceDate ?? invoice.createdAt)}`,
-    ...invoice.items.map((item, index) => `${index + 1}. ${item.productName} | ${money(item.quantity)} ${item.unit} × ${money(item.unitPrice)}${item.discount > 0 ? ` − ${money(item.discount)}` : ''} = ${money(item.total)} د.ع`),
-    `المجموع قبل الخصم: ${money(invoice.subtotal)} د.ع`, ...(analysis.splitValid ? [`خصم الأصناف: ${money(analysis.lineDiscount)} د.ع`, `خصم الفاتورة: ${money(analysis.invoiceDiscount)} د.ع`] : [`إجمالي الخصم المسجل: ${money(invoice.discount)} د.ع`]),
-    `الإجمالي: ${money(invoice.total)} د.ع`, `المدفوع المسجل: ${money(invoice.paidAmount)} د.ع`,
-    `${nonPayable ? 'الرصيد المسجل (غير مستحق بهذا المستند)' : 'المتبقي للتحصيل'}: ${money(invoice.remainingAmount)} د.ع`,
-    `طريقة الدفع عند الإصدار: ${methodLabel(invoice.paymentMethod)}`, ...(!nonPayable && invoice.remainingAmount > 0 ? [`الاستحقاق: ${dateText(invoice.dueDate)}`] : []),
-    ...(linkedCreditNote(invoice) ? [`إشعار الإرجاع: ${linkedCreditNote(invoice)!.creditNumber}`] : []),
-    ...(str(invoice.note) ? [`ملاحظة: ${str(invoice.note)}`] : []), 'شكراً لتعاملكم معنا',
-  ].filter(Boolean).join('\n');
-}
-
-export function invoiceWhatsAppNumber(value?: string) {
-  const normalized = str(value).replace(/[٠-٩۰-۹]/g, digit => String(digit.charCodeAt(0) >= 0x6f0 ? digit.charCodeAt(0) - 0x6f0 : digit.charCodeAt(0) - 0x660));
-  const compact = normalized.replace(/[\s()-]/g, '');
-  // Only an explicit international prefix or a recognizable Iraqi mobile.
-  // An ambiguous local number must go through the user's share-target picker.
-  if (/^\+[1-9]\d{7,14}$/.test(compact)) return compact.slice(1);
-  if (/^00[1-9]\d{7,14}$/.test(compact)) return compact.slice(2);
-  if (/^07\d{9}$/.test(compact)) return `964${compact.slice(1)}`;
-  if (/^9647\d{9}$/.test(compact)) return compact;
-  return '';
-}

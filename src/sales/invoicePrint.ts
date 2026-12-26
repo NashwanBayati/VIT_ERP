@@ -1,8 +1,8 @@
-import { Linking, Platform } from 'react-native';
+import { Platform } from 'react-native';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import {
-  invoicePaperProfile, invoiceShareText, invoiceWhatsAppNumber, isTemporaryInvoice,
+  invoicePaperProfile, isTemporaryInvoice,
   linkedCreditNote, renderInvoiceHtml, type InvoiceDocumentKind, type InvoiceDocumentRecord,
   type InvoicePaper, type InvoiceSellerIdentity,
 } from './invoiceDocument';
@@ -55,11 +55,3 @@ export async function shareInvoicePdf(invoice: InvoiceDocumentRecord, seller?: I
   });
 }
 
-export async function sendInvoiceWhatsApp(invoice: InvoiceDocumentRecord, seller?: InvoiceSellerIdentity): Promise<void> {
-  const phone = invoiceWhatsAppNumber(invoice.customerPhone);
-  const text = encodeURIComponent(invoiceShareText(invoice, seller));
-  // Opening WhatsApp only drafts a message. The user must choose/send it.
-  // Ambiguous local numbers never get an invented country code/recipient.
-  const url = phone ? `https://wa.me/${phone}?text=${text}` : `https://wa.me/?text=${text}`;
-  await Linking.openURL(url);
-}

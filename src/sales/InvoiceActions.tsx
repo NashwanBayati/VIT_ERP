@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { isTemporaryInvoice, linkedCreditNote, type InvoiceDocumentRecord, type InvoiceSellerIdentity } from './invoiceDocument';
-import { printInvoice, sendInvoiceWhatsApp, shareInvoicePdf } from './invoicePrint';
+import { printInvoice, shareInvoicePdf } from './invoicePrint';
 
 export function InvoiceActions({ invoice, branding }: { invoice: InvoiceDocumentRecord; branding?: InvoiceSellerIdentity }) {
   const [busy, setBusy] = useState(false);
@@ -30,7 +30,6 @@ export function InvoiceActions({ invoice, branding }: { invoice: InvoiceDocument
       {action('وصل 80 مم', () => printInvoice(invoice, '80', branding), '#43516A')}
       {action('وصل 58 مم', () => printInvoice(invoice, '58', branding), '#43516A')}
       {!temporary && Platform.OS !== 'web' && action('مشاركة PDF', () => shareInvoicePdf(invoice, branding), '#5b58b4')}
-      {!temporary && action('مشاركة نص عبر واتساب', () => sendInvoiceWhatsApp(invoice, branding), '#167750')}
     </View>
     {credit && <>
       <Text style={styles.heading}>إشعار الإرجاع المرتبط: {credit.creditNumber}</Text>

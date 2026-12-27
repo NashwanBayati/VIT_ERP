@@ -1,3 +1,4 @@
+import { keyboardScrollProps } from '../components/KeyboardViewport';
 import { useEffect, useRef, useState, type ComponentRef } from 'react';
 import { ActivityIndicator, FlatList, Pressable, SafeAreaView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
@@ -347,7 +348,7 @@ function CompanyMasterDataScreen({ kind }: { kind: MasterKind }) {
       </View>
       <FlatList ref={listRef} contentContainerStyle={styles.content}
         data={tab === 'details' && currentRecord && !form ? [currentRecord] : []}
-        keyExtractor={item => item.id} keyboardShouldPersistTaps="handled" ListHeaderComponent={header}
+        keyExtractor={item => item.id} {...keyboardScrollProps} ListHeaderComponent={header}
         renderItem={({ item }) => <>
           <SelectedRecord title={item.values.name} subtitle={item.id} index={workspace.index}
             total={scopedRecords.length} onMove={workspace.move} busy={saving} />

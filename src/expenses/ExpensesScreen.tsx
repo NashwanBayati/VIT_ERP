@@ -1,3 +1,4 @@
+import { keyboardScrollProps } from '../components/KeyboardViewport';
 import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View,
@@ -191,7 +192,7 @@ function CompanyExpensesForm({ companyId, userId, canWrite }: { companyId: strin
           ]}
         />
       </View>
-      <ScrollView key={`${tab}:${formOpen ? 'form' : 'record'}`} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <ScrollView key={`${tab}:${formOpen ? 'form' : 'record'}`} contentContainerStyle={styles.content} {...keyboardScrollProps}>
 
         <Text style={styles.intro}>اختر مصروفاً ثم اعرضه أو عدّله. لا يسمح بحذف المصروفات المسجلة لحماية حسابات الربح.</Text>
 

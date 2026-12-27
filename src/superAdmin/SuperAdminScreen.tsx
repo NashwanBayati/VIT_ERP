@@ -1,3 +1,4 @@
+import { keyboardScrollProps } from '../components/KeyboardViewport';
 import { useEffect, useState } from 'react';
 import {
   ActivityIndicator, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View,
@@ -157,7 +158,7 @@ function ScopedSuperAdmin() {
           ]}
         />
       </View>
-      <ScrollView key={`${tab}:${licenseEditId ? 'edit' : 'record'}`} contentContainerStyle={styles.content}>
+      <ScrollView key={`${tab}:${licenseEditId ? 'edit' : 'record'}`} contentContainerStyle={styles.content} {...keyboardScrollProps}>
 
         {allowed === null && <ActivityIndicator color="#246BFD" style={styles.loading} />}
         {allowed === false && (

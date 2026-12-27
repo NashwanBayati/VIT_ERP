@@ -1,6 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { keyboardScrollProps, useCompactKeyboard, KeyboardViewport, dismissEditingKeyboard } from '../components/KeyboardViewport';
+import { lowStockWarningText, type LowStockWarning } from './lowStock';
+import { invoiceReviewIssue, resolveBarcodeMatches } from './invoiceReview';
+import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import {
-  ActivityIndicator, Alert, Image, Modal, Platform, Pressable, SafeAreaView, ScrollView,
+  ActivityIndicator, Image, KeyboardAvoidingView, Modal, Platform, Pressable, SafeAreaView, ScrollView,
   StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
@@ -18,6 +21,8 @@ import { matchesSearch } from '../searchText';
 import { ContactPickerButton } from '../contacts/ContactPickerButton';
 import { cleanPhone, isPhoneOnlyName, matchesPhoneQuery, normalizeDigits, resolveExactCustomer, validContactPhone, fillContactForm } from '../contacts/contactModel';
 import { ErpMaskHeader } from '../components/ErpMask';
+import { RouteHelp } from '../components/RouteHelp';
+import { SetupResumeLink } from '../onboarding/FirstRunOnboarding';
 import { DetailFields, RecordTabs, RecordTable, SelectedRecord, useRecordWorkspace } from '../components/RecordWorkspace';
 import { invoiceCommands } from '../components/recordWorkspaceModel';
 import { printRecord } from '../components/recordPrint';
@@ -110,6 +115,7 @@ export function SalesScreen() {
 }
 
 function CompanySalesScreen() {
+  const compactKeyboard = useCompactKeyboard();
   const { companyId, user, displayName } = useCompanySession();
   const { view: viewParam } = useLocalSearchParams<{ view?: string }>();
   const view = viewParam === 'new' || viewParam === 'invoices' || viewParam === 'stock'
@@ -154,9 +160,17 @@ function CompanySalesScreen() {
   const [addingProduct, setAddingProduct] = useState(false);
   const [picker, setPicker] = useState<'customers' | 'products' | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [customerExpanded, setCustomerExpanded] = useState(false);
+  const [invoiceOptionsExpanded, setInvoiceOptionsExpanded] = useState(false);
+  const [expandedLineId, setExpandedLineId] = useState('');
+  const [checkoutOpen, setCheckoutOpen] = useState(false);
+  const [lastInvoiceExpanded, setLastInvoiceExpanded] = useState(false);
+  const draftScroll = useRef<ComponentRef<typeof ScrollView>>(null);
+  const saveSaleLock = useRef(false);
+  const webScannerCancel = useRef<(() => void) | null>(null);
+  useEffect(() => () => { webScannerCancel.current?.(); }, [view]);
   const [pickerSearch, setPickerSearch] = useState('');
   const [lineWarehouseOverride, setLineWarehouseOverride] = useState<Record<string, string>>({});
-  const [changingLineWarehouse, setChangingLineWarehouse] = useState('');
   const [stockOverrideApproved, setStockOverrideApproved] = useState(false);
   const [nextInvoiceNumber, setNextInvoiceNumber] = useState<string | null>(null);
   const [paymentAmounts, setPaymentAmounts] = useState<Record<string, string>>({});
@@ -169,6 +183,10 @@ function CompanySalesScreen() {
   const [message, setMessage] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [lastInvoice, setLastInvoice] = useState<SavedInvoice | null>(null);
+  const alertScope = `${companyId}:${user.uid}`;
+  const [stockNotice, setStockNotice] = useState<{ scope: string; warnings: LowStockWarning[]; dismissed: boolean } | null>(null);
+  const stockAlerts = stockNotice?.scope === alertScope ? stockNotice.warnings : [];
+  const dismissStockAlerts = () => setStockNotice(notice => notice ? { ...notice, dismissed: true } : null);
   const [attempt, setAttempt] = useState(0);
   const mounted = useRef(false);
   const requestKey = `${companyId}:${user.uid}:${attempt}`;
@@ -397,9 +415,23 @@ function CompanySalesScreen() {
     return products.filter((product) => matchesSearch(
       `${product.input.name} ${product.sku} ${product.input.barcode}`, q)).slice(0, 8);
   }, [products, productSearch]);
-  const invoiceLines = products.filter(
-    (product) => (parseAmount(quantities[product.id] ?? '') || 0) > 0,
-  );
+  // Keep a selected line mounted while its numeric field is temporarily empty.
+  const invoiceLines = products.filter(product => Object.prototype.hasOwnProperty.call(quantities, product.id));
+  const warehouseNames = [...new Set(invoiceLines.filter(p => p.input.itemType !== 'service')
+    .map(p => warehouses.find(w => w.id === chosenWarehouseFor(p))?.values.name?.trim()).filter(Boolean))];
+  const warehouseSummary = warehouseNames.length > 1 ? 'مخازن متعددة' : warehouseNames[0] ??
+    (warehouses.length === 1 ? warehouses[0].values.name : warehouses.length ? 'تلقائي حسب المخزون' : 'لا يوجد مخزن');
+  const customerSummary = selectedCustomer?.values.name || (typedCustomerName ? typedCustomerName + ' (غير محفوظ)' : 'بدون عميل مسجل');
+  const unitCount = invoiceLines.reduce((sum, p) => sum + (Number.isSafeInteger(parseAmount(quantities[p.id] ?? '')) ? parseAmount(quantities[p.id] ?? '') : 0), 0);
+  const checkoutIssue = invoiceReviewIssue({
+    lines: invoiceLines.map(p => ({ quantity: parseAmount(quantities[p.id] ?? ''), unitPrice: linePriceOf(p), discount: lineDiscountOf(p) })),
+    invoiceDiscount: parseAmount(discount), paid: quickCash ? totals.total : parseAmount(paid),
+    paymentMethod: quickCash ? 'cash' : paymentMethod,
+    paymentEntered: quickCash || paymentMethod === 'debt' || !!paid.trim(),
+    hasCustomer: !!selectedCustomer || !!typedCustomerName,
+  }) || (!parseInvoiceDate(invoiceDate) ? 'راجع تاريخ الفاتورة في التفاصيل الاختيارية.' : null)
+    || (!quickCash && !selectedCustomer && typedCustomerPhone && !typedCustomerName ? 'اختر العميل أو أدخل اسمه، وليس الرقم فقط.' : null);
+
   const shortages = invoiceLines
     .filter((product) => product.input.itemType !== 'service')
     .map((product) => {
@@ -417,7 +449,16 @@ function CompanySalesScreen() {
     .filter((entry) => entry.requested > entry.available);
   const isOwnerOrAdmin = role === 'owner' || role === 'admin';
   const saveBlockedByStock = shortages.length > 0 && !(isOwnerOrAdmin && stockOverrideApproved);
+  const removeProductLine = (id: string) => {
+    setQuantities(current => { const next = {...current}; delete next[id]; return next; });
+    setLinePrices(current => { const next = {...current}; delete next[id]; return next; });
+    setLineDiscounts(current => { const next = {...current}; delete next[id]; return next; });
+    setLineWarehouseOverride(current => { const next = {...current}; delete next[id]; return next; });
+    setExpandedLineId(current => current === id ? '' : current);
+    setStockOverrideApproved(false);
+  };
   const addProductLine = (productId: string) => {
+    setStockOverrideApproved(false);
     setQuantities((current) => ({
       ...current,
       [productId]: String((parseAmount(current[productId] ?? '') || 0) + 1),
@@ -452,9 +493,10 @@ function CompanySalesScreen() {
     setInvoiceDate(todayText());
     setMessage(null);
     setStockOverrideApproved(false); setLineWarehouseOverride({});
+    setCheckoutOpen(false); setCustomerExpanded(false); setInvoiceOptionsExpanded(false); setExpandedLineId(''); setShowNewProduct(false);
   };
 
-  const invoiceDirty = totals.itemCount > 0 || !!customerId || !!customerSearch.trim() || !!customerPhone.trim() ||
+  const invoiceDirty = invoiceLines.length > 0 || !!customerId || !!customerSearch.trim() || !!customerPhone.trim() ||
     !!discount.trim() || !!paid.trim() || !!invoiceNote.trim() || dueDays > 0 || quickCash ||
     invoiceDate !== todayText() || paymentMethod !== 'cash' || showNewProduct;
   const stockDirty = !!stockQuantity.trim();
@@ -566,13 +608,16 @@ function CompanySalesScreen() {
   };
 
   const handleScannedBarcode = (value: string) => {
-    const product = products.find((item) => item.input.barcode === value);
-    if (product) {
-      setQuantities((current) => ({
-        ...current,
-        [product.id]: String((parseAmount(current[product.id] ?? '') || 0) + 1),
-      }));
+    const matches = resolveBarcodeMatches(products, value);
+    if (matches.length === 1) {
+      const product = matches[0];
+      addProductLine(product.id);
+      setProductSearch('');
+      setMessage(null);
       setSuccess(`تم مسح «${product.input.name}» وإضافته للفاتورة.`);
+    } else if (matches.length > 1) {
+      setProductSearch(value);
+      setMessage('هذا الباركود موجود في أكثر من صنف. اختر المنتج الصحيح من النتائج.');
     } else {
       setProductSearch(value);
       setNewProductBarcode(value);
@@ -582,6 +627,8 @@ function CompanySalesScreen() {
   };
 
   const scanBarcode = async () => {
+    if (busy !== null || webScannerCancel.current) return;
+    dismissEditingKeyboard();
     if (Platform.OS !== 'web') {
       setScannerOpen(true);
       return;
@@ -593,36 +640,71 @@ function CompanySalesScreen() {
       return;
     }
     let stream: MediaStream | null = null;
+    let cancelled = false;
     const video = document.createElement('video');
+    const cancelButton = document.createElement('button');
     video.setAttribute('playsinline', 'true');
     video.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;object-fit:cover;z-index:9999;background:#000';
-    document.body.appendChild(video);
+    cancelButton.textContent = 'إغلاق الكاميرا ×';
+    cancelButton.style.cssText = 'position:fixed;top:24px;right:24px;z-index:10000;padding:16px;border:0;border-radius:12px;background:#fff;color:#17344f;font-size:16px;font-weight:bold';
+    const cancel = () => {
+      cancelled = true;
+      stream?.getTracks().forEach(track => track.stop());
+      video.remove(); cancelButton.remove();
+    };
+    webScannerCancel.current = cancel;
+    cancelButton.onclick = cancel;
+    document.body.append(video, cancelButton);
     try {
       stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+      if (cancelled) return;
       video.srcObject = stream;
       await video.play();
       const detector = new detectorCtor();
       const deadline = Date.now() + 30000;
-      while (Date.now() < deadline) {
+      while (!cancelled && Date.now() < deadline) {
         const codes = await detector.detect(video);
+        if (cancelled) return;
         const value = codes[0]?.rawValue?.trim();
         if (value) {
           handleScannedBarcode(value);
           return;
         }
-        await new Promise((resolve) => setTimeout(resolve, 350));
+        await new Promise(resolve => setTimeout(resolve, 350));
       }
-      setMessage('انتهت مهلة مسح الباركود. حاول مجدداً.');
+      if (!cancelled) setMessage('انتهت مهلة مسح الباركود. حاول مجدداً أو اكتب الرمز في البحث.');
     } catch {
-      setMessage('تعذر فتح الكاميرا لمسح الباركود.');
+      if (!cancelled) setMessage('تعذر فتح الكاميرا. اكتب الباركود في خانة البحث.');
     } finally {
-      stream?.getTracks().forEach((track) => track.stop());
-      video.remove();
+      cancel();
+      if (webScannerCancel.current === cancel) webScannerCancel.current = null;
     }
   };
 
+  const mayReview = state === 'ready' && canSell(role, permissions) && !busy && !addingCustomer && !addingProduct &&
+    totals.itemCount > 0 && !!warehouseId && !saveBlockedByStock;
+  const openPaymentReview = () => {
+    if (!mayReview) return;
+    dismissEditingKeyboard();
+    setMessage(null);
+    setCheckoutOpen(true);
+  };
+  const editPaymentCustomer = () => {
+    if (busy) return;
+    dismissEditingKeyboard();
+    setCheckoutOpen(false); setCustomerExpanded(true);
+    requestAnimationFrame(() => draftScroll.current?.scrollTo({y:0,animated:true}));
+  };
+  const closePaymentReview = () => {
+    if (busy) return;
+    dismissEditingKeyboard();
+    setCheckoutOpen(false);
+  };
+
   const saveSale = async () => {
-    if (busy || addingCustomer || addingProduct || state !== 'ready' || !canSell(role, permissions)) return;
+    if (saveSaleLock.current || !checkoutOpen || checkoutIssue || !mayReview) return;
+    saveSaleLock.current = true;
+    dismissEditingKeyboard();
     setBusy('sale');
     setMessage(null);
     setSuccess(null);
@@ -697,7 +779,15 @@ function CompanySalesScreen() {
       setInvoiceDate(todayText());
       setStockOverrideApproved(false);
       setLineWarehouseOverride({});
-      setLastInvoice(result);
+      setLastInvoice(result); setLastInvoiceExpanded(false);
+      setCheckoutOpen(false); setCustomerExpanded(false); setInvoiceOptionsExpanded(false);
+      setExpandedLineId(''); setCustomerId(''); setShowNewProduct(false); setProductSearch('');
+      // A queued draft hasn't deducted stock; only a posted transaction may warn.
+      setStockNotice({
+        scope: alertScope,
+        warnings: result.queuedOffline || result.status !== 'posted' ? [] : result.lowStockWarnings ?? [],
+        dismissed: false,
+      });
       setSuccess(result.queuedOffline
         ? `بدون إنترنت: حُفظت الفاتورة بالجهاز برقم مؤقت ${result.invoiceNumber} ` +
           'وستُرحَّل إلى Firebase برقم نهائي وخصم مخزون عند عودة النت.'
@@ -718,6 +808,7 @@ function CompanySalesScreen() {
           : `تعذر حفظ الفاتورة. تحقق من الاتصال والصلاحيات والمخزون وحاول مجدداً.${typeof code === 'string' ? ` (${code})` : ''}`);
       }
     } finally {
+      saveSaleLock.current = false;
       if (mounted.current) setBusy(null);
     }
   };
@@ -805,15 +896,17 @@ function CompanySalesScreen() {
           { key: 'print', disabled: !saleCommands.print, onPress: () => {
             if (selectedSale) void printInvoice(selectedSale, 'a4', branding).catch((error: unknown) => setMessage(error instanceof Error && /[\u0600-\u06ff]/u.test(error.message) ? error.message : 'تعذر تجهيز الفاتورة للطباعة.'));
           } },
-        ]} /> : view === 'new' ? <ErpMaskHeader title="فاتورة بيع جديدة" actions={[
-          { key: 'view', label: 'قائمة الفواتير', onPress: () => requestWorkspaceNavigation(() => router.push('/sales?view=invoices')) },
-          { key: 'save', disabled: state !== 'ready' || !canSell(role, permissions) || busy !== null || addingCustomer || addingProduct || totals.itemCount === 0 || saveBlockedByStock, onPress: () => void saveSale() },
-          { key: 'delete', label: 'إفراغ المسودة', disabled: busy !== null || !invoiceDirty,
-            onPress: () => confirmRecordAction('إفراغ المسودة', 'ستُمسح بيانات الفاتورة غير المحفوظة فقط.', clearInvoice) },
-          { key: 'print', label: 'آخر فاتورة', disabled: !lastInvoice, onPress: () => {
-            if (lastInvoice) void printInvoice(lastInvoice, 'a4', branding).catch((error: unknown) => setMessage(error instanceof Error && /[\u0600-\u06ff]/u.test(error.message) ? error.message : 'تعذر تجهيز الفاتورة للطباعة.'));
-          } },
-        ]} /> : view === 'stock' ? <ErpMaskHeader title="أرصدة المخزون" selectedLabel={selectedBalance ? balanceFields(selectedBalance)[0].value : undefined} actions={[
+        ]} /> : view === 'new' ? <View style={styles.fastHeader}>
+          <View style={styles.cartLineInfo}><Text style={styles.fastTitle}>فاتورة بيع جديدة</Text>
+          {!compactKeyboard && !!nextInvoiceNumber && <Text style={styles.fastCaption}>الرقم المتوقع: {nextInvoiceNumber}</Text>}</View>
+          {!compactKeyboard && <Pressable accessibilityRole="button" onPress={() => requestWorkspaceNavigation(() => router.push('/sales?view=invoices'))}
+            style={styles.fastHeaderButton}><Text style={styles.fastHeaderButtonText}>الفواتير</Text></Pressable>}
+          {!compactKeyboard && invoiceDirty && <Pressable accessibilityRole="button" accessibilityLabel="إفراغ المسودة"
+            disabled={busy !== null} onPress={() => confirmRecordAction('إفراغ المسودة', 'ستُمسح بيانات الفاتورة غير المحفوظة فقط.', clearInvoice)}
+            style={styles.fastHeaderButton}><Text style={styles.fastHeaderButtonText}>إفراغ</Text></Pressable>}
+          {compactKeyboard && <Pressable accessibilityRole="button" onPress={dismissEditingKeyboard} style={styles.fastHeaderButton}>
+            <Text style={styles.fastHeaderButtonText}>تم</Text></Pressable>}
+        </View> : view === 'stock' ? <ErpMaskHeader title="أرصدة المخزون" selectedLabel={selectedBalance ? balanceFields(selectedBalance)[0].value : undefined} actions={[
           { key: 'new', label: 'إدخال كمية', disabled: state !== 'ready' || !canManageStock(role, permissions) || busy !== null,
             onPress: () => { setStockFormVisible(true); stockWorkspace.clear(); } },
           { key: 'view', disabled: !selectedBalance || stockFormVisible, onPress: () => stockWorkspace.open() },
@@ -824,19 +917,33 @@ function CompanySalesScreen() {
           { key: 'view', label: 'قائمة الفواتير', onPress: () => requestWorkspaceNavigation(() => router.push('/sales?view=invoices')) },
         ]} />}
       </View>
-      <ScrollView key={`${view}:${view === 'stock' ? stockTab : view === 'invoices' ? invoiceTab : 'form'}`} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <Text style={styles.intro}>
-          {view === 'new'
-            ? 'اكتب اسم العميل أولاً، ثم أضف المنتجات واحداً واحداً، وسيُخصم المخزون تلقائياً عند الحفظ.'
-            : view === 'invoices'
+      <ScrollView ref={draftScroll} key={`${view}:${view === 'stock' ? stockTab : view === 'invoices' ? invoiceTab : 'form'}`} contentContainerStyle={styles.content} {...keyboardScrollProps}>
+        {view !== 'new' && <Text style={styles.intro}>
+          {view === 'invoices'
             ? 'الفواتير المحفوظة ودفعاتها وإرجاعها، كلها هنا بعيداً عن شاشة الفاتورة.'
             : view === 'stock'
             ? 'أدخل كمية افتتاحية أو بضاعة مستلمة، وراجع أرصدة المخزون.'
             : 'اختر القسم الذي تريد العمل فيه.'}
-        </Text>
+        </Text>}
 
         {success && <Text accessibilityRole="alert" style={styles.success}>{success}</Text>}
-        {view === 'new' && lastInvoice && <InvoiceActions invoice={lastInvoice} branding={branding} />}
+        {view === 'new' && stockAlerts.length ? (
+          <View style={styles.stockWarning}>
+            <Text accessibilityRole="alert" style={styles.stockWarningTitle}>⚠️ تنبيه المخزون بعد حفظ الفاتورة</Text>
+            {stockAlerts.map(alert => <Text key={alert.productId} style={styles.stockWarningText}>
+              {lowStockWarningText(alert, warehouses.find(w => w.id === alert.warehouseId)?.values.name ?? '')}
+            </Text>)}
+          </View>
+        ) : null}
+        {view === 'new' && lastInvoice && <View>
+          <Pressable accessibilityRole="button" accessibilityState={{expanded:lastInvoiceExpanded}}
+            onPress={()=>setLastInvoiceExpanded(current=>!current)} style={styles.cartOptionRow}>
+            <View style={styles.cartLineInfo}><Text style={styles.cartLineName}>آخر فاتورة: {lastInvoice.invoiceNumber}</Text>
+              <Text style={styles.detail}>طباعة أو مشاركة الفاتورة المحفوظة</Text></View>
+            <Text style={styles.cartSmallText}>{lastInvoiceExpanded?'إخفاء':'فتح'}</Text>
+          </Pressable>
+          {lastInvoiceExpanded && <InvoiceActions invoice={lastInvoice} branding={branding} />}
+        </View>}
         {message && <Text accessibilityRole="alert" style={styles.error}>{message}</Text>}
         {state === 'loading' && <ActivityIndicator style={styles.loading} color="#246BFD" size="large" />}
         {state === 'error' && (
@@ -888,14 +995,17 @@ function CompanySalesScreen() {
             )}
 
             {view === 'new' && (
-            <View style={styles.card} pointerEvents={busy !== null || addingCustomer || addingProduct ? 'none' : 'auto'}>
-              <View style={styles.invoiceHead}>
-                <Text style={styles.cardTitle}>فاتورة بيع جديدة</Text>
-                <Text style={styles.invoiceNumberBadge}>
-                  {nextInvoiceNumber ? `رقم الفاتورة: ${nextInvoiceNumber}` : 'فاتورة جديدة'}
-                </Text>
+            <View style={styles.invoiceDraft} pointerEvents={busy !== null || addingCustomer || addingProduct ? 'none' : 'auto'}>
+              <SetupResumeLink />
+              <View style={styles.invoiceContext}>
+                <View style={styles.contextCell}><Text style={styles.contextLabel}>المخزن</Text>
+                  <Text style={styles.contextValue} numberOfLines={2}>{warehouseSummary}</Text></View>
+                <Pressable accessibilityRole="button" accessibilityLabel="اختيار العميل" accessibilityState={{expanded:customerExpanded}}
+                  onPress={() => setCustomerExpanded(current => !current)} style={[styles.contextCell,styles.contextCustomer]}>
+                  <Text style={styles.contextLabel}>العميل · تغيير</Text><Text style={styles.contextValue} numberOfLines={2}>{customerSummary}</Text>
+                </Pressable>
               </View>
-
+              {customerExpanded && <View style={styles.cartPanel}>
               <Text style={styles.label}>اسم العميل</Text>
               {selectedCustomer ? (
                 <View style={styles.selectedRow}>
@@ -969,35 +1079,29 @@ function CompanySalesScreen() {
                 </>
               )}
 
-              <Text style={styles.label}>تاريخ الفاتورة</Text>
-              <View style={styles.searchRow}>
-                <TextInput editable={busy === null}
-                  accessibilityLabel="تاريخ الفاتورة"
-                  value={invoiceDate}
-                  onChangeText={setInvoiceDate}
-                  placeholder="2026-12-25"
-                  placeholderTextColor="#718096"
-                  keyboardType="numbers-and-punctuation"
-                  style={styles.input}
-                />
-              </View>
-              <View style={styles.chips}>
-                <Chip label="اليوم" active={invoiceDate === todayText()}
-                  onPress={() => setInvoiceDate(todayText())} />
-                <Chip label="أمس" active={invoiceDate === todayText(-1)}
-                  onPress={() => setInvoiceDate(todayText(-1))} />
-              </View>
 
+                <ActionButton label="تم" secondary onPress={() => {dismissEditingKeyboard();setCustomerExpanded(false);}} />
+              </View>}
+              <View style={styles.cartPanel}>
               <Text style={styles.label}>المنتجات والخدمات</Text>
               <View style={styles.searchRow}>
                 <TextInput editable={busy === null}
                   accessibilityLabel="بحث عن منتج"
                   value={productSearch}
                   onChangeText={setProductSearch}
-                  placeholder="🔎 ابحث بالاسم أو SKU أو الباركود"
+                  onSubmitEditing={() => {
+                    const exact = resolveBarcodeMatches(products, productSearch);
+                    if (exact.length === 1) handleScannedBarcode(productSearch);
+                    else if (exact.length === 0 && productMatches.length === 1) {
+                      addProductLine(productMatches[0].id); setProductSearch('');
+                    }
+                  }}
+                  placeholder="بحث بالاسم أو الباركود"
                   placeholderTextColor="#718096"
                   style={styles.input}
                 />
+                <Pressable accessibilityRole="button" accessibilityLabel="مسح باركود بالكاميرا" disabled={busy !== null}
+                  onPress={() => void scanBarcode()} style={styles.barcodeButton}><Text style={styles.barcodeText}>▥</Text><Text style={styles.barcodeCaption}>مسح</Text></Pressable>
                 {productSearch.length > 0 && (
                   <Pressable accessibilityRole="button" accessibilityLabel="مسح البحث"
                     onPress={() => setProductSearch('')} style={styles.clearSearch}>
@@ -1027,15 +1131,12 @@ function CompanySalesScreen() {
               <View style={styles.scanRow}>
                 <ActionButton label="📦 كل المنتجات" secondary
                   onPress={() => { setPickerSearch(''); setPicker('products'); }} />
-                <ActionButton label="▦ مسح باركود بالكاميرا" secondary onPress={() => void scanBarcode()} />
                 <ActionButton label="➕ منتج جديد" secondary
                   onPress={() => {
                     setNewProductName(productSearch.trim());
                     setShowNewProduct((v) => !v);
                   }} />
-                {invoiceLines.length > 0 && (
-                  <ActionButton label="إفراغ الفاتورة" secondary onPress={() => confirmRecordAction('إفراغ المسودة', 'ستُمسح بيانات الفاتورة غير المحفوظة فقط.', clearInvoice)} />
-                )}
+
               </View>
 
               {showNewProduct && (
@@ -1063,108 +1164,94 @@ function CompanySalesScreen() {
                 </View>
               )}
 
-              {invoiceLines.length === 0
-                ? <Text style={styles.detail}>لم تُضف منتجات بعد. ابحث أو افتح «كل المنتجات» واختر واحداً، ثم الثاني والثالث.</Text>
-                : invoiceLines.map((product) => (
-                <View key={product.id} style={styles.productRow}>
-                  <ProductThumb companyId={companyId} product={product} />
-                  <View style={styles.productInfo}>
-                    <Text style={styles.productName}>
-                      {product.input.itemType === 'service' ? '🛎️' : '📦'} {product.input.name}
-                    </Text>
-                    <Text style={styles.detail}>
-                      مجموع السطر {numberFormat.format(Math.max(0,
-                        (linePriceOf(product) || 0) * (parseAmount(quantities[product.id] ?? '') || 0)
-                        - (lineDiscountOf(product) || 0)))} د.ع
-                    </Text>
-                    <View style={styles.searchRow}>
-                      <TextInput editable={busy === null}
-                        accessibilityLabel={`سعر سطر ${product.input.name}`}
-                        value={linePrices[product.id] ?? product.input.salePrice}
-                        onChangeText={(text) => setLinePrices(
-                          (current) => ({ ...current, [product.id]: text }))}
-                        keyboardType="number-pad" placeholder="سعر السطر"
-                        placeholderTextColor="#718096" style={styles.input} />
-                      <TextInput editable={busy === null}
-                        accessibilityLabel={`خصم سطر ${product.input.name}`}
-                        value={lineDiscounts[product.id] ?? ''}
-                        onChangeText={(text) => setLineDiscounts(
-                          (current) => ({ ...current, [product.id]: text }))}
-                        keyboardType="number-pad" placeholder="خصم السطر"
-                        placeholderTextColor="#718096" style={styles.input} />
+
+              </View>
+              <Text style={styles.invoiceSectionTitle}>الأصناف المختارة ({invoiceLines.length})</Text>
+              {invoiceLines.length === 0 ? <View style={styles.cartEmpty}>
+                <Text style={styles.cartEmptyTitle}>ابدأ بإضافة صنف</Text>
+                <Text style={styles.detail}>امسح الباركود أو ابحث بالاسم. يظهر الإجمالي هنا مباشرة.</Text>
+              </View> : invoiceLines.map(product => (
+                <View key={product.id} style={styles.cartLine}>
+                  <View style={styles.cartLineTop}>
+                    <ProductThumb companyId={companyId} product={product} />
+                    <View style={styles.cartLineInfo}>
+                      <Text style={styles.cartLineName}>{product.input.name}</Text>
+                      <Text style={styles.detail}>{numberFormat.format(linePriceOf(product) || 0)} د.ع للوحدة</Text>
+                      {product.input.itemType !== 'service' && <Text style={styles.detail}>
+                        المخزن: {warehouses.find(w => w.id === chosenWarehouseFor(product))?.values.name || 'غير محدد'}
+                      </Text>}
                     </View>
-                    <Text style={styles.detail}>السعر قابل للتعديل لهذه الفاتورة فقط، وخصم السطر اختياري.</Text>
+                    <View style={styles.cartLineTotalBox}>
+                      <Text style={styles.cartLineTotal}>{numberFormat.format(Math.max(0,
+                        (linePriceOf(product) || 0) * (parseAmount(quantities[product.id] ?? '') || 0) - (lineDiscountOf(product) || 0)))} د.ع</Text>
+                      <View style={styles.stepper}>
+                        <Pressable accessibilityRole="button" accessibilityLabel={`إنقاص كمية ${product.input.name}`}
+                          onPress={() => {const current = parseAmount(quantities[product.id] ?? ''); if (current <= 1) removeProductLine(product.id);
+                            else { setQuantities(previous => ({...previous, [product.id]: String(current - 1)})); setStockOverrideApproved(false); }}}
+                          style={styles.cartStepButton}><Text style={styles.cartStepText}>−</Text></Pressable>
+                        <TextInput editable={busy === null} accessibilityLabel={`كمية ${product.input.name}`}
+                          value={quantities[product.id] ?? ''} keyboardType="number-pad" placeholder="0" placeholderTextColor="#718096"
+                          onChangeText={text => {setQuantities(current => ({...current,[product.id]:text}));setStockOverrideApproved(false);}}
+                          style={styles.cartQuantityInput} />
+                        <Pressable accessibilityRole="button" accessibilityLabel={`زيادة كمية ${product.input.name}`}
+                          onPress={() => addProductLine(product.id)} style={styles.cartStepButton}><Text style={styles.cartStepText}>+</Text></Pressable>
+                      </View>
+                    </View>
+                  </View>
+                  <View style={styles.cartLineActions}>
+                    <Pressable accessibilityRole="button" accessibilityState={{expanded:expandedLineId===product.id}}
+                      onPress={() => {setExpandedLineId(current => current === product.id ? '' : product.id);}}
+                      style={styles.cartSmallAction}><Text style={styles.cartSmallText}>{expandedLineId===product.id?'إخفاء التفاصيل':'تعديل السعر أو المخزن'}</Text></Pressable>
+                    <Pressable accessibilityRole="button" accessibilityLabel={`حذف ${product.input.name} من الفاتورة`}
+                      style={styles.cartSmallAction} onPress={() => removeProductLine(product.id)}><Text style={styles.cartDeleteText}>حذف الصنف</Text></Pressable>
+                  </View>
+                  {expandedLineId === product.id && <View style={styles.cartLineDetails}>
+                    <Text style={styles.label}>سعر الوحدة (لهذه الفاتورة فقط)</Text>
+                    <TextInput editable={busy === null} accessibilityLabel={`سعر سطر ${product.input.name}`}
+                      value={linePrices[product.id] ?? product.input.salePrice}
+                      onChangeText={text => setLinePrices(current => ({...current,[product.id]:text}))}
+                      keyboardType="number-pad" placeholder="سعر السطر" placeholderTextColor="#718096" style={styles.input}/>
+                    <Text style={styles.label}>خصم السطر (اختياري)</Text>
+                    <TextInput editable={busy === null} accessibilityLabel={`خصم سطر ${product.input.name}`}
+                      value={lineDiscounts[product.id] ?? ''} onChangeText={text => setLineDiscounts(current => ({...current,[product.id]:text}))}
+                      keyboardType="number-pad" placeholder="خصم السطر" placeholderTextColor="#718096" style={styles.input}/>
                     <Text style={styles.detail}>{stockSummary(product)}</Text>
-                    {product.input.itemType !== 'service' && (
-                      <View style={styles.warehouseLine}>
-                        <Text style={styles.warehouseInfo}>
-                          يُخصم من: {warehouses.find((w) => w.id === chosenWarehouseFor(product))?.values.name?.trim() || 'لا يوجد مخزن مسجل بعد'}
-                        </Text>
-                        {warehouses.length > 1 && (
-                          <Pressable accessibilityRole="button"
-                            onPress={() => setChangingLineWarehouse(
-                              changingLineWarehouse === product.id ? '' : product.id)}>
-                            <Text style={styles.changeWarehouse}>تغيير</Text>
-                          </Pressable>
-                        )}
-                      </View>
-                    )}
-                    {changingLineWarehouse === product.id && (
-                      <View style={styles.chips}>
-                        {stockByWarehouse(product.id).map((entry) => (
-                          <Chip key={entry.warehouseId}
-                            label={`${entry.warehouseName} (${numberFormat.format(entry.quantity)})`}
-                            active={chosenWarehouseFor(product) === entry.warehouseId}
-                            onPress={() => {
-                              setLineWarehouseOverride((current) => ({
-                                ...current, [product.id]: entry.warehouseId,
-                              }));
-                              setChangingLineWarehouse('');
-                            }} />
-                        ))}
-                      </View>
-                    )}
-                  </View>
-                  <View style={styles.stepper}>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={`زيادة كمية ${product.input.name}`}
-                      onPress={() => addProductLine(product.id)}
-                      style={styles.stepButton}
-                    >
-                      <Text style={styles.stepText}>+</Text>
-                    </Pressable>
-                    <TextInput editable={busy === null}
-                      accessibilityLabel={`كمية ${product.input.name}`}
-                      value={quantities[product.id] ?? ''}
-                      onChangeText={(text) => setQuantities((current) => ({ ...current, [product.id]: text }))}
-                      keyboardType="number-pad"
-                      placeholder="0"
-                      placeholderTextColor="#718096"
-                      style={styles.quantityInput}
-                    />
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={`إنقاص كمية ${product.input.name}`}
-                      onPress={() => setQuantities((current) => ({
-                        ...current,
-                        [product.id]: String(Math.max(0, (parseAmount(current[product.id] ?? '') || 0) - 1)),
-                      }))}
-                      style={styles.stepButton}
-                    >
-                      <Text style={styles.stepText}>−</Text>
-                    </Pressable>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={`حذف ${product.input.name} من الفاتورة`}
-                      onPress={() => setQuantities((current) => ({ ...current, [product.id]: '' }))}
-                      style={styles.clearSearch}
-                    >
-                      <Text style={styles.clearSearchText}>🗑</Text>
-                    </Pressable>
-                  </View>
+                    {product.input.itemType !== 'service' && warehouses.length > 1 && <View style={styles.chips}>
+                      {stockByWarehouse(product.id).map(entry => <Chip key={entry.warehouseId}
+                        label={`${entry.warehouseName} (${numberFormat.format(entry.quantity)})`}
+                        active={chosenWarehouseFor(product)===entry.warehouseId}
+                        onPress={() => {setLineWarehouseOverride(current=>({...current,[product.id]:entry.warehouseId}));setStockOverrideApproved(false);}}/>)}
+                    </View>}
+                  </View>}
                 </View>
               ))}
+
+              <Pressable accessibilityRole="button" accessibilityState={{expanded:invoiceOptionsExpanded}}
+                onPress={() => setInvoiceOptionsExpanded(current=>!current)} style={styles.cartOptionRow}>
+                <View style={styles.cartLineInfo}><Text style={styles.cartLineName}>تفاصيل اختيارية</Text>
+                <Text style={styles.detail}>خصم، تاريخ، ملاحظة</Text></View>
+                <Text style={styles.cartSmallText}>{invoiceOptionsExpanded?'إخفاء':'فتح'}</Text>
+              </Pressable>
+              {invoiceOptionsExpanded && <View style={styles.cartPanel}>
+                <RouteHelp />
+              <Text style={styles.label}>تاريخ الفاتورة</Text>
+              <View style={styles.searchRow}>
+                <TextInput editable={busy === null}
+                  accessibilityLabel="تاريخ الفاتورة"
+                  value={invoiceDate}
+                  onChangeText={setInvoiceDate}
+                  placeholder="2026-12-25"
+                  placeholderTextColor="#718096"
+                  keyboardType="numbers-and-punctuation"
+                  style={styles.input}
+                />
+              </View>
+              <View style={styles.chips}>
+                <Chip label="اليوم" active={invoiceDate === todayText()}
+                  onPress={() => setInvoiceDate(todayText())} />
+                <Chip label="أمس" active={invoiceDate === todayText(-1)}
+                  onPress={() => setInvoiceDate(todayText(-1))} />
+              </View>
 
               <Text style={styles.label}>الخصم (د.ع)</Text>
               <TextInput editable={busy === null}
@@ -1176,43 +1263,6 @@ function CompanySalesScreen() {
                 placeholderTextColor="#718096"
                 style={styles.input}
               />
-              <Text style={styles.label}>الواصل (د.ع)</Text>
-              <TextInput editable={busy === null}
-                accessibilityLabel="الواصل"
-                value={quickCash ? String(totals.total) : paid}
-                onChangeText={(text) => { setQuickCash(false); setPaid(text); }}
-                keyboardType="number-pad"
-                placeholder="0"
-                placeholderTextColor="#718096"
-                style={styles.input}
-              />
-              <ActionButton
-                label="دفع كامل"
-                secondary
-                disabled={totals.total <= 0}
-                onPress={() => { setQuickCash(false); setPaid(String(totals.total)); }}
-              />
-              <Text style={styles.label}>طريقة الدفع</Text>
-              <View style={styles.chips}>
-                {([
-                  { key: 'cash', label: '💵 نقدي' },
-                  { key: 'transfer', label: '🏦 تحويل' },
-                  { key: 'debt', label: 'لم تُستلم دفعة' },
-                ] as { key: PaymentMethod; label: string }[]).map((option) => (
-                  <Chip key={option.key} label={option.label}
-                    active={(quickCash ? 'cash' : paymentMethod) === option.key}
-                    onPress={() => {
-                      setQuickCash(false);
-                      setPaymentMethod(option.key);
-                      if (option.key === 'debt') setPaid('');
-                    }} />
-                ))}
-              </View>
-              {paymentMethod === 'debt' && !quickCash && (
-                <Text style={styles.detail}>
-                  الدين يحتاج عميلاً، والباقي كله ينضاف بديونه. للواصل الجزئي اختر نقدي أو تحويل.
-                </Text>
-              )}
               <Text style={styles.label}>ملاحظة على الفاتورة (اختياري)</Text>
               <TextInput editable={busy === null}
                 accessibilityLabel="ملاحظة الفاتورة"
@@ -1223,34 +1273,8 @@ function CompanySalesScreen() {
                 style={styles.input}
               />
 
-              {totals.remaining > 0 && (
-                <>
-                  <Text style={styles.label}>تاريخ استحقاق المتبقي (اختياري)</Text>
-                  <View style={styles.chips}>
-                    {[
-                      { label: 'بدون تاريخ', days: 0 },
-                      { label: 'بعد 7 أيام', days: 7 },
-                      { label: 'بعد 14 يوماً', days: 14 },
-                      { label: 'بعد 30 يوماً', days: 30 },
-                    ].map((option) => (
-                      <Chip
-                        key={option.days}
-                        label={option.label}
-                        active={dueDays === option.days}
-                        onPress={() => setDueDays(option.days)}
-                      />
-                    ))}
-                  </View>
-                </>
-              )}
 
-              {totals.remaining > 0 && dueDays > 0 && (
-                <Text style={styles.detail}>
-                  🔔 تنبيه: الاستحقاق بعد {numberFormat.format(dueDays)} يوم من تاريخ الفاتورة،
-                  ويظهر بخانة الديون قبل الموعد بـ3 أيام وعند التأخير.
-                </Text>
-              )}
-
+              </View>}
               {shortages.length > 0 && (
                 <View style={styles.stockWarning}>
                   <Text style={styles.stockWarningTitle}>⚠️ تحذير: المخزون غير كافٍ</Text>
@@ -1286,28 +1310,8 @@ function CompanySalesScreen() {
                 </View>
               )}
 
-              <View style={styles.totals}>
-                <Text style={styles.totalLine}>المجموع قبل الخصم: {numberFormat.format(totals.subtotal)} د.ع</Text>
-                {totals.allDiscounts > 0 && (
-                  <Text style={styles.totalLine}>
-                    الخصم الكلي: {numberFormat.format(totals.allDiscounts)} د.ع
-                    {totals.lineDiscountTotal > 0
-                      ? ` (منه خصم أسطر ${numberFormat.format(totals.lineDiscountTotal)})` : ''}
-                  </Text>
-                )}
-                <Text style={styles.totalStrong}>المبلغ الكلي: {numberFormat.format(totals.total)} د.ع</Text>
-                <Text style={styles.totalLine}>الواصل ({paymentMethodLabel(quickCash ? 'cash' : paymentMethod)}): {numberFormat.format(Math.min(quickCash ? totals.total : parseAmount(paid) || 0, totals.total))} د.ع</Text>
-                <Text style={styles.totalLine}>
-                  الباقي: {numberFormat.format(totals.remaining)} د.ع
-                  {totals.remaining > 0 ? ' — ينضاف ديناً على العميل تلقائياً' : ''}
-                </Text>
-              </View>
 
-              <ActionButton
-                label={busy === 'sale' ? 'جارٍ حفظ الفاتورة وخصم المخزون...' : 'حفظ الفاتورة وخصم المخزون'}
-                disabled={busy !== null || addingCustomer || addingProduct || !canSell(role, permissions) || !warehouseId || totals.itemCount === 0 || saveBlockedByStock}
-                onPress={() => void saveSale()}
-              />
+              {!!compactKeyboard && <ActionButton label="مراجعة الدفع" disabled={!mayReview} onPress={openPaymentReview}/>}
             </View>
             )}
 
@@ -1513,27 +1517,163 @@ function CompanySalesScreen() {
         )}
       </ScrollView>
 
-      {state === 'ready' && view === 'new' && totals.itemCount > 0 && (
+      {!compactKeyboard && state === 'ready' && view === 'new' && totals.itemCount > 0 && (
         <View style={styles.stickyBar}>
           <View style={styles.stickyInfo}>
             <Text style={styles.stickyTotal}>{numberFormat.format(totals.total)} د.ع</Text>
             <Text style={styles.stickyMeta}>
-              {numberFormat.format(totals.itemCount)} صنف · متبقي {numberFormat.format(totals.remaining)} د.ع
+              {numberFormat.format(totals.itemCount)} صنف · {numberFormat.format(unitCount)} قطعة/وحدة
             </Text>
           </View>
           <Pressable accessibilityRole="button"
-            disabled={busy !== null || addingCustomer || addingProduct || !canSell(role, permissions) || saveBlockedByStock}
-            onPress={() => void saveSale()} style={[styles.stickySave, saveBlockedByStock && styles.disabled]}>
-            <Text style={styles.stickySaveText}>{busy === 'sale' ? 'جارٍ الحفظ...' : 'حفظ الفاتورة'}</Text>
+            disabled={!mayReview}
+            onPress={openPaymentReview} style={[styles.stickySave, !mayReview && styles.disabled]}>
+            <Text style={styles.stickySaveText}>مراجعة الدفع</Text>
           </Pressable>
         </View>
       )}
 
-            <BarcodeScannerModal
-        visible={scannerOpen}
-        onClose={() => setScannerOpen(false)}
-        onScanned={(value) => { setScannerOpen(false); handleScannedBarcode(value); }}
-      />
+      {scannerOpen && <BarcodeScannerModal
+        visible onClose={() => setScannerOpen(false)}
+        onScanned={value => { setScannerOpen(false); handleScannedBarcode(value); }}
+      />}
+
+      <Modal visible={checkoutOpen && view === 'new'} transparent animationType="slide" onRequestClose={closePaymentReview}>
+        <KeyboardViewport>
+          <KeyboardAvoidingView enabled={Platform.OS === 'ios'} behavior="padding" style={styles.checkoutOverlay}>
+            <Pressable style={styles.sheetBackdrop} accessibilityRole="button" accessibilityLabel="رجوع للفاتورة" onPress={closePaymentReview} disabled={!!busy}/>
+            <View style={styles.checkoutSheet} accessibilityViewIsModal>
+              <View style={styles.sheetHandle}/>
+              <View style={styles.invoiceHead}>
+                <View style={styles.cartLineInfo}><Text style={styles.checkoutTitle}>مراجعة الدفع</Text><Text style={styles.checkoutAmount}>{numberFormat.format(totals.total)} د.ع</Text></View>
+                <Pressable accessibilityRole="button" disabled={!!busy} onPress={closePaymentReview} style={styles.cartSmallAction}>
+                  <Text style={styles.cartSmallText}>رجوع</Text>
+                </Pressable>
+              </View>
+              <ScrollView {...keyboardScrollProps} automaticallyAdjustKeyboardInsets={false} pointerEvents={busy ? 'none' : 'auto'} style={{flex:1,minHeight:0}}
+                contentContainerStyle={{paddingBottom:18}}>
+                <View style={styles.invoiceContext}>
+                  <View style={styles.contextCell}><Text style={styles.contextLabel}>المخزن</Text>
+                    <Text style={styles.contextValue}>{warehouseSummary}</Text></View>
+                  <Pressable accessibilityRole="button" accessibilityLabel="تعديل العميل" disabled={!!busy} style={[styles.contextCell,styles.contextCustomer]}
+                    onPress={editPaymentCustomer}>
+                    <Text style={styles.contextLabel}>العميل · تغيير</Text><Text style={styles.contextValue}>{customerSummary}</Text>
+                  </Pressable>
+                </View>
+              <Text style={styles.label}>طريقة الدفع</Text>
+              <View style={styles.chips}>
+                {([
+                  { key: 'cash', label: '💵 نقدي' },
+                  { key: 'transfer', label: '🏦 تحويل' },
+                  { key: 'debt', label: 'لم تُستلم دفعة' },
+                ] as { key: PaymentMethod; label: string }[]).map((option) => (
+                  <Chip key={option.key} label={option.label}
+                    active={(quickCash ? 'cash' : paymentMethod) === option.key}
+                    onPress={() => {
+                      setQuickCash(false);
+                      setPaymentMethod(option.key);
+                      if (option.key === 'debt' || quickCash) setPaid('');
+                    }} />
+                ))}
+              </View>
+              {paymentMethod === 'debt' && !quickCash && (
+                <Text style={styles.detail}>
+                  الدين يحتاج عميلاً، والباقي كله ينضاف بديونه. للواصل الجزئي اختر نقدي أو تحويل.
+                </Text>
+              )}
+              <Text style={styles.label}>الواصل (د.ع)</Text>
+              <TextInput editable={busy === null && (quickCash || paymentMethod !== 'debt')}
+                accessibilityLabel="الواصل"
+                value={quickCash ? String(totals.total) : paid}
+                onChangeText={(text) => { setQuickCash(false); setPaid(text); }}
+                keyboardType="number-pad"
+                placeholder="0"
+                placeholderTextColor="#718096"
+                style={styles.input}
+              />
+              <ActionButton
+                label="استلمت كامل المبلغ"
+                secondary
+                disabled={totals.total <= 0 || paymentMethod === 'debt'}
+                onPress={() => { setQuickCash(false); setPaid(String(totals.total)); }}
+              />
+              {totals.remaining > 0 && (
+                <>
+                  <Text style={styles.label}>تاريخ استحقاق المتبقي (اختياري)</Text>
+                  <View style={styles.chips}>
+                    {[
+                      { label: 'بدون تاريخ', days: 0 },
+                      { label: 'بعد 7 أيام', days: 7 },
+                      { label: 'بعد 14 يوماً', days: 14 },
+                      { label: 'بعد 30 يوماً', days: 30 },
+                    ].map((option) => (
+                      <Chip
+                        key={option.days}
+                        label={option.label}
+                        active={dueDays === option.days}
+                        onPress={() => setDueDays(option.days)}
+                      />
+                    ))}
+                  </View>
+                </>
+              )}
+
+              {totals.remaining > 0 && dueDays > 0 && (
+                <Text style={styles.detail}>
+                  🔔 تنبيه: الاستحقاق بعد {numberFormat.format(dueDays)} يوم من تاريخ الفاتورة،
+                  ويظهر بخانة الديون قبل الموعد بـ3 أيام وعند التأخير.
+                </Text>
+              )}
+
+              <View style={styles.totals}>
+                <Text style={styles.totalLine}>المجموع قبل الخصم: {numberFormat.format(totals.subtotal)} د.ع</Text>
+                {totals.allDiscounts > 0 && (
+                  <Text style={styles.totalLine}>
+                    الخصم الكلي: {numberFormat.format(totals.allDiscounts)} د.ع
+                    {totals.lineDiscountTotal > 0
+                      ? ` (منه خصم أسطر ${numberFormat.format(totals.lineDiscountTotal)})` : ''}
+                  </Text>
+                )}
+                <Text style={styles.totalStrong}>المبلغ الكلي: {numberFormat.format(totals.total)} د.ع</Text>
+                <Text style={styles.totalLine}>الواصل ({paymentMethodLabel(quickCash ? 'cash' : paymentMethod)}): {numberFormat.format(Math.min(quickCash ? totals.total : parseAmount(paid) || 0, totals.total))} د.ع</Text>
+                <Text style={styles.totalLine}>
+                  الباقي: {numberFormat.format(totals.remaining)} د.ع
+                  {totals.remaining > 0 ? ' — ينضاف ديناً على العميل تلقائياً' : ''}
+                </Text>
+              </View>
+
+
+                {!quickCash && paymentMethod === 'cash' && parseAmount(paid) > totals.total && <Text style={styles.detail}>الباقي للمشتري: {numberFormat.format(parseAmount(paid) - totals.total)} د.ع (يُسجل مبلغ الفاتورة فقط).</Text>}
+                {totals.remaining > 0 && !selectedCustomer && !typedCustomerName &&
+                  <ActionButton label="اختيار عميل" secondary disabled={!!busy} onPress={editPaymentCustomer} />}
+              </ScrollView>
+                {checkoutIssue && <Text accessibilityRole="alert" style={styles.checkoutProblem}>{checkoutIssue}</Text>}
+                {!!message && <Text accessibilityRole="alert" style={styles.checkoutProblem}>{message}</Text>}
+                <Pressable accessibilityRole="button" accessibilityLabel="تأكيد وحفظ الفاتورة"
+                  disabled={!!checkoutIssue || !mayReview} onPress={() => void saveSale()}
+                  style={[styles.checkoutConfirm, (!!checkoutIssue || !mayReview) && styles.disabled]}>
+                  <Text style={styles.checkoutConfirmText}>{busy === 'sale' ? 'جارٍ حفظ الفاتورة...' : 'تأكيد وحفظ الفاتورة'}</Text>
+                </Pressable>
+            </View>
+          </KeyboardAvoidingView>
+        </KeyboardViewport>
+      </Modal>
+
+      <Modal visible={stockAlerts.length > 0 && !stockNotice?.dismissed} transparent animationType="fade"
+        onRequestClose={dismissStockAlerts}>
+        <View style={styles.stockAlertOverlay}>
+          <View style={styles.stockAlertPanel}>
+            <Text accessibilityRole="alert" style={styles.stockWarningTitle}>⚠️ تنبيه: المخزون منخفض</Text>
+            <Text style={styles.stockWarningText}>تم حفظ الفاتورة، وأصبحت الأرصدة التالية منخفضة.</Text>
+            <ScrollView style={{ maxHeight: 250 }} keyboardShouldPersistTaps="handled">
+              {stockAlerts.map(alert => <Text key={alert.productId} style={styles.stockWarningText}>
+                {lowStockWarningText(alert, warehouses.find(w => w.id === alert.warehouseId)?.values.name ?? '')}
+              </Text>)}
+            </ScrollView>
+            <ActionButton label="تم" onPress={dismissStockAlerts} />
+          </View>
+        </View>
+      </Modal>
 
       <Modal visible={picker !== null} animationType="slide"
         onRequestClose={() => setPicker(null)}>
@@ -1560,7 +1700,7 @@ function CompanySalesScreen() {
               <ActionButton label={customerLookupBusy ? 'جارٍ البحث...' : 'بحث في جميع العملاء'}
                 disabled={customerLookupBusy} secondary onPress={() => void lookupCompanyCustomers(pickerSearch)} />
             )}
-            <ScrollView keyboardShouldPersistTaps="handled">
+            <ScrollView {...keyboardScrollProps}>
               {picker === 'customers' && (
                 <Pressable accessibilityRole="button"
                   onPress={() => { selectCashCustomer(); setPicker(null); }}
@@ -1612,6 +1752,49 @@ function CompanySalesScreen() {
 }
 
 const styles = StyleSheet.create({
+  fastHeader: { flexDirection: 'row-reverse', alignItems: 'center', gap: 8, paddingVertical: 8, backgroundColor: '#17344F', borderRadius: 12, marginTop: 6, paddingHorizontal: 10 },
+  fastTitle: { fontSize: 17, color: '#FFFFFF', fontWeight: '900', textAlign: 'right' },
+  fastCaption: { fontSize: 11, color: '#D9E7FF', textAlign: 'right' },
+  fastHeaderButton: { backgroundColor: '#315578', paddingHorizontal: 10, borderRadius: 9, minHeight: 40, justifyContent: 'center' },
+  fastHeaderButtonText: { color:'#FFFFFF', fontWeight:'800',fontSize:12 },
+  invoiceDraft: { gap:10, paddingBottom:10 },
+  invoiceContext: { flexDirection:'row-reverse', alignItems:'stretch', backgroundColor:'#FFFFFF', borderWidth:1,borderColor:'#D8E0EB',borderRadius:13,overflow:'hidden' },
+  contextCell: {flex:1,minWidth:0,padding:10,justifyContent:'center',minHeight:54},
+  contextCustomer: {borderRightColor:'#D8E0EB',borderRightWidth:1,backgroundColor:'#F7FAFF'},
+  contextLabel: {color:'#718096',fontSize:11,textAlign:'right',fontWeight:'700'},
+  contextValue: {color:'#17344F',fontSize:13,fontWeight:'900',textAlign:'right',marginTop:4},
+  cartPanel: {backgroundColor:'#FFFFFF',borderWidth:1,borderColor:'#E0E7EF',borderRadius:14,padding:12,marginTop:2},
+  barcodeButton: {minHeight:48,minWidth:55,backgroundColor:'#246BFD',borderRadius:10,alignItems:'center',justifyContent:'center',flexShrink:0},
+  barcodeText:{color:'#FFFFFF',fontSize:24,lineHeight:25,fontWeight:'900'},
+  barcodeCaption:{color:'#FFFFFF',fontSize:10,fontWeight:'800'},
+  invoiceSectionTitle:{color:'#17344F',fontSize:16,fontWeight:'900',textAlign:'right',marginTop:6},
+  cartEmpty:{padding:22,alignItems:'center',backgroundColor:'#FFFFFF',borderRadius:14,borderWidth:1,borderColor:'#D8E0EB'},
+  cartEmptyTitle:{fontSize:16,fontWeight:'900',color:'#17344F',textAlign:'center'},
+  cartLine:{backgroundColor:'#FFFFFF',borderWidth:1,borderColor:'#D8E0EB',borderRadius:14,padding:11,gap:8},
+  cartLineTop:{flexDirection:'row-reverse',flexWrap:'wrap',alignItems:'center',gap:7},
+  cartLineInfo:{flex:1,flexShrink:1,minWidth:100},
+  cartLineName:{color:'#17344F',fontSize:15,fontWeight:'900',textAlign:'right'},
+  cartLineTotalBox:{alignItems:'flex-start',gap:5,flexShrink:0,maxWidth:'100%'},
+  cartLineTotal:{color:'#246BFD',fontSize:15,fontWeight:'900',textAlign:'left'},
+  cartStepButton:{width:39,minHeight:42,backgroundColor:'#E8F0FF',borderRadius:9,alignItems:'center',justifyContent:'center'},
+  cartStepText:{color:'#246BFD',fontSize:21,fontWeight:'900'},
+  cartQuantityInput:{width:47,minHeight:42,borderRadius:8,borderWidth:1,borderColor:'#D8E0EB',textAlign:'center',fontSize:16,fontWeight:'800',color:'#14213D',backgroundColor:'#F6F8FC'},
+  cartLineActions:{flexDirection:'row-reverse',justifyContent:'space-between',alignItems:'center',flexWrap:'wrap',gap:8},
+  cartSmallAction:{minHeight:36,justifyContent:'center',borderRadius:8,paddingHorizontal:7},
+  cartSmallText:{color:'#246BFD',fontWeight:'800',fontSize:13},
+  cartDeleteText:{color:'#B3261E',fontWeight:'800',fontSize:12},
+  cartLineDetails:{borderTopColor:'#E3EBF5',borderTopWidth:1,paddingTop:6},
+  cartOptionRow:{flexDirection:'row-reverse',alignItems:'center',gap:10,padding:12,borderRadius:13,backgroundColor:'#FFFFFF',borderWidth:1,borderColor:'#D8E0EB'},
+  checkoutOverlay:{flex:1,justifyContent:'flex-end',alignItems:'center',backgroundColor:'rgba(15,27,42,0.42)'},
+  sheetBackdrop:{position:'absolute',top:0,bottom:0,left:0,right:0},
+  checkoutSheet:{width:'100%',maxWidth:620,height:'86%',maxHeight:'96%',backgroundColor:'#FFFFFF',borderTopLeftRadius:24,borderTopRightRadius:24,paddingHorizontal:16,paddingTop:10,paddingBottom:16,gap:8},
+  sheetHandle:{alignSelf:'center',width:60,height:5,borderRadius:5,backgroundColor:'#CED9E6'},
+  checkoutAmount:{color:'#12805C',fontWeight:'900',fontSize:24,textAlign:'right'},
+  checkoutTitle:{fontSize:20,fontWeight:'900',color:'#17344F',textAlign:'right'},
+  checkoutProblem:{color:'#9A4E13',backgroundColor:'#FFF2DB',borderRadius:9,padding:8,textAlign:'right',fontSize:12,lineHeight:19},
+  checkoutConfirmText:{color:'#FFFFFF',fontSize:17,fontWeight:'900',textAlign:'center'},
+  checkoutConfirm:{backgroundColor:'#16A878',padding:15,minHeight:51,borderRadius:12,alignItems:'center',justifyContent:'center',marginTop:16},
+
   safe: { flex: 1, width: '100%', maxWidth: '100%', overflow: 'hidden', backgroundColor: '#F6F8FC' },
   fixedCommands: { width: '100%', maxWidth: 960, alignSelf: 'center', paddingHorizontal: 14, paddingBottom: 4, backgroundColor: '#EEF2F8' },
   content: {
@@ -1670,6 +1853,8 @@ const styles = StyleSheet.create({
     width: 52, height: 52, borderRadius: 12,
     backgroundColor: '#EEF2F8', alignSelf: 'flex-end', marginBottom: 6,
   },
+  stockAlertOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', alignItems: 'center', justifyContent: 'center', padding: 18 },
+  stockAlertPanel: { width: '100%', maxWidth: 430, borderRadius: 16, padding: 18, backgroundColor: '#FFF8EC', gap: 8 },
   stockWarning: {
     backgroundColor: '#FFF3E0', borderColor: '#EF9847', borderWidth: 1,
     borderRadius: 12, padding: 14, marginTop: 16,

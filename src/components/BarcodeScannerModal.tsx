@@ -1,5 +1,4 @@
-import { useRef } from 'react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { CameraView, useCameraPermissions, type BarcodeScanningResult } from 'expo-camera';
 
@@ -18,16 +17,17 @@ export function BarcodeScannerModal({
   const [manual, setManual] = useState('');
   const handledRef = useRef(false);
 
-  const handleScanned = (result: BarcodeScanningResult) => {
-    if (handledRef.current) return;
-    const value = result.data?.trim();
+  const handleValue = (raw: string) => {
+    if (handledRef.current || !visible) return;
+    const value = raw?.trim();
     if (!value) return;
     handledRef.current = true;
     onScanned(value);
   };
 
+  const handleScanned = (result: BarcodeScanningResult) => handleValue(result.data);
   const close = () => {
-    handledRef.current = false;
+    handledRef.current = true;
     onClose();
   };
 
@@ -56,10 +56,10 @@ export function BarcodeScannerModal({
         )}
         <View style={styles.manualRow}>
           <TextInput accessibilityLabel="إدخال الباركود يدوياً" value={manual} onChangeText={setManual}
-            placeholder="أو اكتب الباركود يدوياً" placeholderTextColor="#718096" keyboardType="number-pad"
+            placeholder="أو اكتب الباركود يدوياً" placeholderTextColor="#718096" autoCapitalize="none" autoCorrect={false} keyboardType="default"
             style={styles.manualInput} />
           <Pressable accessibilityRole="button" style={styles.button}
-            onPress={() => { const v = manual.trim(); if (v) { setManual(''); onScanned(v); } }}>
+            onPress={() => handleValue(manual)}>
             <Text style={styles.buttonText}>بحث</Text>
           </Pressable>
         </View>

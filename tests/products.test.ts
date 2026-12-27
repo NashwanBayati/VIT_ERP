@@ -3,7 +3,7 @@ import test from 'node:test';
 import { deleteApp, initializeApp } from 'firebase/app';
 import { connectFirestoreEmulator, doc, getDoc, getFirestore, serverTimestamp, setDoc, terminate, updateDoc } from 'firebase/firestore';
 import { createProductRepository } from '../src/products/repository';
-import { emptyProduct, validateProduct } from '../src/products/productModel';
+import { emptyProduct, validateProduct, validateOpeningStock } from '../src/products/productModel';
 
 test('only name and unit are required, amounts are optional non-negative integers', () => {
   const form = { ...emptyProduct(), name: 'منتج', unit: 'قطعة' };
@@ -12,6 +12,18 @@ test('only name and unit are required, amounts are optional non-negative integer
   assert.throws(() => validateProduct({ ...form, unit: '' }));
   assert.throws(() => validateProduct({ ...form, purchasePrice: '-1' }));
   assert.throws(() => validateProduct({ ...form, minimumStock: '1.5' }));
+});
+
+test('opening stock is optional; valid positive Arabic digits only, active goods only', () => {
+  const product = { ...emptyProduct(), name: 'Rice', unit: 'bag' };
+  assert.equal(validateOpeningStock(product), undefined);
+  assert.equal(validateOpeningStock(product, { warehouseId: '', quantity: '' }), undefined);
+  assert.deepEqual(validateOpeningStock(product, { warehouseId: 'w1', quantity: '١٢' }), { warehouseId: 'w1', quantity: 12 });
+  for (const draft of [{ warehouseId: 'w1', quantity: '' }, { warehouseId: 'w1', quantity: '0' }, { warehouseId: 'w1', quantity: '-1' }, { warehouseId: 'w1', quantity: '1.5' }, { warehouseId: '../other', quantity: '1' }]) {
+    assert.throws(() => validateOpeningStock(product, draft));
+  }
+  assert.throws(() => validateOpeningStock({ ...product, itemType: 'service' }, { warehouseId: 'w1', quantity: '1' }));
+  assert.throws(() => validateOpeningStock({ ...product, status: 'inactive' }, { warehouseId: 'w1', quantity: '1' }));
 });
 
 test('product creation allocates unique company numbers and protects relations', async (t) => {
@@ -81,4 +93,29 @@ test('product creation allocates unique company numbers and protects relations',
   const boundaryId = await repo.create('number-boundary', { ...input, categoryId: '' }, 'product-admin');
   const boundary = (await getDoc(doc(db, 'companies', 'number-boundary', 'products', boundaryId))).data();
   assert.equal(boundary?.sku, '1000');
+  await seed('companies/product-shop/warehouses/active-warehouse', { status: { stringValue: 'active' }, name: { stringValue: 'Main store' } });
+  await seed('companies/product-shop/warehouses/inactive-warehouse', { status: { stringValue: 'inactive' } });
+  const productId = repo.newProductId('product-shop');
+  const opening = { warehouseId: 'active-warehouse', quantity: '١٢' };
+  const creation = { productId, openingStock: opening };
+  // Two simultaneous saves/transaction retries must produce one product and one balance.
+  assert.deepEqual(await Promise.all([
+    repo.create('product-shop', input, 'product-admin', creation),
+    repo.create('product-shop', input, 'product-admin', creation)
+  ]), [productId, productId]);
+  const stockRef = doc(db, 'companies', 'product-shop', 'warehouseStock', `active-warehouse_${productId}`);
+  const movementRef = doc(db, 'companies', 'product-shop', 'inventoryMovements', `opening_${productId}`);
+  assert.equal((await getDoc(stockRef)).data()?.quantity, 12);
+  assert.equal((await getDoc(movementRef)).data()?.quantity, 12);
+  assert.equal((await getDoc(movementRef)).data()?.type, 'adjustment');
+  await repo.update('product-shop', productId, { ...input, salePrice: '555' }, 'product-admin');
+  assert.equal((await getDoc(stockRef)).data()?.quantity, 12);
+  for (const warehouseId of ['missing-warehouse', 'inactive-warehouse']) {
+    const rejectedId = repo.newProductId('product-shop');
+    await assert.rejects(repo.create('product-shop', input, 'product-admin', {
+      productId: rejectedId, openingStock: { warehouseId, quantity: '1' }
+    }));
+    assert.equal((await getDoc(doc(db, 'companies', 'product-shop', 'products', rejectedId))).exists(), false);
+  }
+
 });

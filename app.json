@@ -12,6 +12,7 @@
       "googleServicesFile": "./google-services.json",
       "package": "com.vit.erp",
       "predictiveBackGestureEnabled": false,
+      "softwareKeyboardLayoutMode": "resize",
       "versionCode": 114
     },
     "experiments": {

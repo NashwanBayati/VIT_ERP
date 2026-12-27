@@ -77,3 +77,39 @@ test('cursor pagination returns records beyond old limits and refuses a repeatin
   assert.equal(calculatePeriodProfit(all, 1000, now, 'month').income, 2_050_000);
   await assert.rejects(collectPages(async () => ({ records: [1], nextId: 'stuck' })), /pagination/);
 });
+
+import { isLowStock, lowStockWarningText, saleLowStockWarning, warehouseLowStockWarnings } from '../src/sales/lowStock.ts';
+const shoeLine = {productId: 'nike', productName: 'حذاء نايك', warehouseId: 'shop', available: 3, quantity: 2, isService: false};
+
+test('committed sale stock warning reports Nike remaining one, exact warehouse and threshold', () => {
+  const alert = saleLowStockWarning(shoeLine, 2);
+  assert.deepEqual(alert, {productId:'nike', productName:'حذاء نايك', warehouseId:'shop', remaining:1, minimum:2});
+  assert.equal(lowStockWarningText(alert, 'المخزن الرئيسي'), '«حذاء نايك» — المتبقي 1، الحد الأدنى 2، المخزن: المخزن الرئيسي');
+});
+
+test('inclusive low stock threshold, no warning for sufficient stock or services, out of stock still warns', () => {
+  assert.equal(saleLowStockWarning({...shoeLine, available: 5}, 2), null);
+  assert.equal(saleLowStockWarning({...shoeLine, quantity: 1}, 2).remaining, 2);
+  assert.equal(saleLowStockWarning({...shoeLine, isService: true}, 2), null);
+  assert.equal(saleLowStockWarning(shoeLine, undefined), null);
+  assert.equal(saleLowStockWarning({...shoeLine, available: 2}, undefined).remaining, 0);
+  assert.equal(isLowStock(-1, 0), true);
+  assert.equal(isLowStock(NaN, 2), false);
+});
+
+test('current dashboard warns per warehouse despite another warehouse stock and clears after restock or return', () => {
+  const products = [
+    {id:'nike',input:{name:'حذاء نايك',status:'active',itemType:'product',minimumStock:'2'}},
+    {id:'service',input:{name:'خدمة',status:'active',itemType:'service',minimumStock:'2'}},
+    {id:'inactive',input:{name:'old',status:'inactive',itemType:'product',minimumStock:'2'}},
+  ];
+  const existing = [
+    {warehouseId:'shop',productId:'nike',quantity:1}, {warehouseId:'backup',productId:'nike',quantity:20},
+    {warehouseId:'shop',productId:'service',quantity:0}, {warehouseId:'shop',productId:'inactive',quantity:0},
+    {warehouseId:'closed',productId:'nike',quantity:0},
+  ];
+  const active = new Set(['shop','backup']);
+  assert.deepEqual(warehouseLowStockWarnings(existing,products,active), [saleLowStockWarning(shoeLine,2)]);
+  assert.deepEqual(warehouseLowStockWarnings(existing.map(r=>r.warehouseId==='shop'&&r.productId==='nike'? {...r,quantity:3}:r),products,active), []);
+  assert.deepEqual(warehouseLowStockWarnings([],products,active), []); // no phantom zero entries for unused warehouses
+});

@@ -1,10 +1,11 @@
+import { keyboardScrollProps } from '../components/KeyboardViewport';
 import { useEffect, useRef, useState, type ComponentRef } from 'react';
 import { ActivityIndicator, FlatList, Image, Pressable, SafeAreaView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
 import * as ImagePicker from 'expo-image-picker';
-import { useCompanySession } from '../session/CompanySession';
+import { useCompanySession, isCompanyAdmin } from '../session/CompanySession';
 import { masterDataRepository } from '../masterData/repository';
-import { emptyProduct, ProductValidationError, validateProduct, type ProductInput } from './productModel';
+import { emptyProduct, ProductValidationError, validateProduct, validateOpeningStock, type OpeningStockDraft, type ProductInput } from './productModel';
 import { deleteProductImage, loadProductImage, uploadProductImage } from './productImages';
 import { productRepository, type CategoryRecord, type ProductRecord } from './repository';
 import { matchesSearch } from '../searchText';
@@ -65,7 +66,12 @@ export function ProductScreen() {
 }
 
 function CompanyProductScreen() {
-  const { companyId, user } = useCompanySession();
+  const session = useCompanySession();
+  const { companyId, user } = session;
+  const canOpenStock = isCompanyAdmin(session) || session.permissions.inventory;
+  const [openingStock, setOpeningStock] = useState<OpeningStockDraft>({ warehouseId: '', quantity: '' });
+  const newProductId = useRef<string | null>(null);
+  const saveLock = useRef(false);
   const [records, setRecords] = useState<ProductRecord[]>([]);
   const [categories, setCategories] = useState<CategoryRecord[]>([]);
   const [nextId, setNextId] = useState<string | null>(null);
@@ -119,6 +125,7 @@ function CompanyProductScreen() {
     // Handle the external route event once, without overriding an active form.
     const timer = setTimeout(() => {
       handledAction.current = key;
+      newProductId.current = null; setOpeningStock({ warehouseId: '', quantity: '' });
       setEditing(null); setForm(emptyProduct()); setSelectedImage(null);
       setRemoveImage(false); setMessage(null);
     }, 0);
@@ -161,7 +168,8 @@ function CompanyProductScreen() {
   };
   const save = async (formOverride?: ProductInput) => {
     const activeForm = formOverride ?? form;
-    if (!activeForm || !canEdit || !PRODUCT_WRITES_ENABLED || saving) return;
+    if (!activeForm || !canEdit || !PRODUCT_WRITES_ENABLED || saving || saveLock.current) return;
+    saveLock.current = true;
     setSaving(true); setMessage(null);
     let product = editing;
     try {
@@ -169,7 +177,18 @@ function CompanyProductScreen() {
       const repo = productRepository();
       if (product) await repo.update(companyId, product.id, activeForm, user.uid);
       else {
-        product = { id: await repo.create(companyId, activeForm, user.uid) };
+        const opening = canOpenStock && activeForm.itemType === 'product' && activeForm.status === 'active'
+          ? openingStock : undefined;
+        validateOpeningStock(activeForm, opening);
+        const id = newProductId.current ?? repo.newProductId(companyId);
+        newProductId.current = id;
+        product = { id: await repo.create(companyId, activeForm, user.uid, { productId: id, openingStock: opening }) };
+        // Refresh stock even if the image step fails. Product and opening stock
+        // were both confirmed, so subsequent edits must not add stock.
+        const balances = await repo.stockAndWarehouses(companyId, product.id).catch(() => null);
+        if (mounted.current && balances) {
+          setStock(balances.stock); setWarehouses(balances.warehouses);
+        }
         if (mounted.current) setEditing(product);
       }
       if (selectedImage || (removeImage && product.imageId)) {
@@ -200,10 +219,11 @@ function CompanyProductScreen() {
       const savedId = product.id;
       const confirmed = await repo.getById(companyId, savedId).catch(() => null);
       if (mounted.current) {
+        newProductId.current = null; setOpeningStock({ warehouseId: '', quantity: '' });
         setForm(null); setEditing(null); setSelectedImage(null); setRemoveImage(false); setSearch('');
         if (confirmed) {
           setRecords(current => upsertVisibleRecord(current, confirmed));
-          workspace.open(savedId); setMessage(activeForm.barcode ? `تم حفظ الباركود ${activeForm.barcode} تلقائياً مع المنتج.` : 'تم الحفظ وعرض السجل المحدد.');
+          workspace.open(savedId); setMessage(confirmed.input.barcode ? `تم حفظ الباركود ${confirmed.input.barcode} تلقائياً مع المنتج.` : 'تم الحفظ وعرض السجل المحدد.');
         } else {
           setRecords(current => current.filter(row => row.id !== savedId));
           workspace.clear(); setMessage('تم الحفظ، لكن تعذر التحقق من المنتج. أعد فتح القائمة ولا تكرر الإنشاء.');
@@ -217,9 +237,10 @@ function CompanyProductScreen() {
           : 'تحقق من الاتصال والصلاحية أو أعد تحميل الصفحة إذا عُدّلت الصورة من جهاز آخر.';
         setMessage(`${product ? 'قد تكون بيانات المنتج حُفظت. ' : ''}${detail}`);
       }
-    } finally { if (mounted.current) setSaving(false); }
+    } finally { saveLock.current = false; if (mounted.current) setSaving(false); }
   };
   const startEditing = (record?: ProductRecord) => {
+    newProductId.current = null; setOpeningStock({ warehouseId: '', quantity: '' });
     if (record) workspace.open(record.id); else workspace.clear();
     setEditing(record ? { id: record.id, imageId: record.imageId } : null);
     setForm(record ? { ...record.input } : emptyProduct());
@@ -277,7 +298,7 @@ function CompanyProductScreen() {
           <View style={styles.options}>
             <Button label="منتج يخصم مخزون" onPress={() => setForm({ ...form, itemType: 'product' })}
               disabled={saving} secondary={form.itemType !== 'product'} />
-            <Button label="خدمة بدون مخزون" onPress={() => setForm({ ...form, itemType: 'service' })}
+            <Button label="خدمة بدون مخزون" onPress={() => { setOpeningStock({ warehouseId: '', quantity: '' }); setForm({ ...form, itemType: 'service' }); }}
               disabled={saving} secondary={form.itemType !== 'service'} />
           </View>
           <Text style={styles.muted}>{form.itemType === 'service'
@@ -295,6 +316,26 @@ function CompanyProductScreen() {
               )}
             </View>
           ))}
+          {!editing && canOpenStock && form.itemType === 'product' && form.status === 'active' && (
+            <View>
+              <Text style={styles.label}>المخزن والرصيد الأولي (اختياري)</Text>
+              <Text style={styles.muted}>اختر المخزن وأدخل الكمية الموجودة فعلياً. سيُحفظ الرصيد مع المنتج مرة واحدة.</Text>
+              <View style={styles.options}>
+                <Button label="بدون رصيد أولي" onPress={() => setOpeningStock({ warehouseId: '', quantity: '' })}
+                  disabled={saving} secondary={!!openingStock.warehouseId} />
+                {warehouses.map(warehouse => <Button key={warehouse.id} label={warehouse.name}
+                  onPress={() => setOpeningStock(current => ({ ...current, warehouseId: warehouse.id }))}
+                  disabled={saving} secondary={openingStock.warehouseId !== warehouse.id} />)}
+              </View>
+              {!warehouses.length && <Text style={styles.muted}>لا يوجد مخزن نشط متاح حالياً. يمكنك حفظ المنتج بدون رصيد وإدخال الكمية لاحقاً.</Text>}
+              {!!openingStock.warehouseId && <>
+                <Text style={styles.label}>الكمية الأولية *</Text>
+                <TextInput accessibilityLabel="الكمية الأولية" value={openingStock.quantity}
+                  onChangeText={quantity => setOpeningStock(current => ({ ...current, quantity }))}
+                  editable={!saving} keyboardType="number-pad" style={styles.input} />
+              </>}
+            </View>
+          )}
           <Text style={styles.label}>التصنيف (اختياري)</Text>
           <View style={styles.options}>
             <Button label="بدون تصنيف" onPress={() => setForm({ ...form, categoryId: '' })} disabled={saving} secondary={form.categoryId !== ''} />
@@ -309,14 +350,14 @@ function CompanyProductScreen() {
           <Button label="اختيار صورة" onPress={() => void pickImage()} disabled={saving} secondary />
           {(selectedImage || (editing?.imageId && !removeImage)) && <Button label="إزالة الصورة" onPress={() => { setSelectedImage(null); setRemoveImage(true); }} disabled={saving} secondary />}
           <Button label={`الحالة: ${form.status === 'active' ? 'نشط' : 'غير نشط'} (تغيير)`}
-            onPress={() => setForm({ ...form, status: form.status === 'active' ? 'inactive' : 'active' })} disabled={saving} secondary />
+            onPress={() => { if (form.status === 'active') setOpeningStock({ warehouseId: '', quantity: '' }); setForm({ ...form, status: form.status === 'active' ? 'inactive' : 'active' }); }} disabled={saving} secondary />
           <Text style={styles.muted}>آخر محرر يُسجّل تلقائياً.</Text>
           <Button label={saving ? 'جارٍ الحفظ...' : 'حفظ'} onPress={() => void save()} disabled={saving} />
-          <Button label="إلغاء" onPress={() => { setForm(null); setEditing(null); setMessage(null); if (!currentRecord) workspace.list(); }} disabled={saving} secondary />
+          <Button label="إلغاء" onPress={() => { newProductId.current = null; setOpeningStock({ warehouseId: '', quantity: '' }); setForm(null); setEditing(null); setMessage(null); if (!currentRecord) workspace.list(); }} disabled={saving} secondary />
         </View>
       )}
-      <BarcodeScannerModal
-        visible={scannerOpen}
+      {scannerOpen && <BarcodeScannerModal
+        visible
         onClose={() => setScannerOpen(false)}
         onScanned={(value) => {
           setScannerOpen(false);
@@ -330,7 +371,7 @@ function CompanyProductScreen() {
             setMessage(`تم مسح الباركود ${value} وتعبئته تلقائياً. أكمل اسم المنتج وسعره ثم احفظ، وسيُحفظ الباركود معه في Firebase.`);
           }
         }}
-      />
+      />}
       {message && <Text accessibilityRole="alert" style={message.startsWith('تم الحفظ وعرض') ? styles.success : styles.error}>{message}</Text>}
       {state === 'loading' && <ActivityIndicator style={styles.loading} color="#246BFD" />}
       {state === 'error' && <View style={styles.card}><Text style={styles.error}>تعذر تحميل المنتجات أو التصنيفات. تحقق من الاتصال والصلاحيات.</Text><Button label="إعادة المحاولة" onPress={refresh} secondary /></View>}
@@ -355,7 +396,7 @@ function CompanyProductScreen() {
       </>}
     </>
   );
-  useWorkspaceDraftGuard(!!form, saving, () => { setForm(null); setEditing(null); setSelectedImage(null); setRemoveImage(false); setMessage(null); workspace.list(); });
+  useWorkspaceDraftGuard(!!form, saving, () => { newProductId.current = null; setOpeningStock({ warehouseId: '', quantity: '' }); setForm(null); setEditing(null); setSelectedImage(null); setRemoveImage(false); setMessage(null); workspace.list(); });
   return (
     <SafeAreaView style={styles.safe}>
       <View style={styles.fixedCommands}>
@@ -378,7 +419,7 @@ function CompanyProductScreen() {
       </View>
       <FlatList ref={listRef} contentContainerStyle={styles.content}
         data={tab === 'details' && currentRecord && !form ? [currentRecord] : []}
-        keyExtractor={item => item.id} keyboardShouldPersistTaps="handled" ListHeaderComponent={header}
+        keyExtractor={item => item.id} {...keyboardScrollProps} ListHeaderComponent={header}
         renderItem={({ item }) => <>
           <SelectedRecord title={item.input.name} subtitle={item.sku}
             index={workspace.index} total={scopedRecords.length} onMove={workspace.move} busy={saving} />

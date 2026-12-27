@@ -3,6 +3,7 @@ import { getFirebaseDb } from '../firebase';
 import { masterDataRepository } from '../masterData/repository';
 import { productRepository } from '../products/repository';
 import { resolveItemType } from '../products/productModel';
+import { saleLowStockWarning, type LowStockWarning } from './lowStock';
 import { baghdadDateKey, parseBaghdadDate, collectPages, snapshotUnitCost } from '../finance/reporting';
 import { normalizePermissions, type Permissions } from '../company/permissions';
 import {
@@ -67,7 +68,7 @@ export type RecentSale = {
   createdAt?: Date;
 };
 
-export type SavedInvoice = RecentSale & { queuedOffline?: boolean };
+export type SavedInvoice = RecentSale & { queuedOffline?: boolean; lowStockWarnings?: LowStockWarning[] };
 
 export type PendingSale = {
   id: string;
@@ -673,6 +674,12 @@ export function createSalesRepository(db: Firestore) {
           note: note || undefined,
           itemCount: saleItems.length,
           status: 'posted',
+          // This is a return value only, never persisted to the invoice or
+          // emitted before runTransaction confirms a successful commit.
+          lowStockWarnings: saleItems.flatMap((item, index) => {
+            const warning = saleLowStockWarning(item, products[index].data()?.minimumStock);
+            return warning ? [warning] : [];
+          }),
           createdAt: new Date(),
         };
       });

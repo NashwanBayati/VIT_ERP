@@ -159,16 +159,17 @@ function CompanyProductScreen() {
     } catch { if (mounted.current) setMessage('تعذر إضافة التصنيف. تحقق من الاسم والاتصال والصلاحية.'); }
     finally { if (mounted.current) setSaving(false); }
   };
-  const save = async () => {
-    if (!form || !canEdit || !PRODUCT_WRITES_ENABLED || saving) return;
+  const save = async (formOverride?: ProductInput) => {
+    const activeForm = formOverride ?? form;
+    if (!activeForm || !canEdit || !PRODUCT_WRITES_ENABLED || saving) return;
     setSaving(true); setMessage(null);
     let product = editing;
     try {
-      validateProduct(form);
+      validateProduct(activeForm);
       const repo = productRepository();
-      if (product) await repo.update(companyId, product.id, form, user.uid);
+      if (product) await repo.update(companyId, product.id, activeForm, user.uid);
       else {
-        product = { id: await repo.create(companyId, form, user.uid) };
+        product = { id: await repo.create(companyId, activeForm, user.uid) };
         if (mounted.current) setEditing(product);
       }
       if (selectedImage || (removeImage && product.imageId)) {
@@ -202,7 +203,7 @@ function CompanyProductScreen() {
         setForm(null); setEditing(null); setSelectedImage(null); setRemoveImage(false); setSearch('');
         if (confirmed) {
           setRecords(current => upsertVisibleRecord(current, confirmed));
-          workspace.open(savedId); setMessage('تم الحفظ وعرض السجل المحدد.');
+          workspace.open(savedId); setMessage(activeForm.barcode ? `تم حفظ الباركود ${activeForm.barcode} تلقائياً مع المنتج.` : 'تم الحفظ وعرض السجل المحدد.');
         } else {
           setRecords(current => current.filter(row => row.id !== savedId));
           workspace.clear(); setMessage('تم الحفظ، لكن تعذر التحقق من المنتج. أعد فتح القائمة ولا تكرر الإنشاء.');
@@ -319,7 +320,15 @@ function CompanyProductScreen() {
         onClose={() => setScannerOpen(false)}
         onScanned={(value) => {
           setScannerOpen(false);
-          setForm((current) => current && { ...current, barcode: value });
+          if (!form) return;
+          const nextForm = { ...form, barcode: value };
+          setForm(nextForm);
+          if (editing) {
+            // Existing product: persist the scanned barcode immediately.
+            void save(nextForm);
+          } else {
+            setMessage(`تم مسح الباركود ${value} وتعبئته تلقائياً. أكمل اسم المنتج وسعره ثم احفظ، وسيُحفظ الباركود معه في Firebase.`);
+          }
         }}
       />
       {message && <Text accessibilityRole="alert" style={message.startsWith('تم الحفظ وعرض') ? styles.success : styles.error}>{message}</Text>}

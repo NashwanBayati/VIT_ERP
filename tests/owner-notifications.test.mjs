@@ -34,3 +34,15 @@ test('margin advice requires complete historical unit cost; no fabricated profit
  assert.equal(negativeInvoiceMargin('s','shopA',negative,now)?.loss,20);
  for(const changed of [{status:'returned'},{companyId:'shopB'},{items:[{quantity:2}]},{items:[{unitCost:40,quantity:2}]}]) assert.equal(negativeInvoiceMargin('s','shopA',{...negative,...changed},now),null);
 });
+
+test('deficit alerts include actual quantity, are visible for own sales, and preserve returned status',()=>{
+ const shortage={...sale,items:[{productName:'حذاء نايك',itemType:'product',quantity:3,stockBefore:1,stockAfter:-2,stockOverride:true}]};
+ const e=activityFromRecord('sales','s1','shopA','workerA',shortage,now);
+ assert.equal(e.title,'⚠️ بيع رغم نقص الجرد');
+ assert.match(e.description,/حذاء نايك · نقص الجرد 2/);
+ assert.equal(activityFromRecord('stockDeficits','s1','shopA','workerA',shortage,now).id,e.id);
+ assert.equal(activityFromRecord('stockDeficits','s1','shopA','owner',sale,now),null);
+ assert.equal(activityFromRecord('sales','s1','shopB','owner',shortage,now),null);
+ assert.match(activityFromRecord('sales','s1','shopA','owner',{...shortage,status:'returned'},now).description,/مرتجعة حالياً/);
+ assert.equal(activityFromRecord('sales','s1','shopA','workerA',{...shortage,items:[{...shortage.items[0],stockAfter:-444}]},now),null);
+});

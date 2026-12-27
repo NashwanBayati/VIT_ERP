@@ -10,7 +10,7 @@ import { ACTIVITY_SOURCES, activityStorageKey, markReadIds, parseReadIds, type A
 import { subscribeOwnerActivity, subscribeDebtReminders, type FeedState, type DebtFeed } from './ownerActivityFeed';
 
 const ACTIVITY_ROUTES: Record<ActivitySource, string> = {
-  sales: '/sales?view=invoices', products: '/master-data/products', customers: '/master-data/customers',
+  sales: '/sales?view=invoices', stockDeficits: '/sales?view=invoices', products: '/master-data/products', customers: '/master-data/customers',
   payments: '/debts', inventoryMovements: '/sales?view=stock', expenses: '/expenses',
 };
 const TIPS = [
@@ -22,7 +22,7 @@ const TIPS = [
 
 export function OwnerNotificationCenter({ dark = false }: { dark?: boolean }) {
   const session = useCompanySession();
-  if (session.role !== 'owner') return null;
+  if (session.role !== 'owner' && session.role !== 'admin') return null;
   return <Center key={activityStorageKey(session.companyId, session.user.uid)} session={session} dark={dark} />;
 }
 function Center({ session, dark }: { session: CompanySession; dark: boolean }) {
@@ -52,7 +52,7 @@ function Center({ session, dark }: { session: CompanySession; dark: boolean }) {
     }).catch(() => undefined);
     return () => { active = false; stop(); stopDebt(); };
   }, [session.companyId, session.user.uid, key]);
-  const events = ACTIVITY_SOURCES.flatMap(source => feeds[source]?.events ?? [])
+  const events = [...new Map(ACTIVITY_SOURCES.flatMap(source => feeds[source]?.events ?? []).map(event => [event.id,event])).values()]
     .filter(event => event.date >= now - 7 * 86400000)
     .sort((a,b) => b.date - a.date);
   const loading = ACTIVITY_SOURCES.some(source => !feeds[source] || feeds[source]?.status === 'loading');
@@ -85,7 +85,7 @@ function Center({ session, dark }: { session: CompanySession; dark: boolean }) {
             <Pressable accessibilityRole="button" accessibilityLabel="إغلاق الإشعارات" onPress={() => setOpen(false)} style={styles.action}><Text style={styles.actionText}>إغلاق ✕</Text></Pressable>
           </View>
           <ScrollView style={{flex:1,minHeight:0}} contentContainerStyle={{paddingBottom:12}} keyboardShouldPersistTaps="handled">
-            <Text style={styles.subtitle}>آخر نشاط مسجل للأعضاء الآخرين — آخر ٧ أيام</Text>
+            <Text style={styles.subtitle}>آخر نشاط العاملين وتنبيهات نقص الجرد — آخر ٧ أيام</Text>
             <Text style={styles.caption}>عرض حديث محدود، وليس سجل تدقيق كامل. الإشعارات تتحدث داخل التطبيق حين يكون متصلاً.</Text>
             <Pressable disabled={!unread} accessibilityRole="button" onPress={markAll} style={[styles.action, !unread && {opacity:.5}]}>
               <Text style={styles.actionText}>تحديد المعروض كمقروء ({unread})</Text>
@@ -100,7 +100,7 @@ function Center({ session, dark }: { session: CompanySession; dark: boolean }) {
                 onPress={() => {setOpen(false); requestWorkspaceNavigation(() => router.navigate(ACTIVITY_ROUTES[event.source] as never));}}>
                 <Text style={styles.eventTitle}>{!isRead ? '● ' : ''}{event.title}</Text>
                 <Text style={styles.detail}>{event.description}</Text>
-                <Text style={styles.caption}>بواسطة: {Object.prototype.hasOwnProperty.call(names,event.actor) ? names[event.actor] : 'عضو آخر'}
+                <Text style={styles.caption}>بواسطة: {Object.prototype.hasOwnProperty.call(names,event.actor) ? names[event.actor] : event.actor === session.user.uid ? 'أنت' : 'عضو آخر'}
                   {' · '}{new Date(event.date).toLocaleString('ar-IQ-u-nu-latn',{timeZone:'Asia/Baghdad'})}</Text>
               </Pressable>;
             })}

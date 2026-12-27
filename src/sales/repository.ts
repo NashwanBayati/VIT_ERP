@@ -39,6 +39,8 @@ export type InvoiceItem = {
   unitPrice: number;
   // Historical purchase price at posting, never reconstructed from today's catalog.
   unitCost?: number;
+  stockBefore?: number;
+  stockAfter?: number;
   discount: number;
   total: number;
 };
@@ -117,7 +119,7 @@ export type CreateSaleInput = {
   invoiceDate?: Date;
   paymentMethod?: PaymentMethod;
   note?: string;
-  // Owner/admin approved selling beyond available stock (negative stock).
+  // Legacy offline drafts may contain this flag; deficit sales now proceed automatically.
   allowStockOverride?: boolean;
 };
 
@@ -268,6 +270,7 @@ export function createSalesRepository(db: Firestore) {
               quantity: row.quantity,
               unitPrice: row.unitPrice,
               ...(isNonNegativeInteger(row.unitCost) ? { unitCost: row.unitCost } : {}),
+              ...(typeof row.stockBefore === 'number' && Number.isSafeInteger(row.stockBefore) && typeof row.stockAfter === 'number' && Number.isSafeInteger(row.stockAfter) && row.stockAfter < 0 ? { stockBefore: row.stockBefore, stockAfter: row.stockAfter } : {}),
               discount: isNonNegativeInteger(row.discount) ? row.discount : 0,
               total: row.total,
               warehouseId: typeof row.warehouseId === 'string' ? row.warehouseId : undefined,
@@ -356,7 +359,7 @@ export function createSalesRepository(db: Firestore) {
           throw new SalesValidationError('الخدمات بدون مخزون ولا يمكن إدخال كمية لها.');
         }
         const current = stock.exists() ? stock.data().quantity : 0;
-        if (!isNonNegativeInteger(current)) throw new Error('Invalid stock balance');
+        if (typeof current !== 'number' || !Number.isSafeInteger(current)) throw new Error('Invalid stock balance');
         const next = current + input.quantity;
         if (!Number.isSafeInteger(next)) throw new SalesValidationError('الكمية كبيرة جداً.');
         transaction.set(stockRef, {
@@ -486,6 +489,8 @@ export function createSalesRepository(db: Firestore) {
       const saleRef = fixedSaleId
         ? doc(db, ...company(companyId), 'sales', fixedSaleId)
         : doc(collection(db, ...company(companyId), 'sales'));
+      const extraWarehouseIds = [...new Set(items.map(item => item.warehouseId || input.warehouseId))].filter(id => id !== input.warehouseId);
+      const extraWarehouseRefs = extraWarehouseIds.map(id => doc(db, ...company(companyId), 'warehouses', id));
       const productRefs = items.map((item) => doc(db, ...company(companyId), 'products', item.productId));
       const stockRefs = items.map((item) => doc(
         db, ...company(companyId), 'warehouseStock',
@@ -501,9 +506,11 @@ export function createSalesRepository(db: Firestore) {
           transaction.get(sequenceRef),
           ...productRefs.map((ref) => transaction.get(ref)),
           ...stockRefs.map((ref) => transaction.get(ref)),
+          ...extraWarehouseRefs.map(ref => transaction.get(ref)),
         ]);
         const products = rest.slice(0, items.length);
-        const stocks = rest.slice(items.length);
+        const stocks = rest.slice(items.length, items.length * 2);
+        const lineWarehouses = new Map([[input.warehouseId, warehouse], ...extraWarehouseIds.map((id,index) => [id,rest[items.length*2+index]] as const)]);
 
         if (!canSell(...Object.values(memberAccess(member.data())) as [SalesRole, Permissions])) {
           throw new SalesValidationError('صلاحيتك لا تتيح إنشاء فواتير البيع.');
@@ -530,14 +537,13 @@ export function createSalesRepository(db: Firestore) {
           if (!(typeof available === 'number' && Number.isSafeInteger(available))) {
             throw new Error('Invalid stock balance');
           }
-          const memberRole = memberAccess(member.data()).role;
-          const overrideApproved = input.allowStockOverride === true
-            && (memberRole === 'owner' || memberRole === 'admin');
-          if (!isService && available < item.quantity && !overrideApproved) {
-            throw new StockConflictError(
-              `المخزون غير كافٍ لمنتج «${data.name}»: المتاح ${available} والمطلوب ${item.quantity}.`,
-              String(data.name), item.quantity, available,
-            );
+          const lineWarehouse = lineWarehouses.get(item.warehouseId || input.warehouseId);
+          if (!isService && (!lineWarehouse?.exists() || lineWarehouse.data()?.status !== 'active')) {
+            throw new SalesValidationError('مخزن أحد الأصناف غير متاح.');
+          }
+          const stockAfter = available - item.quantity;
+          if (!isService && !Number.isSafeInteger(stockAfter)) {
+            throw new SalesValidationError('رصيد المخزون خارج النطاق المسموح.');
           }
           const unitPrice = item.unitPrice ?? data.salePrice;
           const unitCost = snapshotUnitCost(data.purchasePrice);
@@ -551,6 +557,7 @@ export function createSalesRepository(db: Firestore) {
           return {
             productId: item.productId,
             warehouseId: item.warehouseId || input.warehouseId,
+            ...(typeof lineWarehouse?.data()?.name === 'string' ? {warehouseName: lineWarehouse.data()?.name} : {}),
             itemType: isService ? 'service' as const : 'product' as const,
             productName: data.name,
             unit: typeof data.unit === 'string' ? data.unit : '',
@@ -563,6 +570,7 @@ export function createSalesRepository(db: Firestore) {
             available,
             isService,
             stockOverride: !isService && available < item.quantity,
+            ...(!isService && stockAfter < 0 ? { stockBefore: available, stockAfter } : {}),
           };
         });
 
@@ -619,12 +627,7 @@ export function createSalesRepository(db: Firestore) {
           remainingAmount,
           paymentMethod,
           ...(note ? { note } : {}),
-          ...(saleItems.some((item) => item.stockOverride)
-            ? {
-              stockOverrideApproved: true,
-              stockOverrideBy: String(member.data()?.displayName ?? userId),
-            }
-            : {}),
+          ...(saleItems.some(item => item.stockOverride) ? { stockDeficitAt: serverTimestamp() } : {}),
           cashAmount: paidPortion,
           creditAmount: remainingAmount,
           createdBy: userId,
@@ -638,6 +641,7 @@ export function createSalesRepository(db: Firestore) {
             warehouseId: item.warehouseId,
             productId: item.productId,
             quantity: item.available - item.quantity,
+            ...(item.stockOverride ? { lastSaleId: saleRef.id, saleLineIndex: index } : {}),
             updatedAt: serverTimestamp(),
           });
           transaction.set(movementRefs[index], {
@@ -648,7 +652,7 @@ export function createSalesRepository(db: Firestore) {
             referenceId: saleRef.id,
             referenceType: 'sale',
             note: item.stockOverride
-              ? `فاتورة ${invoiceNumber} — بموافقة المالك/المدير رغم نقص المخزون`
+              ? `فاتورة ${invoiceNumber} — تم البيع رغم نقص الجرد`
               : `فاتورة ${invoiceNumber}`,
             createdBy: userId,
             createdAt: serverTimestamp(),
@@ -703,14 +707,13 @@ export function createSalesRepository(db: Firestore) {
           conflictMessage: typeof data.conflictMessage === 'string' ? data.conflictMessage : undefined,
           conflictProduct: typeof data.conflictProduct === 'string' ? data.conflictProduct : undefined,
           conflictRequested: isNonNegativeInteger(data.conflictRequested) ? data.conflictRequested : undefined,
-          conflictAvailable: isNonNegativeInteger(data.conflictAvailable) ? data.conflictAvailable : undefined,
+          conflictAvailable: typeof data.conflictAvailable === 'number' && Number.isSafeInteger(data.conflictAvailable) ? data.conflictAvailable : undefined,
         };
       }).filter((entry) => entry.status === 'pending' || entry.status === 'conflict');
     },
 
-    // Post queued offline invoices in creation order. First invoice wins the
-    // server stock; a later one that no longer fits becomes a visible
-    // conflict for the manager instead of negative stock or silent loss.
+    // Post queued offline invoices in creation order. A confirmed shortage
+    // is recorded with its actual negative balance; other errors remain visible.
     // Sale document id equals the pending id, so retries never duplicate.
     async processPending(companyId: string, userId: string): Promise<void> {
       if (browserOffline()) return;

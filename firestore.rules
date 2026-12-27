@@ -314,7 +314,7 @@ service cloud.firestore {
           'warehouseName', 'status', 'items', 'subtotal', 'discount', 'total',
           'paidAmount', 'remainingAmount', 'cashAmount', 'creditAmount', 'createdBy',
           'soldAt', 'createdAt', 'updatedAt', 'dueDate',
-          'stockOverrideApproved', 'stockOverrideBy', 'invoiceDate', 'paymentMethod', 'note'
+          'stockOverrideApproved', 'stockOverrideBy', 'invoiceDate', 'paymentMethod', 'note', 'stockDeficitAt'
         ])
         && data.keys().hasAll([
           'companyId', 'invoiceNumber', 'customerName', 'warehouseId', 'warehouseName',
@@ -358,6 +358,7 @@ service cloud.firestore {
           && optionalText(data, 'stockOverrideBy', 150)
           && get(memberPath(companyId, request.auth.uid)).data.role in ['owner', 'admin']
         ))
+        && (!('stockDeficitAt' in data) || data.stockDeficitAt == request.time)
         && data.soldAt == request.time
         && data.createdAt == request.time
         && data.updatedAt == request.time
@@ -374,17 +375,47 @@ service cloud.firestore {
     // the warehouse again in validSale); repeating exists() here for every
     // stock/movement write pushed multi-document sale transactions over
     // Firestore's document-access limit.
+    // A seller may decrease a balance below zero only as part of a newly
+    // created sale in the same company and atomic transaction. The matching
+    // invoice line records the actual before/after balance for management.
+    function validDeficitSale(companyId, data) {
+      let sale = getAfter(/databases/$(database)/documents/companies/$(companyId)/sales/$(data.lastSaleId)).data;
+      let line = sale.items[data.saleLineIndex];
+      let before = resource == null ? 0 : resource.data.quantity;
+      return sale.companyId == companyId
+        && sale.status == 'posted'
+        && sale.createdAt == request.time
+        && sale.stockDeficitAt == request.time
+        && sale.createdBy == request.auth.uid
+        && data.saleLineIndex < sale.items.size()
+        && line.productId == data.productId
+        && line.warehouseId == data.warehouseId
+        && line.itemType == 'product'
+        && line.stockOverride == true
+        && line.quantity is int && line.quantity > 0
+        && line.stockBefore == before
+        && line.stockAfter == data.quantity
+        && data.quantity == before - line.quantity;
+    }
+
     function validStock(companyId, stockId, data) {
-      return data.keys().hasOnly(['warehouseId', 'productId', 'quantity', 'updatedAt'])
+      return data.keys().hasOnly(['warehouseId', 'productId', 'quantity', 'updatedAt', 'lastSaleId', 'saleLineIndex'])
         && requiredText(data, 'warehouseId', 150)
         && requiredText(data, 'productId', 150)
         && stockId == data.warehouseId + '_' + data.productId
         && data.quantity is int
+        && data.quantity >= -9007199254740991
         && data.quantity <= 9007199254740991
-        // Negative stock only when the owner/admin approved the sale.
-        && (data.quantity >= 0
-          || get(memberPath(companyId, request.auth.uid)).data.role in ['owner', 'admin'])
-        && data.updatedAt == request.time;
+        && data.updatedAt == request.time
+        && (('lastSaleId' in data || 'saleLineIndex' in data)
+          ? (data.quantity < 0 && requiredText(data, 'lastSaleId', 150)
+              && data.saleLineIndex is int && data.saleLineIndex >= 0 && data.saleLineIndex < 50
+              && canSell(companyId) && validDeficitSale(companyId, data))
+          : (data.quantity >= 0
+              // Existing owner/admin clients and stock replenishment remain compatible.
+              || get(memberPath(companyId, request.auth.uid)).data.role in ['owner', 'admin']
+              || (resource != null && resource.data.quantity < 0
+                    && data.quantity > resource.data.quantity)));
     }
 
     function validMovement(companyId, data) {

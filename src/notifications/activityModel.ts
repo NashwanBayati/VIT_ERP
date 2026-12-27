@@ -1,8 +1,8 @@
-export type ActivitySource = 'sales' | 'products' | 'customers' | 'payments' | 'inventoryMovements' | 'expenses';
-export const ACTIVITY_SOURCES: readonly ActivitySource[] = ['sales', 'products', 'customers', 'payments', 'inventoryMovements', 'expenses'];
+export type ActivitySource = 'sales' | 'stockDeficits' | 'products' | 'customers' | 'payments' | 'inventoryMovements' | 'expenses';
+export const ACTIVITY_SOURCES: readonly ActivitySource[] = ['sales', 'stockDeficits', 'products', 'customers', 'payments', 'inventoryMovements', 'expenses'];
 export const ACTIVITY_LIMIT = 12;
 export const READ_LIMIT = 200;
-export const sourceDate = (source: ActivitySource) => source === 'products' || source === 'customers' ? 'updatedAt' : 'createdAt';
+export const sourceDate = (source: ActivitySource) => source === 'stockDeficits' ? 'stockDeficitAt' : source === 'products' || source === 'customers' ? 'updatedAt' : 'createdAt';
 
 export type OwnerActivity = { id: string; source: ActivitySource; title: string; description: string; actor: string; date: number };
 const text = (value: unknown) => typeof value === 'string' ? value.trim().slice(0, 120) : '';
@@ -14,18 +14,29 @@ function millis(value: unknown): number | undefined {
 }
 const nf = new Intl.NumberFormat('en-US');
 export function activityFromRecord(source: ActivitySource, id: string, companyId: string, ownerUid: string, data: Record<string, unknown>, now: number): OwnerActivity | null {
+  const deficitsOnly = source === 'stockDeficits';
+  if (deficitsOnly) source = 'sales';
   const update = source === 'products' || source === 'customers';
   const date = millis(data[sourceDate(source)]);
   const actor = text(data[update ? 'updatedBy' : 'createdBy']);
-  if (!id || !date || date < now - 7 * 86400000 || date > now + 5 * 60000 || !actor || actor === ownerUid) return null;
+  if (!id || !date || date < now - 7 * 86400000 || date > now + 5 * 60000 || !actor) return null;
+  const shortages = source === 'sales' && Array.isArray(data.items) ? data.items.flatMap(item => {
+    if (!item || typeof item !== 'object' || item.stockOverride !== true || item.itemType === 'service') return [];
+    const before = integer(item.stockBefore), after = integer(item.stockAfter), qty = integer(item.quantity);
+    const name = text(item.productName);
+    return name && before !== undefined && after !== undefined && after < 0 && qty !== undefined && qty > 0 && before - qty === after
+      ? [name + ' · نقص الجرد ' + nf.format(-after) + ' (الرصيد عند البيع ' + nf.format(after) + ')' + (text(item.warehouseName) ? ' · ' + text(item.warehouseName) : '')] : [];
+  }) : [];
+  if ((actor === ownerUid || deficitsOnly) && !shortages.length) return null;
   let title = '', description = '';
   if (source === 'sales') {
     // Do not attribute returns/payments or later changes to the original seller.
     if (data.companyId !== companyId || !['posted','returned'].includes(String(data.status))) return null;
     const invoice = text(data.invoiceNumber), amount = integer(data.total);
     if (!invoice || amount === undefined || amount < 0) return null;
-    title = 'فاتورة بيع مسجلة';
-    description = invoice + ' · ' + nf.format(amount) + ' د.ع' + (data.status === 'returned' ? ' (مرتجعة حالياً)' : '');
+    title = shortages.length ? '⚠️ بيع رغم نقص الجرد' : 'فاتورة بيع مسجلة';
+    description = invoice + ' · ' + nf.format(amount) + ' د.ع' + (data.status === 'returned' ? ' (مرتجعة حالياً)' : '')
+      + (shortages.length ? '\n' + shortages.join('\n') : '');
   } else if (source === 'products' || source === 'customers') {
     const name = text(data.name);
     if (!name) return null;

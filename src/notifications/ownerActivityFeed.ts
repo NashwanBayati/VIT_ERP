@@ -10,7 +10,10 @@ export function subscribeOwnerActivity(companyId: string, uid: string, onState: 
     onState({source, status: 'loading', events: []});
     try {
       const db = getFirebaseDb();
-      const records = query(collection(db, 'companies', companyId, source), orderBy(sourceDate(source), 'desc'), limit(ACTIVITY_LIMIT));
+      // A separate indexed timestamp keeps shortage alerts visible even if
+      // dozens of ordinary invoices are issued afterwards (no composite index).
+      const records = query(collection(db, 'companies', companyId, source === 'stockDeficits' ? 'sales' : source),
+        orderBy(sourceDate(source), 'desc'), limit(source === 'stockDeficits' ? 50 : ACTIVITY_LIMIT));
       const stop = onSnapshot(records, {includeMetadataChanges: true}, snapshot => {
         if (!active) return;
         // Never display cached / locally pending worker activity as confirmed.

@@ -45,5 +45,6 @@ export function warehouseLowStockWarnings(
 }
 
 export function lowStockWarningText(warning: LowStockWarning, warehouseName: string): string {
+  if (warning.remaining < 0) return `«${warning.productName}» — نقص الجرد: ${-warning.remaining}، الرصيد المسجل: ${warning.remaining}، المخزن: ${warehouseName || warning.warehouseId}`;
   return `«${warning.productName}» — المتبقي ${warning.remaining}، الحد الأدنى ${warning.minimum}، المخزن: ${warehouseName || warning.warehouseId}`;
 }

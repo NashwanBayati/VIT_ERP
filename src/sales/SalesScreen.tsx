@@ -171,7 +171,6 @@ function CompanySalesScreen() {
   useEffect(() => () => { webScannerCancel.current?.(); }, [view]);
   const [pickerSearch, setPickerSearch] = useState('');
   const [lineWarehouseOverride, setLineWarehouseOverride] = useState<Record<string, string>>({});
-  const [stockOverrideApproved, setStockOverrideApproved] = useState(false);
   const [nextInvoiceNumber, setNextInvoiceNumber] = useState<string | null>(null);
   const [paymentAmounts, setPaymentAmounts] = useState<Record<string, string>>({});
   const [invoiceSearch, setInvoiceSearch] = useState('');
@@ -446,19 +445,15 @@ function CompanySalesScreen() {
         warehouseName: warehouses.find((w) => w.id === warehouseIdForLine)?.values.name?.trim() || 'لا يوجد مخزن مسجل',
       };
     })
-    .filter((entry) => entry.requested > entry.available);
-  const isOwnerOrAdmin = role === 'owner' || role === 'admin';
-  const saveBlockedByStock = shortages.length > 0 && !(isOwnerOrAdmin && stockOverrideApproved);
+    .filter((entry) => entry.requested > 0 && entry.requested > entry.available);
   const removeProductLine = (id: string) => {
     setQuantities(current => { const next = {...current}; delete next[id]; return next; });
     setLinePrices(current => { const next = {...current}; delete next[id]; return next; });
     setLineDiscounts(current => { const next = {...current}; delete next[id]; return next; });
     setLineWarehouseOverride(current => { const next = {...current}; delete next[id]; return next; });
     setExpandedLineId(current => current === id ? '' : current);
-    setStockOverrideApproved(false);
   };
   const addProductLine = (productId: string) => {
-    setStockOverrideApproved(false);
     setQuantities((current) => ({
       ...current,
       [productId]: String((parseAmount(current[productId] ?? '') || 0) + 1),
@@ -492,7 +487,7 @@ function CompanySalesScreen() {
     setCustomerId('');
     setInvoiceDate(todayText());
     setMessage(null);
-    setStockOverrideApproved(false); setLineWarehouseOverride({});
+    setLineWarehouseOverride({});
     setCheckoutOpen(false); setCustomerExpanded(false); setInvoiceOptionsExpanded(false); setExpandedLineId(''); setShowNewProduct(false);
   };
 
@@ -682,7 +677,7 @@ function CompanySalesScreen() {
   };
 
   const mayReview = state === 'ready' && canSell(role, permissions) && !busy && !addingCustomer && !addingProduct &&
-    totals.itemCount > 0 && !!warehouseId && !saveBlockedByStock;
+    totals.itemCount > 0 && !!warehouseId;
   const openPaymentReview = () => {
     if (!mayReview) return;
     dismissEditingKeyboard();
@@ -741,7 +736,6 @@ function CompanySalesScreen() {
         items: lineItems,
         discount: parseAmount(discount),
         paidAmount: quickCash ? totals.total : parseAmount(paid),
-        allowStockOverride: isOwnerOrAdmin && stockOverrideApproved,
         // Due date counts from the invoice date the user picked.
         dueDate: dueDays > 0 && totals.remaining > 0
           ? addBaghdadDays(parsedInvoiceDate, dueDays)
@@ -777,7 +771,6 @@ function CompanySalesScreen() {
       setDuplicateCustomers([]); setDuplicateContactKey('');
       setDueDays(0);
       setInvoiceDate(todayText());
-      setStockOverrideApproved(false);
       setLineWarehouseOverride({});
       setLastInvoice(result); setLastInvoiceExpanded(false);
       setCheckoutOpen(false); setCustomerExpanded(false); setInvoiceOptionsExpanded(false);
@@ -1187,11 +1180,11 @@ function CompanySalesScreen() {
                       <View style={styles.stepper}>
                         <Pressable accessibilityRole="button" accessibilityLabel={`إنقاص كمية ${product.input.name}`}
                           onPress={() => {const current = parseAmount(quantities[product.id] ?? ''); if (current <= 1) removeProductLine(product.id);
-                            else { setQuantities(previous => ({...previous, [product.id]: String(current - 1)})); setStockOverrideApproved(false); }}}
+                            else { setQuantities(previous => ({...previous, [product.id]: String(current - 1)})); }}}
                           style={styles.cartStepButton}><Text style={styles.cartStepText}>−</Text></Pressable>
                         <TextInput editable={busy === null} accessibilityLabel={`كمية ${product.input.name}`}
                           value={quantities[product.id] ?? ''} keyboardType="number-pad" placeholder="0" placeholderTextColor="#718096"
-                          onChangeText={text => {setQuantities(current => ({...current,[product.id]:text}));setStockOverrideApproved(false);}}
+                          onChangeText={text => {setQuantities(current => ({...current,[product.id]:text}));}}
                           style={styles.cartQuantityInput} />
                         <Pressable accessibilityRole="button" accessibilityLabel={`زيادة كمية ${product.input.name}`}
                           onPress={() => addProductLine(product.id)} style={styles.cartStepButton}><Text style={styles.cartStepText}>+</Text></Pressable>
@@ -1220,7 +1213,7 @@ function CompanySalesScreen() {
                       {stockByWarehouse(product.id).map(entry => <Chip key={entry.warehouseId}
                         label={`${entry.warehouseName} (${numberFormat.format(entry.quantity)})`}
                         active={chosenWarehouseFor(product)===entry.warehouseId}
-                        onPress={() => {setLineWarehouseOverride(current=>({...current,[product.id]:entry.warehouseId}));setStockOverrideApproved(false);}}/>)}
+                        onPress={() => {setLineWarehouseOverride(current=>({...current,[product.id]:entry.warehouseId}));}}/>)}
                     </View>}
                   </View>}
                 </View>
@@ -1283,30 +1276,9 @@ function CompanySalesScreen() {
                       {`«${entry.product.input.name}» — المطلوب: ${numberFormat.format(entry.requested)} ${entry.product.input.unit} · المتوفر: ${numberFormat.format(entry.available)} ${entry.product.input.unit}${entry.available <= 0 ? ' (غير موجود بالمخزون حالياً)' : ''} · المخزن: ${entry.warehouseName}.`}
                     </Text>
                   ))}
-                  {isOwnerOrAdmin ? (
-                    <>
-                      <Text style={styles.stockWarningText}>
-                        بصفتك صاحب المحل/المدير تقدر توافق وتكمل البيعة وسيصبح المخزون سالباً
-                        ويُسجَّل ذلك بالفاتورة، أو تعدّل الكمية/المخزن.
-                      </Text>
-                      <View style={styles.scanRow}>
-                        <Chip
-                          label={stockOverrideApproved
-                            ? '✓ موافق: إكمال البيعة رغم نقص المخزون'
-                            : 'إكمال البيعة رغم نقص المخزون'}
-                          active={stockOverrideApproved}
-                          onPress={() => setStockOverrideApproved((v) => !v)}
-                        />
-                        <Chip label="إلغاء الموافقة والتعديل" active={false}
-                          onPress={() => setStockOverrideApproved(false)} />
-                      </View>
-                    </>
-                  ) : (
-                    <Text style={styles.stockWarningText}>
-                      إكمال البيعة رغم نقص المخزون يحتاج موافقة صاحب المحل أو المدير.
-                      عدّل الكمية أو اختر مخزناً آخر.
-                    </Text>
-                  )}
+                  <Text style={styles.stockWarningText}>
+                    البيع مستمر. سيُسجَّل الرصيد بالسالب، ويظهر تنبيه لصاحب الشركة والمدير داخل التطبيق بعد الحفظ.
+                  </Text>
                 </View>
               )}
 
@@ -1387,10 +1359,10 @@ function CompanySalesScreen() {
 
             {view === 'invoices' && pending.length > 0 && (
               <View style={styles.card}>
-                <Text style={styles.cardTitle}>فواتير أوفلاين معلقة / تعارض مخزون</Text>
+                <Text style={styles.cardTitle}>فواتير أوفلاين معلقة / أخطاء الترحيل</Text>
                 <Text style={styles.detail}>
-                  تُرحَّل بالترتيب عند عودة النت. الفاتورة التي لا يكفيها المخزون
-                  تبقى هنا للمدير: لا خصم سالب ولا حذف صامت.
+                  تُرحَّل بالترتيب عند عودة النت. نقص المخزون لا يوقف البيع؛
+                  الأخطاء الأخرى تبقى ظاهرة للمراجعة دون حذف.
                 </Text>
                 {pending.map((entry) => (
                   <View key={entry.id} style={styles.pendingRow}>
@@ -1411,7 +1383,7 @@ function CompanySalesScreen() {
                           onPress={() => confirmRecordAction('إلغاء الفاتورة المعلقة', `سيُلغى السجل المؤقت ${entry.tempNumber} فقط.`,
                             () => void salesRepository().cancelPending(companyId, entry.id).then(() => refresh()))} />
                         {entry.status === 'conflict' && (
-                          <Chip label="إعادة المحاولة بعد تعديل المخزون" active={false}
+                          <Chip label="إعادة محاولة ترحيل الفاتورة" active={false}
                             onPress={() => void salesRepository().retryPending(companyId, entry.id)
                               .then(() => salesRepository().processPending(companyId, user.uid))
                               .then(() => refresh())} />
@@ -1489,6 +1461,17 @@ function CompanySalesScreen() {
                 <SelectedRecord title={selectedSale.invoiceNumber} subtitle={customerDocumentName(selectedSale)}
                   index={invoiceWorkspace.index} total={scopedSales.length} onMove={invoiceWorkspace.move} busy={busy !== null} />
                 <DetailFields fields={invoiceFields(selectedSale)} />
+                {selectedSale.items.some(item => item.stockAfter !== undefined && item.stockAfter < 0) && (
+                  <View style={styles.stockWarning}>
+                    <Text style={styles.stockWarningTitle}>⚠️ ملاحظة الجرد عند تسجيل الفاتورة</Text>
+                    {selectedSale.items.filter(item => item.stockAfter !== undefined && item.stockAfter < 0).map(item =>
+                      <Text key={item.productId} style={styles.stockWarningText}>
+                        {item.productName} · قبل البيع {item.stockBefore} · المبيع {item.quantity} · الرصيد بعد البيع {item.stockAfter}
+                        {' · المخزن: ' + (item.warehouseName || warehouses.find(w=>w.id===item.warehouseId)?.values.name || selectedSale.warehouseName)}
+                      </Text>
+                    )}
+                  </View>
+                )}
                 <DetailFields title="الأصناف" fields={selectedSale.items.map(item => ({
                   label: item.productName, value: `${numberFormat.format(item.quantity)} ${item.unit} × ${numberFormat.format(item.unitPrice)} = ${numberFormat.format(item.total)} د.ع`,
                 }))} />
@@ -1560,6 +1543,9 @@ function CompanySalesScreen() {
                     <Text style={styles.contextLabel}>العميل · تغيير</Text><Text style={styles.contextValue}>{customerSummary}</Text>
                   </Pressable>
                 </View>
+              {shortages.length > 0 && <Text accessibilityRole="alert" style={styles.stockWarningText}>
+                ⚠️ يوجد نقص في {shortages.length} صنف. سيتم حفظ البيع وتنبيه المدير بعد تأكيد الفاتورة.
+              </Text>}
               <Text style={styles.label}>طريقة الدفع</Text>
               <View style={styles.chips}>
                 {([

@@ -357,7 +357,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   if (wide) {
     return (
       <View style={styles.rootRow}>
-        <View style={styles.content}>{session.role === 'owner' && <View style={[styles.notificationRow, compactKeyboard && {display: 'none'}]}><OwnerNotificationCenter /></View>}<View style={compactKeyboard ? {display: 'none'} : undefined}><ConnectionBanner /></View>{children}</View>
+        <View style={styles.content}>{(session.role === 'owner' || session.role === 'admin') && <View style={[styles.notificationRow, compactKeyboard && {display: 'none'}]}><OwnerNotificationCenter /></View>}<View style={compactKeyboard ? {display: 'none'} : undefined}><ConnectionBanner /></View>{children}</View>
         <View style={styles.sidebar}>{menu}</View>
       </View>
     );
@@ -367,7 +367,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     <View style={styles.rootCol}>
       <View style={[styles.topBar, compactKeyboard && {paddingTop: 2, paddingBottom: 2}]}>
         <Text style={styles.topTitle}>VIT ERP</Text>
-        {session.role === 'owner' && <View style={compactKeyboard ? {display: 'none'} : undefined}><OwnerNotificationCenter dark /></View>}
+        {(session.role === 'owner' || session.role === 'admin') && <View style={compactKeyboard ? {display: 'none'} : undefined}><OwnerNotificationCenter dark /></View>}
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="فتح القائمة"

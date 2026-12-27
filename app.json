@@ -1,57 +1,66 @@
 {
-    "expo": {
-        "android": {
-            "adaptiveIcon": {
-                "backgroundColor": "#0645B8",
-                "backgroundImage": "./assets/android-icon-background.png",
-                "foregroundImage": "./assets/android-icon-foreground.png"
-            },
-            "blockedPermissions": [
-                "android.permission.WRITE_CONTACTS"
-            ],
-            "googleServicesFile": "./google-services.json",
-            "package": "com.vit.erp",
-            "predictiveBackGestureEnabled": false,
-            "versionCode": 113
-        },
-        "experiments": {
-            "baseUrl": "/VIT_ERP"
-        },
-        "icon": "./assets/icon.png",
-        "ios": {
-            "bundleIdentifier": "com.vit.erp",
-            "supportsTablet": true
-        },
-        "name": "VIT",
-        "orientation": "portrait",
-        "plugins": [
-            "expo-router",
-            "@react-native-firebase/app",
-            "@react-native-firebase/auth",
-            [
-                "expo-image-picker",
-                {
-                    "microphonePermission": false,
-                    "photosPermission": "يسمح VIT باختيار صور المنتجات من جهازك."
-                }
-            ],
-            [
-                "expo-contacts",
-                {
-                    "contactsPermission": "يسمح VIT بقراءة اسم ورقم جهة الاتصال التي تختارها لتعبئة الحقول؛ لا نقرأ قائمة جهات الاتصال كاملة."
-                }
-            ],
-            "./plugins/withKotlinVersion",
-            "expo-status-bar"
-        ],
-        "scheme": "vit",
-        "slug": "VIT",
-        "userInterfaceStyle": "light",
-        "version": "1.1.3",
-        "web": {
-            "bundler": "metro",
-            "favicon": "./assets/favicon.png",
-            "output": "static"
+  "expo": {
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#0645B8",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "foregroundImage": "./assets/android-icon-foreground.png"
+      },
+      "blockedPermissions": [
+        "android.permission.WRITE_CONTACTS"
+      ],
+      "googleServicesFile": "./google-services.json",
+      "package": "com.vit.erp",
+      "predictiveBackGestureEnabled": false,
+      "versionCode": 113
+    },
+    "experiments": {
+      "baseUrl": "/VIT_ERP"
+    },
+    "icon": "./assets/icon.png",
+    "ios": {
+      "bundleIdentifier": "com.vit.erp",
+      "supportsTablet": true
+    },
+    "name": "VIT",
+    "orientation": "portrait",
+    "plugins": [
+      "expo-router",
+      "@react-native-firebase/app",
+      "@react-native-firebase/auth",
+      [
+        "expo-image-picker",
+        {
+          "microphonePermission": false,
+          "photosPermission": "يسمح VIT باختيار صور المنتجات من جهازك."
         }
+      ],
+      [
+        "expo-contacts",
+        {
+          "contactsPermission": "يسمح VIT بقراءة اسم ورقم جهة الاتصال التي تختارها لتعبئة الحقول؛ لا نقرأ قائمة جهات الاتصال كاملة."
+        }
+      ],
+      "./plugins/withKotlinVersion",
+      "expo-status-bar",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "يسمح VIT باستخدام الكاميرا لمسح باركود المنتجات.",
+          "microphonePermission": false,
+          "recordAudioAndroid": false,
+          "barcodeScannerEnabled": true
+        }
+      ]
+    ],
+    "scheme": "vit",
+    "slug": "VIT",
+    "userInterfaceStyle": "light",
+    "version": "1.1.3",
+    "web": {
+      "bundler": "metro",
+      "favicon": "./assets/favicon.png",
+      "output": "static"
     }
+  }
 }

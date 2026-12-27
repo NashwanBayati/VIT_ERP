@@ -13,6 +13,7 @@ import { useWorkspaceDraftGuard } from '../components/useWorkspaceDraftGuard';
 import { DetailFields, RecordTabs, RecordTable, SelectedRecord, useRecordWorkspace } from '../components/RecordWorkspace';
 import { masterCommands, upsertVisibleRecord } from '../components/recordWorkspaceModel';
 import { printRecord } from '../components/recordPrint';
+import { BarcodeScannerModal } from '../components/BarcodeScannerModal';
 
 // Keep in sync with the deployed Firestore and Storage rules.
 const PRODUCT_WRITES_ENABLED = true;
@@ -75,6 +76,7 @@ function CompanyProductScreen() {
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [form, setForm] = useState<ProductInput | null>(null);
+  const [scannerOpen, setScannerOpen] = useState(false);
   const { action, t } = useLocalSearchParams<{ action?: string; t?: string }>();
   const handledAction = useRef<string | null>(null);
   const [editing, setEditing] = useState<{ id: string; imageId?: string } | null>(null);
@@ -287,6 +289,9 @@ function CompanyProductScreen() {
                 onChangeText={(text) => setForm((current) => current && { ...current, [field.key]: text })}
                 editable={!saving} keyboardType={field.numeric ? 'number-pad' : 'default'}
                 multiline={field.multiline} style={styles.input} />
+              {field.key === 'barcode' && (
+                <Button label="▦ مسح الباركود بالكاميرا" onPress={() => setScannerOpen(true)} disabled={saving} secondary />
+              )}
             </View>
           ))}
           <Text style={styles.label}>التصنيف (اختياري)</Text>
@@ -309,6 +314,14 @@ function CompanyProductScreen() {
           <Button label="إلغاء" onPress={() => { setForm(null); setEditing(null); setMessage(null); if (!currentRecord) workspace.list(); }} disabled={saving} secondary />
         </View>
       )}
+      <BarcodeScannerModal
+        visible={scannerOpen}
+        onClose={() => setScannerOpen(false)}
+        onScanned={(value) => {
+          setScannerOpen(false);
+          setForm((current) => current && { ...current, barcode: value });
+        }}
+      />
       {message && <Text accessibilityRole="alert" style={message.startsWith('تم الحفظ وعرض') ? styles.success : styles.error}>{message}</Text>}
       {state === 'loading' && <ActivityIndicator style={styles.loading} color="#246BFD" />}
       {state === 'error' && <View style={styles.card}><Text style={styles.error}>تعذر تحميل المنتجات أو التصنيفات. تحقق من الاتصال والصلاحيات.</Text><Button label="إعادة المحاولة" onPress={refresh} secondary /></View>}

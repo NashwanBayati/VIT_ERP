@@ -28,6 +28,7 @@ import { printInvoice } from './invoicePrint';
 import { confirmRecordAction } from '../components/confirmRecordAction';
 import { useWorkspaceDraftGuard, requestWorkspaceNavigation } from '../components/useWorkspaceDraftGuard';
 import { addBaghdadDays, baghdadDateKey, debtTiming, parseBaghdadDate } from '../finance/reporting';
+import { BarcodeScannerModal } from '../components/BarcodeScannerModal';
 
 const numberFormat = new Intl.NumberFormat('en-US');
 
@@ -152,6 +153,7 @@ function CompanySalesScreen() {
   const [newProductBarcode, setNewProductBarcode] = useState('');
   const [addingProduct, setAddingProduct] = useState(false);
   const [picker, setPicker] = useState<'customers' | 'products' | null>(null);
+  const [scannerOpen, setScannerOpen] = useState(false);
   const [pickerSearch, setPickerSearch] = useState('');
   const [lineWarehouseOverride, setLineWarehouseOverride] = useState<Record<string, string>>({});
   const [changingLineWarehouse, setChangingLineWarehouse] = useState('');
@@ -563,15 +565,31 @@ function CompanySalesScreen() {
     } finally { setAddingCustomer(false); }
   };
 
+  const handleScannedBarcode = (value: string) => {
+    const product = products.find((item) => item.input.barcode === value);
+    if (product) {
+      setQuantities((current) => ({
+        ...current,
+        [product.id]: String((parseAmount(current[product.id] ?? '') || 0) + 1),
+      }));
+      setSuccess(`تم مسح «${product.input.name}» وإضافته للفاتورة.`);
+    } else {
+      setProductSearch(value);
+      setNewProductBarcode(value);
+      setShowNewProduct(true);
+      setMessage('لم يُعثر على منتج بهذا الباركود. أكمل بيانات المنتج الجديد لحفظه بهذا الباركود.');
+    }
+  };
+
   const scanBarcode = async () => {
     if (Platform.OS !== 'web') {
-      Alert.alert('مسح الباركود', 'مسح الكاميرا على Android وiPhone يحتاج بناءً جديداً للتطبيق. استخدم البحث بالباركود حالياً.');
+      setScannerOpen(true);
       return;
     }
     const detectorCtor = (globalThis as Record<string, unknown>).BarcodeDetector as
       (new () => { detect: (source: unknown) => Promise<{ rawValue?: string }[]> }) | undefined;
     if (!detectorCtor || !navigator.mediaDevices?.getUserMedia) {
-      Alert.alert('مسح الباركود', 'هذا المتصفح لا يدعم مسح الباركود. اكتب الباركود في البحث.');
+      setScannerOpen(true);
       return;
     }
     let stream: MediaStream | null = null;
@@ -589,17 +607,7 @@ function CompanySalesScreen() {
         const codes = await detector.detect(video);
         const value = codes[0]?.rawValue?.trim();
         if (value) {
-          const product = products.find((item) => item.input.barcode === value);
-          if (product) {
-            setQuantities((current) => ({
-              ...current,
-              [product.id]: String((parseAmount(current[product.id] ?? '') || 0) + 1),
-            }));
-            setSuccess(`تم مسح «${product.input.name}» وإضافته للفاتورة.`);
-          } else {
-            setProductSearch(value);
-            setMessage('لم يُعثر على منتج بهذا الباركود.');
-          }
+          handleScannedBarcode(value);
           return;
         }
         await new Promise((resolve) => setTimeout(resolve, 350));
@@ -1520,6 +1528,12 @@ function CompanySalesScreen() {
           </Pressable>
         </View>
       )}
+
+            <BarcodeScannerModal
+        visible={scannerOpen}
+        onClose={() => setScannerOpen(false)}
+        onScanned={(value) => { setScannerOpen(false); handleScannedBarcode(value); }}
+      />
 
       <Modal visible={picker !== null} animationType="slide"
         onRequestClose={() => setPicker(null)}>

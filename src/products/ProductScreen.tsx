@@ -356,8 +356,8 @@ function CompanyProductScreen() {
           <Button label="إلغاء" onPress={() => { newProductId.current = null; setOpeningStock({ warehouseId: '', quantity: '' }); setForm(null); setEditing(null); setMessage(null); if (!currentRecord) workspace.list(); }} disabled={saving} secondary />
         </View>
       )}
-      <BarcodeScannerModal
-        visible={scannerOpen}
+      {scannerOpen && <BarcodeScannerModal
+        visible
         onClose={() => setScannerOpen(false)}
         onScanned={(value) => {
           setScannerOpen(false);
@@ -371,7 +371,7 @@ function CompanyProductScreen() {
             setMessage(`تم مسح الباركود ${value} وتعبئته تلقائياً. أكمل اسم المنتج وسعره ثم احفظ، وسيُحفظ الباركود معه في Firebase.`);
           }
         }}
-      />
+      />}
       {message && <Text accessibilityRole="alert" style={message.startsWith('تم الحفظ وعرض') ? styles.success : styles.error}>{message}</Text>}
       {state === 'loading' && <ActivityIndicator style={styles.loading} color="#246BFD" />}
       {state === 'error' && <View style={styles.card}><Text style={styles.error}>تعذر تحميل المنتجات أو التصنيفات. تحقق من الاتصال والصلاحيات.</Text><Button label="إعادة المحاولة" onPress={refresh} secondary /></View>}

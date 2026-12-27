@@ -1,3 +1,4 @@
+import { keyboardScrollProps } from '../components/KeyboardViewport';
 import { useEffect, useState } from 'react';
 import {
   ActivityIndicator, Platform, Pressable, SafeAreaView, ScrollView, Share,
@@ -200,7 +201,7 @@ function CompanyWorkersForm({ session, admin }: { session: CompanySession; admin
           ]}
         />
       </View>
-      <ScrollView key={`${tab}:${inviteOpen ? 'invite' : editingId ? 'permissions' : 'record'}`} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <ScrollView key={`${tab}:${inviteOpen ? 'invite' : editingId ? 'permissions' : 'record'}`} contentContainerStyle={styles.content} {...keyboardScrollProps}>
 
 
         {!admin && (

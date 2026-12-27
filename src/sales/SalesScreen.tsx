@@ -1,3 +1,5 @@
+import { keyboardScrollProps, useCompactKeyboard } from '../components/KeyboardViewport';
+import { lowStockWarningText, type LowStockWarning } from './lowStock';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator, Alert, Image, Modal, Platform, Pressable, SafeAreaView, ScrollView,
@@ -110,6 +112,7 @@ export function SalesScreen() {
 }
 
 function CompanySalesScreen() {
+  const compactKeyboard = useCompactKeyboard();
   const { companyId, user, displayName } = useCompanySession();
   const { view: viewParam } = useLocalSearchParams<{ view?: string }>();
   const view = viewParam === 'new' || viewParam === 'invoices' || viewParam === 'stock'
@@ -169,6 +172,10 @@ function CompanySalesScreen() {
   const [message, setMessage] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [lastInvoice, setLastInvoice] = useState<SavedInvoice | null>(null);
+  const alertScope = `${companyId}:${user.uid}`;
+  const [stockNotice, setStockNotice] = useState<{ scope: string; warnings: LowStockWarning[]; dismissed: boolean } | null>(null);
+  const stockAlerts = stockNotice?.scope === alertScope ? stockNotice.warnings : [];
+  const dismissStockAlerts = () => setStockNotice(notice => notice ? { ...notice, dismissed: true } : null);
   const [attempt, setAttempt] = useState(0);
   const mounted = useRef(false);
   const requestKey = `${companyId}:${user.uid}:${attempt}`;
@@ -698,6 +705,12 @@ function CompanySalesScreen() {
       setStockOverrideApproved(false);
       setLineWarehouseOverride({});
       setLastInvoice(result);
+      // A queued draft hasn't deducted stock; only a posted transaction may warn.
+      setStockNotice({
+        scope: alertScope,
+        warnings: result.queuedOffline || result.status !== 'posted' ? [] : result.lowStockWarnings ?? [],
+        dismissed: false,
+      });
       setSuccess(result.queuedOffline
         ? `بدون إنترنت: حُفظت الفاتورة بالجهاز برقم مؤقت ${result.invoiceNumber} ` +
           'وستُرحَّل إلى Firebase برقم نهائي وخصم مخزون عند عودة النت.'
@@ -824,7 +837,7 @@ function CompanySalesScreen() {
           { key: 'view', label: 'قائمة الفواتير', onPress: () => requestWorkspaceNavigation(() => router.push('/sales?view=invoices')) },
         ]} />}
       </View>
-      <ScrollView key={`${view}:${view === 'stock' ? stockTab : view === 'invoices' ? invoiceTab : 'form'}`} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <ScrollView key={`${view}:${view === 'stock' ? stockTab : view === 'invoices' ? invoiceTab : 'form'}`} contentContainerStyle={styles.content} {...keyboardScrollProps}>
         <Text style={styles.intro}>
           {view === 'new'
             ? 'اكتب اسم العميل أولاً، ثم أضف المنتجات واحداً واحداً، وسيُخصم المخزون تلقائياً عند الحفظ.'
@@ -836,6 +849,14 @@ function CompanySalesScreen() {
         </Text>
 
         {success && <Text accessibilityRole="alert" style={styles.success}>{success}</Text>}
+        {view === 'new' && stockAlerts.length ? (
+          <View style={styles.stockWarning}>
+            <Text accessibilityRole="alert" style={styles.stockWarningTitle}>⚠️ تنبيه المخزون بعد حفظ الفاتورة</Text>
+            {stockAlerts.map(alert => <Text key={alert.productId} style={styles.stockWarningText}>
+              {lowStockWarningText(alert, warehouses.find(w => w.id === alert.warehouseId)?.values.name ?? '')}
+            </Text>)}
+          </View>
+        ) : null}
         {view === 'new' && lastInvoice && <InvoiceActions invoice={lastInvoice} branding={branding} />}
         {message && <Text accessibilityRole="alert" style={styles.error}>{message}</Text>}
         {state === 'loading' && <ActivityIndicator style={styles.loading} color="#246BFD" size="large" />}
@@ -1513,7 +1534,7 @@ function CompanySalesScreen() {
         )}
       </ScrollView>
 
-      {state === 'ready' && view === 'new' && totals.itemCount > 0 && (
+      {!compactKeyboard && state === 'ready' && view === 'new' && totals.itemCount > 0 && (
         <View style={styles.stickyBar}>
           <View style={styles.stickyInfo}>
             <Text style={styles.stickyTotal}>{numberFormat.format(totals.total)} د.ع</Text>
@@ -1534,6 +1555,22 @@ function CompanySalesScreen() {
         onClose={() => setScannerOpen(false)}
         onScanned={(value) => { setScannerOpen(false); handleScannedBarcode(value); }}
       />
+
+      <Modal visible={stockAlerts.length > 0 && !stockNotice?.dismissed} transparent animationType="fade"
+        onRequestClose={dismissStockAlerts}>
+        <View style={styles.stockAlertOverlay}>
+          <View style={styles.stockAlertPanel}>
+            <Text accessibilityRole="alert" style={styles.stockWarningTitle}>⚠️ تنبيه: المخزون منخفض</Text>
+            <Text style={styles.stockWarningText}>تم حفظ الفاتورة، وأصبحت الأرصدة التالية منخفضة.</Text>
+            <ScrollView style={{ maxHeight: 250 }} keyboardShouldPersistTaps="handled">
+              {stockAlerts.map(alert => <Text key={alert.productId} style={styles.stockWarningText}>
+                {lowStockWarningText(alert, warehouses.find(w => w.id === alert.warehouseId)?.values.name ?? '')}
+              </Text>)}
+            </ScrollView>
+            <ActionButton label="تم" onPress={dismissStockAlerts} />
+          </View>
+        </View>
+      </Modal>
 
       <Modal visible={picker !== null} animationType="slide"
         onRequestClose={() => setPicker(null)}>
@@ -1560,7 +1597,7 @@ function CompanySalesScreen() {
               <ActionButton label={customerLookupBusy ? 'جارٍ البحث...' : 'بحث في جميع العملاء'}
                 disabled={customerLookupBusy} secondary onPress={() => void lookupCompanyCustomers(pickerSearch)} />
             )}
-            <ScrollView keyboardShouldPersistTaps="handled">
+            <ScrollView {...keyboardScrollProps}>
               {picker === 'customers' && (
                 <Pressable accessibilityRole="button"
                   onPress={() => { selectCashCustomer(); setPicker(null); }}
@@ -1670,6 +1707,8 @@ const styles = StyleSheet.create({
     width: 52, height: 52, borderRadius: 12,
     backgroundColor: '#EEF2F8', alignSelf: 'flex-end', marginBottom: 6,
   },
+  stockAlertOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', alignItems: 'center', justifyContent: 'center', padding: 18 },
+  stockAlertPanel: { width: '100%', maxWidth: 430, borderRadius: 16, padding: 18, backgroundColor: '#FFF8EC', gap: 8 },
   stockWarning: {
     backgroundColor: '#FFF3E0', borderColor: '#EF9847', borderWidth: 1,
     borderRadius: 12, padding: 14, marginTop: 16,

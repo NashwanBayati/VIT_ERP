@@ -1,3 +1,4 @@
+import { isLowStock, lowStockWarningText, warehouseLowStockWarnings } from '../sales/lowStock';
 import { StatusBar } from 'expo-status-bar';
 import { router, useFocusEffect } from 'expo-router';
 import {
@@ -159,8 +160,10 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
       if (p.input.itemType === 'service' || p.input.status !== 'active') return false;
       const minimum = amount(p.input.minimumStock);
       const quantity = stockByProduct.get(p.id) ?? 0;
-      return quantity <= 0 || (minimum > 0 && quantity <= minimum);
+      return isLowStock(quantity, minimum);
     });
+    const warehouseWarnings = warehouseLowStockWarnings(data?.stock ?? [], data?.products ?? [],
+      new Set((data?.warehouses ?? []).filter(w => w.values.status === 'active').map(w => w.id)));
     const days = Array.from({ length: 7 }, (_, i) => {
       const day = addBaghdadDays(now, i - 6);
       return {
@@ -191,7 +194,7 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
       todayCredit: today.reduce((sum, s) => sum + s.remainingAmount, 0),
       todayCount: today.length,
       receivables: sales.reduce((sum, s) => sum + s.remainingAmount, 0),
-      inventoryValue: inventoryCostComplete ? inventoryValue : null, lowStock, days,
+      inventoryValue: inventoryCostComplete ? inventoryValue : null, lowStock, warehouseWarnings, days,
       topProducts: (() => {
         const totals = new Map<string, number>();
         for (const sale of sales) {
@@ -402,6 +405,18 @@ export function Dashboard({ email, companyId, trialEndsAt }: {
             value={data ? nf.format(data.customers.length) : '—'}
             caption={data ? 'عميل مسجل — اضغط للعرض' : 'جارٍ التحميل…'} />
         </View>
+
+        {data && stats.warehouseWarnings.length > 0 && (
+          <View style={styles.card}>
+            <Text style={styles.cardTitle}>⚠️ تنبيهات المخزون حسب المخزن ({nf.format(stats.warehouseWarnings.length)})</Text>
+            {stats.warehouseWarnings.slice(0, 5).map(alert => <Text key={alert.warehouseId + ':' + alert.productId} style={styles.kpiCaption}>
+              {lowStockWarningText(alert, data.warehouses.find(w => w.id === alert.warehouseId)?.values.name ?? '')}
+            </Text>)}
+            <Pressable accessibilityRole="button" onPress={() => router.push('/sales?view=stock')}>
+              <Text style={styles.kpiCaption}>عرض أرصدة المخزون ({nf.format(stats.warehouseWarnings.length)} تنبيه) ←</Text>
+            </Pressable>
+          </View>
+        )}
 
         <View style={styles.card}>
           <Text style={styles.cardTitle}>مبيعات آخر 7 أيام</Text>

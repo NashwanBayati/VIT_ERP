@@ -1,3 +1,4 @@
+import { keyboardScrollProps } from '../components/KeyboardViewport';
 import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator, Alert, Linking, Pressable, SafeAreaView, ScrollView,
@@ -199,7 +200,7 @@ export function DebtsScreen() {
           ]}
         />
       </View>
-      <ScrollView key={tab} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <ScrollView key={tab} contentContainerStyle={styles.content} {...keyboardScrollProps}>
 
 
         {!allowed && (

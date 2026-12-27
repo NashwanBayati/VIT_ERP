@@ -5,6 +5,7 @@ import { recordLayout } from './recordWorkspaceModel';
 import { requestWorkspaceNavigation } from './useWorkspaceDraftGuard';
 import { RouteHelp } from './RouteHelp';
 import { SetupResumeLink } from '../onboarding/FirstRunOnboarding';
+import { dismissEditingKeyboard, useCompactKeyboard } from './KeyboardViewport';
 
 // APplus-style unified data mask: every section shares the same clean
 // structure and a compact labeled toolbar (جديد، حفظ، تعديل، حذف، بحث، طباعة),
@@ -128,6 +129,21 @@ export function ErpMaskHeader({
   actions: ErpAction[];
   selectedLabel?: string;
 }) {
+  const compact = useCompactKeyboard();
+  const save = actions.find(action => action.key === 'save');
+  if (compact) return (
+    <View style={styles.keyboardBar}>
+      <Text style={styles.keyboardTitle} numberOfLines={1}>{title}</Text>
+      {save && <Pressable accessibilityRole="button" accessibilityLabel={save.label ?? 'حفظ'}
+        accessibilityState={{ disabled: !!save.disabled || !save.onPress }}
+        disabled={!!save.disabled || !save.onPress} onPress={save.onPress}
+        style={[styles.keyboardSave, (save.disabled || !save.onPress) && styles.disabled]}>
+        <ErpIcon name="save" color="#FFFFFF" size={16} /><Text style={styles.createText}>{save.label ?? 'حفظ'}</Text>
+      </Pressable>}
+      <Pressable accessibilityRole="button" accessibilityLabel="إخفاء لوحة المفاتيح"
+        onPress={dismissEditingKeyboard} style={styles.keyboardDone}><Text style={styles.keyboardDoneText}>تم</Text></Pressable>
+    </View>
+  );
   const create = actions.find(action => action.key === 'new');
   const commands = actions.filter(action => action.key !== 'new');
   return (
@@ -155,6 +171,12 @@ export function ErpMaskHeader({
 }
 
 const styles = StyleSheet.create({
+  keyboardBar: { flexDirection: 'row-reverse', alignItems: 'center', gap: 6, paddingVertical: 3 },
+  keyboardTitle: { flex: 1, minWidth: 0, color: '#17344F', fontSize: 13, fontWeight: '800', textAlign: 'right' },
+  keyboardSave: { flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'center', gap: 5, minHeight: 42, borderRadius: 8, paddingHorizontal: 10, backgroundColor: '#246BFD' },
+  keyboardDone: { minHeight: 42, minWidth: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 8, backgroundColor: '#E8F0FF' },
+  keyboardDoneText: { color: '#165BC4', fontWeight: '800', fontSize: 14 },
+
   mask: {
     backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#D8E0EB',
     borderRadius: 14, padding: 10, marginTop: 10, gap: 8, width: '100%', maxWidth: '100%', overflow: 'hidden',

@@ -1,3 +1,4 @@
+import { keyboardScrollProps } from '../components/KeyboardViewport';
 import { useEffect, useState } from 'react';
 import {
   ActivityIndicator, Image, Pressable, SafeAreaView, ScrollView,
@@ -117,7 +118,7 @@ function CompanyProfileForm({ session, admin }: { session: CompanySession; admin
           ]}
         />
       </View>
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <ScrollView contentContainerStyle={styles.content} {...keyboardScrollProps}>
 
 
         {!admin && (

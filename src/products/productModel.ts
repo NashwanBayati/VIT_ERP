@@ -73,3 +73,25 @@ export function emptyProduct(): ProductInput {
     purchasePrice: '', salePrice: '', minimumStock: '', status: 'active', itemType: 'product',
   };
 }
+
+export type OpeningStockDraft = { warehouseId: string; quantity: string };
+export type OpeningStock = { warehouseId: string; quantity: number };
+
+export function validateOpeningStock(input: ProductInput, draft?: OpeningStockDraft): OpeningStock | undefined {
+  if (!draft || (!draft.warehouseId && !draft.quantity.trim())) return undefined;
+  if (resolveItemType(input) === 'service' || input.status !== 'active') {
+    throw new ProductValidationError('الرصيد الأولي متاح للمنتجات النشطة فقط.');
+  }
+  if (!draft.warehouseId || draft.warehouseId.includes('/') || draft.warehouseId.length > 150) {
+    throw new ProductValidationError('اختر المخزن للرصيد الأولي.');
+  }
+  const normalized = draft.quantity.trim().replace(/[٠-٩۰-۹]/g, digit => {
+    const code = digit.charCodeAt(0);
+    return String(code >= 0x6f0 ? code - 0x6f0 : code - 0x660);
+  });
+  const quantity = Number(normalized);
+  if (!/^\d+$/.test(normalized) || !Number.isSafeInteger(quantity) || quantity <= 0) {
+    throw new ProductValidationError('أدخل كمية أولية صحيحة أكبر من صفر.');
+  }
+  return { warehouseId: draft.warehouseId, quantity };
+}

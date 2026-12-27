@@ -22,6 +22,8 @@ import { matchesSearch } from '../searchText';
 import { ErpIcon, type ErpIconName } from './ErpIcon';
 import { requestWorkspaceNavigation } from './useWorkspaceDraftGuard';
 import { sectionMenuHelp, type HelpSection } from './routeHelpModel';
+import { keyboardScrollProps, useCompactKeyboard } from './KeyboardViewport';
+import { OwnerNotificationCenter } from '../notifications/OwnerNotificationCenter';
 
 type MenuChild = { label: string; href: string; actionNew?: boolean };
 type MenuSection = {
@@ -174,6 +176,7 @@ function ConnectionBanner() {
 }
 
 export function AppShell({ children }: { children: ReactNode }) {
+  const compactKeyboard = useCompactKeyboard();
   const session = useCompanySession();
   const admin = isCompanyAdmin(session);
   const [superAdmin, setSuperAdmin] = useState(false);
@@ -280,7 +283,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         placeholderTextColor="#8A94A6"
         style={styles.search}
       />
-      <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
+      <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} {...keyboardScrollProps}>
         {visible.map((section) => {
           const active = activeSection === section.id;
           const open = query.trim() !== '' || expanded === section.id;
@@ -354,7 +357,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   if (wide) {
     return (
       <View style={styles.rootRow}>
-        <View style={styles.content}><ConnectionBanner />{children}</View>
+        <View style={styles.content}>{session.role === 'owner' && <View style={[styles.notificationRow, compactKeyboard && {display: 'none'}]}><OwnerNotificationCenter /></View>}<View style={compactKeyboard ? {display: 'none'} : undefined}><ConnectionBanner /></View>{children}</View>
         <View style={styles.sidebar}>{menu}</View>
       </View>
     );
@@ -362,8 +365,9 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   return (
     <View style={styles.rootCol}>
-      <View style={styles.topBar}>
+      <View style={[styles.topBar, compactKeyboard && {paddingTop: 2, paddingBottom: 2}]}>
         <Text style={styles.topTitle}>VIT ERP</Text>
+        {session.role === 'owner' && <View style={compactKeyboard ? {display: 'none'} : undefined}><OwnerNotificationCenter dark /></View>}
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="فتح القائمة"
@@ -373,7 +377,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <ErpIcon name="menu" size={23} color="#FFFFFF" />
         </Pressable>
       </View>
-      <View style={styles.content}><ConnectionBanner />{children}</View>
+      <View style={styles.content}><View style={compactKeyboard ? {display: 'none'} : undefined}><ConnectionBanner /></View>{children}</View>
       {drawerOpen && (
         <Pressable
           accessibilityRole="button"
@@ -407,8 +411,8 @@ const styles = StyleSheet.create({
   bannerOnlineText: { color: '#12805C', fontSize: 11, fontWeight: '800', textAlign: 'center', writingDirection: 'rtl' },
   bannerOffline: { backgroundColor: '#FFF4E0', paddingVertical: 7, paddingHorizontal: 12 },
   bannerOfflineText: { color: '#A85B16', fontSize: 11, fontWeight: '800', textAlign: 'center', writingDirection: 'rtl' },
-  rootRow: { flex: 1, flexDirection: 'row', height: '100%', width: '100%', maxWidth: '100%', overflow: 'hidden' },
-  rootCol: { flex: 1, height: '100%', width: '100%', maxWidth: '100%', overflow: 'hidden' },
+  rootRow: { flex: 1, flexDirection: 'row', minHeight: 0, width: '100%', maxWidth: '100%', overflow: 'hidden' },
+  rootCol: { flex: 1, minHeight: 0, width: '100%', maxWidth: '100%', overflow: 'hidden' },
   content: { flex: 1, minHeight: 0, minWidth: 0, maxWidth: '100%', overflow: 'hidden' },
   sidebar: {
     width: 284,
@@ -425,6 +429,7 @@ const styles = StyleSheet.create({
     paddingTop: 14,
     paddingBottom: 12,
   },
+  notificationRow: { flexDirection: 'row', justifyContent: 'flex-end', paddingHorizontal: 10, paddingVertical: 4 },
   topTitle: { flex: 1, minWidth: 0, color: '#FFFFFF', fontSize: 15, fontWeight: '900' },
   burger: {
     backgroundColor: 'rgba(255,255,255,0.16)',

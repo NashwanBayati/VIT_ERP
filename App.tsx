@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
+import { keyboardScrollProps } from './src/components/KeyboardViewport';
 import type { ReactNode } from 'react';
 import {
   ActivityIndicator,
   Linking,
   Pressable,
   SafeAreaView,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -516,7 +518,8 @@ function LoginScreen({
   };
 
   return (
-    <SafeAreaView style={styles.loginSafeArea}>
+    <SafeAreaView style={styles.loginScrollSafeArea}>
+      <ScrollView style={{flex: 1, width: '100%'}} contentContainerStyle={styles.loginScrollContent} {...keyboardScrollProps}>
       <View style={[styles.loginCard, { maxWidth: 520, alignSelf: 'center' }]}>
         <Text style={styles.loginLogo}>VIT</Text>
         <Text style={styles.loginTitle}>مرحباً بك في VIT</Text>
@@ -712,11 +715,14 @@ function LoginScreen({
           </View>
         )}
       </View>
+    </ScrollView>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
+  loginScrollSafeArea: { flex: 1, backgroundColor: colors.background },
+  loginScrollContent: { flexGrow: 1, justifyContent: 'center', padding: 24 },
   loginSafeArea: {
     alignItems: 'center',
     backgroundColor: colors.background,

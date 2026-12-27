@@ -2,6 +2,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Stack, type ErrorBoundaryProps } from 'expo-router';
 import App from '../../App';
 import { AppShell } from '../components/SideMenu';
+import { KeyboardViewport } from '../components/KeyboardViewport';
 
 export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
   return (
@@ -17,11 +18,13 @@ export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
 
 export default function RootLayout() {
   return (
+    <KeyboardViewport>
     <App>
       <AppShell>
         <Stack screenOptions={{ headerShown: false }} />
       </AppShell>
     </App>
+    </KeyboardViewport>
   );
 }
 

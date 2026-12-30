@@ -2,19 +2,14 @@ import { getDownloadURL, getStorage, ref, putFile } from '@react-native-firebase
 import type { ImagePickerAsset } from 'expo-image-picker';
 import { getApp } from '@react-native-firebase/app';
 
-const maxBytes = 5 * 1024 * 1024;
+import { compressSelectedImage } from '../images/compressImage.native';
+import { uploadCompressedImage } from '../images/compressionPolicy';
 
 /** Upload the company logo to Firebase Storage; returns its https URL. */
 export async function uploadCompanyLogo(
   companyId: string,
   asset: ImagePickerAsset,
 ): Promise<string> {
-  if (!asset.mimeType || !['image/jpeg', 'image/png', 'image/webp'].includes(asset.mimeType)) {
-    throw new Error('يجب اختيار صورة JPEG أو PNG أو WebP.');
-  }
-  if (asset.fileSize && asset.fileSize > maxBytes) {
-    throw new Error('يجب ألا يتجاوز حجم اللوجو 5 ميغابايت.');
-  }
   const imageId = Array.from({ length: 20 }, () =>
     'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'[
       Math.floor(Math.random() * 62)
@@ -23,6 +18,7 @@ export async function uploadCompanyLogo(
     getStorage(getApp()),
     `companies/${companyId}/logo/${imageId}`,
   );
-  await putFile(logoRef, asset.uri, { contentType: asset.mimeType });
+  await uploadCompressedImage(() => compressSelectedImage(asset, 'logo'), async (uri, mime) =>
+    await putFile(logoRef, uri, { contentType: mime }));
   return getDownloadURL(logoRef);
 }

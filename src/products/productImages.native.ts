@@ -4,24 +4,17 @@ import {
 import type { ImagePickerAsset } from 'expo-image-picker';
 import { getApp } from '@react-native-firebase/app';
 
-const maxBytes = 5 * 1024 * 1024;
+import { compressSelectedImage } from '../images/compressImage.native';
+import { uploadCompressedImage } from '../images/compressionPolicy';
+
 const path = (companyId: string, productId: string, imageId: string) =>
   `companies/${companyId}/productImages/${productId}/${imageId}`;
 
 export async function uploadProductImage(
   companyId: string, productId: string, imageId: string, asset: ImagePickerAsset,
 ): Promise<void> {
-  if (!asset.mimeType || !['image/jpeg', 'image/png', 'image/webp'].includes(asset.mimeType)) {
-    throw new Error('يجب اختيار صورة JPEG أو PNG أو WebP.');
-  }
-  if (asset.fileSize && asset.fileSize > maxBytes) {
-    throw new Error('يجب ألا يتجاوز حجم الصورة 5 ميغابايت.');
-  }
-  await putFile(
-    ref(getStorage(getApp()), path(companyId, productId, imageId)),
-    asset.uri,
-    { contentType: asset.mimeType },
-  );
+  await uploadCompressedImage(() => compressSelectedImage(asset, 'product'), async (uri, mime) =>
+    await putFile(ref(getStorage(getApp()), path(companyId, productId, imageId)), uri, { contentType: mime }));
 }
 
 export async function loadProductImage(
